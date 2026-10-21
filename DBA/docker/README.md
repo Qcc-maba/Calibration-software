@@ -28,8 +28,13 @@ docker compose down -v    # עצירה + מחיקת ה-DB
 1. ממתין ש-SQL Server מוכן.
 2. אם יש `backup/*.bak` → **RESTORE** כ-`CalibratorTest` (עם MOVE דינמי לפי שמות הקבצים בגיבוי).
    אחרת → **shell ריק** (DB + סכימות `dbo`/`stg`/`etl`).
-3. **פעולות בטיחות** (`10_safety.sql`): יוצר login מוגבל `calib_test`, מערבל אימיילים ב-`dbo.Users`
-   (אם שוחזרו נתונים אמיתיים), ומנתק כל linked server.
+3. **פעולות בטיחות** (`10_safety.sql`): יוצר login מוגבל `calib_test` (ואחרי restore מחבר מחדש את
+   ה-user היתום שהגיע עם הגיבוי), מערבל **כל** עמודת אימייל בכל הסכימות - `dbo.Users`,
+   `dbo.CustomerContacts`, טבלאות ה-`stg` והלוגים - ומנתק כל linked server.
+   - ברירת מחדל: `user<ID>@example.test`, `contact<ID>@example.test`.
+   - עם `SCRAMBLE_MAILBOX=name@domain` ב-`DBA/.env`: `name+u<ID>@domain`, `name+c<ID>@domain` -
+     קודי הכניסה לפורטל ומיילים מגיעים אליך בלבד, ולא ללקוח.
+   - הערבול רץ רק באתחול הראשון. גיבוי ששוחזר מחדש מחזיר את הכתובות שבו.
 4. מחיל את תשתית הלוגים `DBA/sql/03_etl_logging_framework.sql`.
 
 ## אחרי ההרצה — הצעדים מהתוכנית
