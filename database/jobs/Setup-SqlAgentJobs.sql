@@ -11,6 +11,8 @@
                                                               dbo.RefreshPriorityCalibrationStatus (MBA-911)
         MABA - Refresh customer devices               hourly at :40
         MABA - Refresh customer devices (full)        03:00   dbo.RefreshCustomerDevicesFromPriority (MBA-996)
+        MABA - Send calibration status to Priority    every 5 minutes from 00:01
+                                                              dbo.SendPriorityStatusOutbox (MBA-911)
 
     Set @Database below. Everything else has a working default.
 
@@ -67,7 +69,15 @@
     jobs: this script creates them DISABLED, so they cannot do that first load unattended. The first
     run loads the whole register (about 590k devices, 1.5 minutes on STAGE).
 
-    Every job only READS from Priority. Nothing is written back to the ERP.
+    Send calibration status to Priority - the only job that WRITES to Priority (MBA-911 phase 3).
+    It writes the calibration steps the app recorded into Priority's load table, and collects
+    Priority's answer for the ones already written. It sends only while
+    dbo.PriorityStatusWriteMode is 'Send'; in any other mode it just collects answers, which is a
+    no-op until something has been sent. So it is created ENABLED: switching sending on and off is
+    the mode row's job, not the Agent's. Every 5 minutes, like the lab's own UpdateDocPriority and
+    to_priority_MBA_CALIBLOAD jobs on the Priority server.
+
+    Every other job only READS from Priority.
 
     02:00 and 02:30 were chosen so the two nightly pulls do not overlap each other or the working
     day. :20 past the hour keeps the status refresh clear of the hourly order load. Those are PROD's
@@ -88,7 +98,8 @@ DECLARE @Database    SYSNAME = N'CalibratorProd',   /* N'Calibrator' for STAGE *
         @DescribeTime INT    = 23000,               /* 02:30:00 */
         @StatusTime  INT     = 2000,                /* 00:20:00, then every hour */
         @DevicesTime INT     = 4000,                /* 00:40:00, then every hour (MBA-996) */
-        @DevicesFullTime INT = 30000;               /* 03:00:00 (MBA-996) */
+        @DevicesFullTime INT = 30000,               /* 03:00:00 (MBA-996) */
+        @SendTime    INT     = 100;                 /* 00:01:00, then every 5 minutes (MBA-911) */
 
 SET @OwnerLogin = COALESCE(@OwnerLogin, SUSER_SNAME());
 
@@ -99,7 +110,10 @@ DECLARE @NameSuffix SYSNAME =
 /* HHMMSS arithmetic: fine for the defaults above, none of which is past :44 of its hour. */
 IF @NameSuffix <> N''
     SELECT @PackingTime += 1500, @DescribeTime += 1500, @StatusTime += 1500,
-           @DevicesTime += 1500, @DevicesFullTime += 1500;
+           @DevicesTime += 1500, @DevicesFullTime += 1500,
+           /* 15 minutes is a multiple of the sender's 5, so it would fire on PROD's minutes:
+              2 more puts it at 00:18, :23, ... against PROD's 00:01, :06, ... */
+           @SendTime += 1700;
 
 /* ============================================================================================= */
 /*  Preflight - say why this will not work BEFORE writing anything                                */
@@ -167,7 +181,8 @@ IF DB_ID(@Database) IS NOT NULL
     FROM (VALUES (N'RefreshPackingDataFromPriority'),
                  (N'RefreshDeviceDescriptions'),
                  (N'RefreshPriorityCalibrationStatus'),
-                 (N'RefreshCustomerDevicesFromPriority')) AS p (Name)
+                 (N'RefreshCustomerDevicesFromPriority'),
+                 (N'SendPriorityStatusOutbox')) AS p (Name)
     WHERE OBJECT_ID(QUOTENAME(@Database) + N'.dbo.' + p.Name, N'P') IS NULL;
 
 /*  Job names with no suffix are PROD's. One that points anywhere else means PROD lost that job to an
@@ -178,7 +193,7 @@ IF @NameSuffix <> N''
 BEGIN TRY
     INSERT @Problems (Problem)
     SELECT N'Job "' + j.name + N'" has no environment in its name, so it should be PROD''s, but it runs in '
-         + s.database_name + N'. Repair it first: point that job''s step at CalibratorProd, or run this script for CalibratorProd once all three procedures are deployed there.'
+         + s.database_name + N'. Repair it first: point that job''s step at CalibratorProd, or run this script for CalibratorProd once all its procedures are deployed there.'
     FROM msdb.dbo.sysjobs AS j
     JOIN msdb.dbo.sysjobsteps AS s ON s.job_id = j.job_id
     WHERE j.name LIKE N'MABA - %' AND j.name NOT LIKE N'% (%)'
@@ -392,6 +407,42 @@ EXEC msdb.dbo.sp_add_jobschedule
      @freq_type        = 4,
      @freq_interval    = 1,
      @active_start_time = @DevicesFullTime;
+
+EXEC msdb.dbo.sp_add_jobserver @job_id = @JobId, @server_name = N'(local)';
+PRINT 'created: ' + @Name;
+
+/* ---- 6. send calibration status to Priority (MBA-911) ---------------------------------------- */
+SET @Name = N'MABA - Send calibration status to Priority' + @NameSuffix;
+IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @Name)
+    EXEC msdb.dbo.sp_delete_job @job_name = @Name, @delete_unused_schedule = 1;
+
+SET @JobId = NULL;   /* see the note on the first job */
+
+EXEC msdb.dbo.sp_add_job
+     @job_name         = @Name,
+     @enabled          = 1,   /* the mode row decides whether anything is sent - see the header */
+     @description      = N'Writes the calibration steps the app recorded (dbo.PriorityStatusOutbox) into Priority''s load table MBA_CALIBLOAD_INIT, and collects Priority''s answers (MBA-911). Sends only while dbo.PriorityStatusWriteMode is Send.',
+     @owner_login_name = @OwnerLogin,
+     @job_id           = @JobId OUTPUT;
+
+EXEC msdb.dbo.sp_add_jobstep
+     @job_id         = @JobId,
+     @step_name      = N'EXEC dbo.SendPriorityStatusOutbox @Apply = 1',
+     @subsystem      = N'TSQL',
+     @database_name  = @Database,
+     @command        = N'EXEC dbo.SendPriorityStatusOutbox @Apply = 1, @ShowRows = 0;',
+     @retry_attempts = 0,   /* the next run is 5 minutes away; a row that failed is retried then */
+     @on_success_action = 1,
+     @on_fail_action    = 2;
+
+EXEC msdb.dbo.sp_add_jobschedule
+     @job_id               = @JobId,
+     @name                 = N'Every 5 minutes',
+     @freq_type            = 4,   /* daily ...                   */
+     @freq_interval        = 1,
+     @freq_subday_type     = 4,   /* ... repeating every N minutes */
+     @freq_subday_interval = 5,
+     @active_start_time    = @SendTime;
 
 EXEC msdb.dbo.sp_add_jobserver @job_id = @JobId, @server_name = N'(local)';
 PRINT 'created: ' + @Name;

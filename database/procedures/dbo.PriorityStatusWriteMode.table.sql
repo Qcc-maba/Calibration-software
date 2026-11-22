@@ -8,9 +8,10 @@
                      This is the dry run the ticket asks for: a week of it can be compared with what
                      Priority actually recorded before anything is written to the ERP.
 
-    There is no 'Send' value yet, ON PURPOSE. The CHECK constraint below makes it impossible to
-    switch sending on before the sender (phase 3) exists and has been tested against Priority's test
-    company s190225. Phase 3 widens the constraint in the same change that adds the sender.
+        Send       : accepted events wait for dbo.SendPriorityStatusOutbox, which writes them into
+                     Priority's load table (phase 3). Added by
+                     database/schema/dbo.PriorityStatusOutbox.Sending.sql, which widens the CHECK
+                     constraint below; this file still creates the phase 2 table it changes.
 
     Changing the mode is a deliberate, logged act: set UpdatedBy and Reason.
         UPDATE dbo.PriorityStatusWriteMode
