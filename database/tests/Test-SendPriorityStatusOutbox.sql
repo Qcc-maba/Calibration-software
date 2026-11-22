@@ -9,8 +9,12 @@
     MBA_CALIBSTATUSES. It stands in for Priority's jobs and loader by copying the rows along the
     chain itself, the way the UpdateDocPriority and to_priority_MBA_CALIBLOAD jobs do.
 
-    It deletes what it created at the end, and puts the mode switch back. Anything other than 'PASS'
-    in Result is a failure.
+    dbo.fnPriorityLinkRefusal allows only priority-test's address outside PROD, so while it runs this
+    file adds 'localhost' to that function's test list, and takes it out again at the end. A run that
+    died half way is undone by the next one before it starts.
+
+    It deletes what it created at the end, and puts the mode switch and the function back. Anything
+    other than 'PASS' in Result is a failure.
 
     What it proves:
       1. Dry run writes nothing, in Priority or here.
@@ -41,6 +45,29 @@ BEGIN
            Actual = CONCAT(DB_NAME(), N' via ', @LinkName, N' -> ', @LinkSource), Result = N'FAIL';
     RETURN;
 END
+
+/* Let the local loopback link through dbo.fnPriorityLinkRefusal for the length of this file. */
+DECLARE @FnPlain   NVARCHAR(200) = N'VALUES (N''31.168.173.93,14330'');',
+        @FnPatched NVARCHAR(200) = N'VALUES (N''31.168.173.93,14330''), (N''localhost''); /* Test-SendPriorityStatusOutbox, local only */';
+DECLARE @FnOriginal NVARCHAR(MAX) = REPLACE(OBJECT_DEFINITION(OBJECT_ID(N'dbo.fnPriorityLinkRefusal')), @FnPatched, @FnPlain);
+IF CHARINDEX(@FnPlain, ISNULL(@FnOriginal, N'')) = 0
+BEGIN
+    SELECT Section = N'setup', Test = N'dbo.fnPriorityLinkRefusal can be widened for the test',
+           Expected = N'its test list', Actual = N'test list not found', Result = N'FAIL';
+    RETURN;
+END
+/* SQL Server stores "CREATE OR ALTER" as plain CREATE, so turn that CREATE into ALTER to rerun it. */
+DECLARE @FnAt INT = CHARINDEX(N'FUNCTION dbo.fnPriorityLinkRefusal (', @FnOriginal);
+DECLARE @FnHead NVARCHAR(MAX) = RTRIM(LEFT(@FnOriginal, @FnAt - 1));
+IF RIGHT(@FnHead, 6) <> N'CREATE'
+BEGIN
+    SELECT Section = N'setup', Test = N'dbo.fnPriorityLinkRefusal can be widened for the test',
+           Expected = N'CREATE FUNCTION', Actual = RIGHT(@FnHead, 30), Result = N'FAIL';
+    RETURN;
+END
+SET @FnOriginal = LEFT(@FnHead, LEN(@FnHead) - 6) + N'ALTER ' + SUBSTRING(@FnOriginal, @FnAt, LEN(@FnOriginal));
+DECLARE @FnTest NVARCHAR(MAX) = REPLACE(@FnOriginal, @FnPlain, @FnPatched);
+EXEC sys.sp_executesql @FnTest;
 
 DECLARE @Computer VARCHAR(50) = 'CalibratorApp-' + DB_NAME(),
         @ModeBefore VARCHAR(12) = (SELECT Mode FROM dbo.PriorityStatusWriteMode WHERE Id = 1),
@@ -274,6 +301,12 @@ DELETE FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT WHERE COMPUTER_NAME = @Computer
 DELETE FROM amaba.dbo.MBA_CALIBSTATSLOG WHERE DOC = @DocC AND KLINE = 99999;
 DELETE FROM dbo.PriorityStatusOutbox WHERE Doc IN (@DocA, @DocB, @DocC, @DocD);
 UPDATE dbo.PriorityStatusWriteMode SET Mode = @ModeBefore WHERE Id = 1;
+EXEC sys.sp_executesql @FnOriginal;
+
+INSERT @Out SELECT N'clean up', N'link check back as it was', N'localhost refused',
+       ISNULL(dbo.fnPriorityLinkRefusal(@LinkName), N'(allowed)'),
+       IIF(dbo.fnPriorityLinkRefusal(@LinkName) IS NOT NULL
+           AND CHARINDEX(@FnPatched, OBJECT_DEFINITION(OBJECT_ID(N'dbo.fnPriorityLinkRefusal'))) = 0, N'PASS', N'FAIL');
 
 INSERT @Out SELECT N'clean up', N'nothing left behind', N'0 rows, mode restored',
        CONCAT((SELECT COUNT(*) FROM dbo.PriorityStatusOutbox WHERE Doc IN (@DocA, @DocB, @DocC, @DocD))
