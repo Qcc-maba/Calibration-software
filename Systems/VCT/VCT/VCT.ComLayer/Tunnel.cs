@@ -35,6 +35,20 @@ namespace Maba.VCT.ComLayer
         public string VisaResource { get; set; } = null;
         public int VisaTimeoutMs { get; set; } = 5000;
 
+        // Network instrument tunnel settings (MBA-1058). Set TcpClientAddress (an IP or a host name) to enable it:
+        // the server connects OUT to the instrument's raw SCPI socket, and reconnects on every rediscovery pass
+        // while the link is down. The port is whatever the instrument is set to - 5025 is the SCPI convention, the
+        // GW Instek DAQ-9600 ships with 3490. Unlike the listening tunnel above (Address/Ports), this one dials.
+        public string TcpClientAddress { get; set; } = null;
+        public int TcpClientPort { get; set; } = 5025;
+        public int TcpConnectTimeoutMs { get; set; } = 3000;
+
+        /// <summary>True when this tunnel connects out to a network instrument.</summary>
+        public bool IsTcpClient
+        {
+            get { return !string.IsNullOrWhiteSpace(TcpClientAddress); }
+        }
+
         #endregion
 
         #region Ctor
