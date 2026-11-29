@@ -238,12 +238,18 @@ IF @DNone IS NOT NULL
            CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
     FROM dbo.fnMasterValueAfterCorrection(@DNone, 100, NULL) AS f;
 
-/* A NULL reading must not be treated as zero and silently compensated. */
-INSERT @Out (Section, Test, Expected, Actual, Result)
-SELECT N'3 empty', N'a NULL reading returns NULL, not the deviation at zero',
-       N'NULL', ISNULL(CAST(f.CorrectedExact AS NVARCHAR(40)), N'NULL'),
-       CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
-FROM dbo.fnMasterValueAfterCorrection(@D98, NULL, @DegC) AS f;
+/* A NULL reading must not be treated as zero and silently compensated. Needs a real master and
+   quantity: with a NULL device as well, a NULL answer would prove nothing. */
+IF @D98 IS NULL
+    INSERT @Out (Section, Test, Expected, Actual, Result)
+    VALUES (N'3 empty', N'a NULL reading returns NULL, not the deviation at zero', N'NULL', N'-',
+            N'SKIP - needs 31-98 and degC, see section 2');
+ELSE
+    INSERT @Out (Section, Test, Expected, Actual, Result)
+    SELECT N'3 empty', N'a NULL reading returns NULL, not the deviation at zero',
+           N'NULL', ISNULL(CAST(f.CorrectedExact AS NVARCHAR(40)), N'NULL'),
+           CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
+    FROM dbo.fnMasterValueAfterCorrection(@D98, NULL, @DegC) AS f;
 
 
 /* ============================================================================================= */

@@ -100,6 +100,10 @@ WHERE cc.IsDeleted = 0 AND ISNULL(cc.IsActive, 1) = 1 AND cc.CustomerContactEmai
      request, so a contact who is also a user never gets 52014 in 2c. On PROD the first match was. */
   AND NOT EXISTS (SELECT 1 FROM dbo.Users AS u
                   WHERE LOWER(LTRIM(RTRIM(u.Email))) = LOWER(LTRIM(RTRIM(cc.CustomerContactEmail))))
+  /* and not reaching @CustA through its portal set either: the procedures decide ownership with
+     dbo.GetPortalCustomerIds, which can cover customers the address is not a direct contact of */
+  AND NOT EXISTS (SELECT 1 FROM dbo.GetPortalCustomerIds(LOWER(LTRIM(RTRIM(cc.CustomerContactEmail)))) AS s
+                  WHERE s.CustomerId = @CustA)
 ORDER BY cc.CustomerContactId;
 
 SELECT TOP (1) @Staff = LOWER(LTRIM(RTRIM(u.Email)))
