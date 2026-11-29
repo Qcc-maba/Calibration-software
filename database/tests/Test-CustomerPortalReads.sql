@@ -73,6 +73,7 @@
         R6  GetCustomerDashboardData: the search text is searched for, not executed.
         R7  MBA-996: a hidden device leaves the list and the detail; a device typed in for the set
             is listed as not registered with no visit and opens; another customer's is in neither.
+        R8  MBA-1063: GetCustomerDashboardData still works when its query passes 4000 characters.
 
     MBA-996 (2026-11-15): the device list and detail return dbo.CustomerDevices ids, so their R2
     check maps id to a device of the set and latestOrderDetailsItemId to an item of the set; the
@@ -807,5 +808,57 @@ INSERT @Out SELECT N'R7 devices', N'detail of a calibrated device shows the cust
        IIF(@Err IS NULL, CONCAT(@N, N' rows'), LEFT(CONCAT(@Err, N' ', @Msg), 80)),
        CASE WHEN @OwnDevice IS NULL THEN N'SKIP - fixture missing'
             WHEN @Err IS NULL AND @N = 1 THEN N'PASS' ELSE N'FAIL' END;
+
+
+/* =============================================================================================
+   R8 - MBA-1063: GetCustomerDashboardData's query must survive passing 4000 characters.
+   The query is built with CONCAT and +, and a chain of non-MAX strings is cut at 4000 characters
+   without an error; the statement then ends mid-word and every search failed with error 137
+   (Must declare the scalar variable "@Row..."). With a search the query was about 3925 characters
+   with LF line endings and 4009 with CRLF, so whether R6 caught it depended on how the procedure
+   happened to be deployed. The search text is a parameter, so a long search does not lengthen it.
+
+   So this case takes the deployed body, puts a 500-character comment inside the query text, creates
+   that as a scratch procedure and calls it with an empty search, which keeps the search clause in
+   the query and matches every row. It must return the same rows as the procedure itself. The
+   scratch procedure lives only inside the case's transaction.
+   ============================================================================================= */
+DECLARE @DashDef NVARCHAR(MAX) = OBJECT_DEFINITION(OBJECT_ID(N'dbo.GetCustomerDashboardData'));
+DECLARE @DashName NVARCHAR(100) = N'[dbo].[GetCustomerDashboardData]',
+        @DashMark NVARCHAR(100) = N';WITH ds',
+        @DashSkip NVARCHAR(80) = NULL;
+SET @DashSkip =
+    CASE WHEN @Me IS NULL THEN N'SKIP - fixture missing'
+         WHEN @DashDef IS NULL THEN N'SKIP - procedure not deployed'
+         WHEN (LEN(@DashDef) - LEN(REPLACE(@DashDef, @DashName, N''))) / LEN(@DashName) <> 1
+           OR (LEN(@DashDef) - LEN(REPLACE(@DashDef, @DashMark, N''))) / LEN(@DashMark) <> 1
+              THEN N'SKIP - body changed shape, update R8' END;
+SELECT @N = NULL, @M = NULL, @Err = NULL, @Msg = NULL;
+IF @DashSkip IS NULL
+BEGIN
+    BEGIN TRY
+        BEGIN TRAN;
+        TRUNCATE TABLE #Dash;
+        INSERT #Dash EXEC dbo.GetCustomerDashboardData @LoggedInUserEmail = @Me, @RowsOfPage = 100000,
+            @GlobalSearch = N'';
+        SELECT @M = COUNT(*) FROM #Dash;
+
+        SET @DashDef = REPLACE(REPLACE(@DashDef, @DashName, N'[dbo].[zzMBA1063_DashboardPadded]'),
+                               @DashMark, @DashMark + N' /* ' + REPLICATE(N'x', 500) + N' */');
+        EXEC (@DashDef);
+        TRUNCATE TABLE #Dash;
+        INSERT #Dash EXEC dbo.zzMBA1063_DashboardPadded @LoggedInUserEmail = @Me, @RowsOfPage = 100000,
+            @GlobalSearch = N'';
+        SELECT @N = COUNT(*) FROM #Dash;
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+END;
+INSERT @Out SELECT N'R8 long query', N'query over 4000 characters with a search: same rows as the procedure', CONCAT(@M, N' rows, no error'),
+       IIF(@Err IS NULL, CONCAT(@N, N' rows'), LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)),
+       COALESCE(@DashSkip, CASE WHEN @Err IS NULL AND @N = @M THEN N'PASS' ELSE N'FAIL' END);
 
 SELECT Seq, Section, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
