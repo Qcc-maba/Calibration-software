@@ -485,3 +485,20 @@ same files as on PROD. Expected on STAGE: 7 rows to retire, 1 point moved from 4
 4653 retired with its own test curve, and 21-260's 182 corrections moved from 622 (retired by MBA-902 in
 August) to the active 810 (`MOVE CERT` rows). The whole sequence, and `database/tests/Test-MabaIdOneActiveDevice.sql`
 before (4 of 6 failing) and after (6 of 6 passing), was run on a fresh local copy of STAGE on 2026-11-26.
+
+---
+
+# Step 12 - MBA-1060 procedures without the bundle's comment line (MBA-1064)
+
+Step 11's file put a `/* ==== <name> ==== */` separator line in the same batch as each `CREATE OR ALTER`.
+SQL Server stores the whole batch as the procedure's text, so on PROD the four procedures carry that
+extra line, and `Compare-Schema.ps1` (which compares bodies, comments included) reports them as
+DIFFERS although the code equals STAGE.
+
+| File | What to expect |
+|---|---|
+| `12-MBA-1064-MBA1060-procedures-no-comment.sql` | Re-creates the same four procedures from `database/procedures/`, each separator now a `PRINT` batch of its own. Last result: 4 rows, all `MATCHES STAGE` and `OK`, and `HEBREW OK` on `stg.MergeMeasurementDevicesCorrection`. No behaviour change. Then `Compare-Schema.ps1 -FailOnUnexpected`. |
+
+**Next bundle: keep every CREATE batch exactly the procedure file.** A comment, a banner or a blank
+`PRINT` between `GO` and `CREATE` becomes part of the procedure on that server only. Put separators in
+their own batch, as file 12 does.
