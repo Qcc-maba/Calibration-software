@@ -18,7 +18,8 @@
         @Multi   an active address whose customer set holds live items under at least two customers
         @ItemA   a live item of the first of those customers, @ItemB of the second
         @Foreign a live item of a customer outside @Multi's set
-        @Other   another active address whose set does not include @ItemA's customer
+        @Other   another active address whose set does not include @ItemA's customer, and not an
+                 MBA user (staff may resolve any request)
         @Staff   an MBA user (dbo.Users) who is not a customer contact
 */
 SET NOCOUNT ON;
@@ -95,6 +96,10 @@ WHERE cc.IsDeleted = 0 AND ISNULL(cc.IsActive, 1) = 1 AND cc.CustomerContactEmai
   AND NOT EXISTS (SELECT 1 FROM dbo.CustomerContacts AS c2
                   WHERE c2.CustomerId = @CustA AND c2.IsDeleted = 0
                     AND LOWER(LTRIM(RTRIM(c2.CustomerContactEmail))) = LOWER(LTRIM(RTRIM(cc.CustomerContactEmail))))
+  /* MBA-1063: not staff either. ResolveCustomerPortalRequest lets any dbo.Users address resolve any
+     request, so a contact who is also a user never gets 52014 in 2c. On PROD the first match was. */
+  AND NOT EXISTS (SELECT 1 FROM dbo.Users AS u
+                  WHERE LOWER(LTRIM(RTRIM(u.Email))) = LOWER(LTRIM(RTRIM(cc.CustomerContactEmail))))
 ORDER BY cc.CustomerContactId;
 
 SELECT TOP (1) @Staff = LOWER(LTRIM(RTRIM(u.Email)))
