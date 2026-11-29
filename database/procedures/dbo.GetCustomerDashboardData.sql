@@ -58,6 +58,11 @@ GO
     CONCAT around it are both MAX. A separate first CONCAT argument would not have been enough:
     the chain is evaluated before CONCAT sees it. Test-CustomerPortalReads.sql case R8 pads the
     query past 4000 characters and must pass whatever the line endings are.
+
+    Also in MBA-1063: the fallback status for an empty StatusDescriptionHEB was Hebrew inside the
+    varchar literal, which this database's Latin collation turns into ?? ???? ????? when the
+    procedure parses it. It is now spliced in as its own N'' literal, the way the other Hebrew
+    strings in the query already are. No item on STAGE or PROD reached that branch on 2026-11-29.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -144,7 +149,7 @@ devices_cnt
 AS
 (
 SELECT
-COALESCE(NULLIF(d.DeviceStatus,N''''),N''לא ניתן לקבוע'') as DeviceStatus
+COALESCE(NULLIF(d.DeviceStatus,N''''),N'''+N'לא ניתן לקבוע'+''') as DeviceStatus
 ,d.CalibratioinDate
 ,d.NextCalibrationDate
 ,d.CalibratioinLocation
