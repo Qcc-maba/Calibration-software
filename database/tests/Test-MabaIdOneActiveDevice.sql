@@ -30,7 +30,10 @@ SELECT TOP (1) @B = ID FROM dbo.MeasurementDevices WHERE IsDeleted = 0 AND MabaI
 IF @A IS NULL OR @B IS NULL
 BEGIN
     /* fewer than two numbered active devices: checks 1-4 have nothing to work with */
-    INSERT @R VALUES (1, N'edit to a taken number refused', 'SKIP', N'needs two active devices with a MABA number');
+    INSERT @R VALUES (1, N'edit to a taken number refused', 'SKIP', N'needs two active devices with a MABA number'),
+                     (2, N'create with a taken number refused', 'SKIP', N'needs two active devices with a MABA number'),
+                     (3, N'edit keeping its own number allowed', 'SKIP', N'needs two active devices with a MABA number'),
+                     (4, N'raw insert of a taken number blocked', 'SKIP', N'needs two active devices with a MABA number');
     GOTO Certs;
 END
 
@@ -114,7 +117,10 @@ DECLARE @CMaba NVARCHAR(50) =
     FROM dbo.MeasurementDevices AS d
     WHERE d.IsDeleted = 1
       AND EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections c WHERE c.MeasurementDevicesId = d.ID AND c.IsDeleted = 0)
-      AND EXISTS (SELECT 1 FROM dbo.MeasurementDevices a WHERE a.MabaID = d.MabaID AND a.IsDeleted = 0)
+      /* the active copy has a certificate too, so 0 rows would really be a failure */
+      AND EXISTS (SELECT 1 FROM dbo.MeasurementDevices a
+                  JOIN dbo.MeasurementDevicesCorrections ac ON ac.MeasurementDevicesId = a.ID AND ac.IsDeleted = 0
+                  WHERE a.MabaID = d.MabaID AND a.IsDeleted = 0)
     ORDER BY d.ID
 );
 IF @CMaba IS NULL

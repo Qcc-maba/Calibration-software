@@ -39,7 +39,8 @@
       - link rows sit on more than one copy (someone has to decide which one is real), or
       - a copy that would be retired has link rows, or
       - a copy that would be retired has certificate rows that differ from the kept copy's
-        (count + checksum of every certificate table, ignoring ids, dates and the user), or
+        (row count + SHA-256 of the ordered rows of every certificate table, ignoring ids, dates
+        and the user - exact, unlike CHECKSUM_AGG, whose XOR lets repeated rows cancel out), or
       - a copy that would be retired is classed 'Data logger' and the kept copy is not.
     The run also refuses outright when a foreign key to MeasurementDevices comes from a table this
     script does not know about, since its rows would not have been counted.
@@ -74,7 +75,9 @@
     @RescueCertMabaIds, when the one surviving active copy has no rows in a certificate table and
     exactly one retired copy (retired earlier, or by this run) has some, those rows move to the
     surviving copy (MOVE CERT rows in the plan). Never for any other MabaID: a number reused after
-    its device was deleted must not inherit the old device's certificate. The readers skip retired devices, so
+    its device was deleted must not inherit the old device's certificate. Within a duplicate group
+    the rows come only from copies this run retires; a copy retired earlier is a source only for a
+    MabaID in @RescueCertMabaIds, because it may be a different instrument that once had the number. The readers skip retired devices, so
     otherwise the certificate is lost to the station. STAGE 2026-11-26: 21-260's 182 corrections
     sit on 622, retired by MBA-902's merge, while the active 810 has none. PROD: none. Two retired
     copies with rows for the same table refuse the MabaID instead.
@@ -96,7 +99,7 @@ SET XACT_ABORT ON;
 
 /* SSMS keeps temp tables for the life of the tab's session: without these, a second run in the
    same tab (the dry run after @Apply = 1) fails at once with 2714 "#Copy already exists". */
-DROP TABLE IF EXISTS #Copy, #Ref, #Sig, #Plan, #Refused, #Move, #Moved, #Survivor, #CertMove;
+DROP TABLE IF EXISTS #Copy, #Ref, #Sig, #Plan, #Refused, #Move, #Moved, #Survivor, #CertMove, #Rescue;
 
 DECLARE @Apply BIT = 0;
 
@@ -115,6 +118,9 @@ BEGIN
     INSERT @RetireDifferingCertMabaIds (MabaID) VALUES (N'21-675');
     INSERT @RescueCertMabaIds (MabaID) VALUES (N'21-260');
 END
+
+/* the rescue list as a temp table too: a table variable is not visible inside sp_executesql */
+SELECT MabaID INTO #Rescue FROM @RescueCertMabaIds;
 
 DECLARE @RunStamp DATETIME2(0) = SYSDATETIME();
 
@@ -185,7 +191,9 @@ BEGIN
         IF @Kind = 'cert'
         BEGIN
             /* the content columns: not the identity, the device id, dates, the user or the flag */
-            SELECT @SigCols = STRING_AGG(N'x.' + QUOTENAME(c.name), N', ') WITHIN GROUP (ORDER BY c.column_id)
+            /* one text per row, every content column, NULL marked - hashed in order below */
+            SELECT @SigCols = STRING_AGG(CAST(N'ISNULL(CONVERT(NVARCHAR(MAX), x.' + QUOTENAME(c.name) + N'), N''~null~'')' AS NVARCHAR(MAX)), N' + N''|'' + ')
+                              WITHIN GROUP (ORDER BY c.column_id)
             FROM sys.columns AS c
             WHERE c.object_id = OBJECT_ID(N'dbo.' + @Tbl)
               AND c.is_identity = 0
@@ -194,7 +202,8 @@ BEGIN
               AND c.name NOT IN (N'UpdateUserID', N'IsDeleted');
 
             SET @Sql = N'INSERT #Sig (ID, Tbl, Sig) SELECT x.' + QUOTENAME(@Col) + N', @Tbl,
-                         CONCAT(COUNT(*), N'':'', CHECKSUM_AGG(BINARY_CHECKSUM(' + @SigCols + N')))
+                         CONCAT(COUNT(*), N'':'', CONVERT(NVARCHAR(66), HASHBYTES(''SHA2_256'',
+                                STRING_AGG(' + @SigCols + N', N''#'') WITHIN GROUP (ORDER BY ' + @SigCols + N')), 1))
                          FROM dbo.' + QUOTENAME(@Tbl) + N' AS x
                          WHERE x.' + QUOTENAME(@Col) + N' IN (SELECT ID FROM #Copy)' + @Active + N'
                          GROUP BY x.' + QUOTENAME(@Col) + N';';
@@ -387,7 +396,10 @@ BEGIN
                      FROM dbo.' + QUOTENAME(@Tbl) + N' AS x
                      JOIN dbo.MeasurementDevices AS d ON d.ID = x.' + QUOTENAME(@Col) + N'
                      JOIN #Survivor AS s ON s.MabaID = d.MabaID AND s.ID <> d.ID
-                     WHERE (d.IsDeleted = 1 OR EXISTS (SELECT 1 FROM #Plan AS p WHERE p.ID = d.ID AND p.Action = ''RETIRE''))' + @Active + N'
+                     /* a copy this run retires; an earlier-retired copy only for a MabaID named on purpose,
+                        since it may be another instrument that once had the number */
+                     WHERE (EXISTS (SELECT 1 FROM #Plan AS p WHERE p.ID = d.ID AND p.Action = ''RETIRE'')
+                            OR (d.IsDeleted = 1 AND d.MabaID IN (SELECT MabaID FROM #Rescue)))' + @Active + N'
                        AND NOT EXISTS (SELECT 1 FROM dbo.' + QUOTENAME(@Tbl) + N' AS y
                                        WHERE y.' + QUOTENAME(@Col) + N' = s.ID' + REPLACE(@Active, N'x.', N'y.') + N')
                      GROUP BY s.MabaID, d.ID, s.ID;';

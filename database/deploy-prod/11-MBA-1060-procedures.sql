@@ -1,4 +1,4 @@
-/*
+﻿/*
     11-MBA-1060-procedures - PROD (CalibratorProd) only. Step 1 of 3 for MBA-1060.
 
     Deploys four procedures, copied verbatim from database/procedures/ (regenerate this file
@@ -10,7 +10,10 @@
 
     Safe BEFORE the cleanup: none of them changes any result while duplicates still exist,
     except refusing a NEW collision. Run in SSMS on CalibratorProd as sa. Expect the last
-    result to be one row: 4.
+    result to be one row: 4 | HEBREW OK. With sqlcmd pass -f 65001: the corrections sync holds
+    Hebrew literals that a wrong codepage turns into mojibake without any error (the file has a
+    BOM for SSMS's sake). Run step 2 right after this one, so the corrections sync cannot attach a
+    new certificate to a copy step 2 is about to retire.
 
     Then step 2: database/data/Retire-DuplicateMeasurementDevices.sql (see RUNBOOK.md, MBA-1060).
 */
@@ -564,13 +567,17 @@ END
 GO
 
 /* ---- Check: expect a single row reading 4 ------------------------------------------------------ */
-SELECT COUNT(*) AS mba1060_procedures_expect_4
+SELECT COUNT(*) AS mba1060_procedures_expect_4,
+       CASE WHEN OBJECT_DEFINITION(OBJECT_ID('stg.MergeMeasurementDevicesCorrection')) LIKE N'%אלקטרוניקה%'
+             AND OBJECT_DEFINITION(OBJECT_ID('stg.MergeMeasurementDevicesCorrection')) LIKE N'%טמפרטורה ולחות%'
+            THEN 'HEBREW OK' ELSE 'HEBREW CORRUPTED - redeploy with -f 65001' END AS merge_hebrew_expect_ok
 FROM sys.sql_modules AS m
 JOIN sys.objects AS o ON o.object_id = m.object_id
 JOIN sys.schemas AS s ON s.schema_id = o.schema_id
 WHERE s.name + '.' + o.name IN ('dbo.GetMeasurementDevicesCorrections', 'stg.MergeMeasurementDevicesCorrection', 'dbo.CreateEquipmentRecord', 'dbo.EditEquipmentRecord')
   AND m.definition LIKE '%MBA-1060%'
-  AND m.uses_quoted_identifier = 1;
+  AND m.uses_quoted_identifier = 1
+  AND m.uses_ansi_nulls = 1;
 GO
 SET NOEXEC OFF;  -- harmless when the guard did not fire
 GO

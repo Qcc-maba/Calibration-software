@@ -472,7 +472,12 @@ Re-create it with it `ON` first. STAGE's copy is already `ON`.
 **STAGE** (`Calibrator`): step 1 is not the bundle, which refuses any database but `CalibratorProd`. Deploy the four
 files from `database/procedures/` instead (`dbo.GetMeasurementDevicesCorrections`, `stg.MergeMeasurementDevicesCorrection`,
 `dbo.CreateEquipmentRecord`, `dbo.EditEquipmentRecord`). Each starts with `SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;`,
-so even `sqlcmd` without `-I` creates them with the settings the unique index needs. Check before step 3:
+so even `sqlcmd` without `-I` creates them with the settings the unique index needs. With `sqlcmd`, always
+pass `-f 65001`: `stg.MergeMeasurementDevicesCorrection` holds Hebrew `CASE` literals that a wrong codepage turns
+into mojibake silently, and the sync then matches no category and inserts nothing. Check it with
+`OBJECT_DEFINITION(OBJECT_ID('stg.MergeMeasurementDevicesCorrection')) LIKE N'%אלקטרוניקה%'` (PROD's bundle does).
+Run steps 1 and 2 back to back: in between, the corrections sync may attach a new certificate to a copy step 2
+retires, and step 2 then refuses that MabaID. Check before step 3:
 `SELECT COUNT(*) FROM sys.sql_modules WHERE object_id IN (OBJECT_ID('dbo.GetMeasurementDevicesCorrections'),
 OBJECT_ID('stg.MergeMeasurementDevicesCorrection'), OBJECT_ID('dbo.CreateEquipmentRecord'), OBJECT_ID('dbo.EditEquipmentRecord'))
 AND definition LIKE '%MBA-1060%' AND uses_quoted_identifier = 1 AND uses_ansi_nulls = 1` must return 4. Steps 2-4 are the
