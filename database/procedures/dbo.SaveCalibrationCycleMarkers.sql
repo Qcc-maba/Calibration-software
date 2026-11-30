@@ -12,6 +12,10 @@ GO
     the per-type results on the Summary screen and in the report stay the same (Jira 38416, 38479).
     A cycle may hold several markers of every type but Calibration (Nofar, 38499).
 
+    Deploy dbo.CalibrationCycleMarkers.table.sql first (its 38499 upgrade): on the old table a second
+    marker of a type, or a PeakMode beyond Stabilization, fails on its index or check with a raw
+    2601 / 547 instead of the 51000 messages below, which the app maps.
+
     @OrderDetailsItemId + @CalibrationCycleStartDate  the cycle (the key of dbo.CalibrationCycles;
             cycles have no id). It must exist and be live, so a new cycle is saved first.
 
@@ -36,7 +40,8 @@ GO
         rather than read as absent.
 
     Rules (Nofar, MBA-983, 38474 and 38499), refused with THROW 51000:
-        - one Calibration marker per cycle; any number of the other types;
+        - one Calibration marker per cycle; any number of the other types, but never two of one
+          type on the same lines;
         - the type's number of lines, strictly in time order;
         - every Stabilization end may be at the Calibration start but not after it;
         - PeakMode not on Calibration nor on a one-line General; no results on a one-line General;
@@ -154,6 +159,10 @@ BEGIN
         THROW 51000, 'Type must be Calibration, Stabilization, DoorOpening, PowerFailure or General.', 1;
     IF (SELECT COUNT(*) FROM #New WHERE MarkerType = N'Calibration') > 1
         THROW 51000, 'One Calibration marker per cycle.', 1;
+    /* a double-submitted marker: the Summary screen and the report would count it twice (review of
+       #81). GROUP BY treats two NULL lines as equal. */
+    IF EXISTS (SELECT 1 FROM #New GROUP BY MarkerType, Time1, Time2, Time3 HAVING COUNT(*) > 1)
+        THROW 51000, 'Two markers of one type on the same lines.', 1;
     IF EXISTS (SELECT 1 FROM #New WHERE Time1 IS NULL)
         THROW 51000, 'Every marker needs Time1.', 1;
     IF EXISTS (SELECT 1 FROM #New
@@ -254,6 +263,7 @@ BEGIN
            n.MinValue, n.MaxValue, n.AverageValue,
            n.SecondaryMinValue, n.SecondaryMaxValue, n.SecondaryAverageValue
     FROM #New AS n
-    ORDER BY n.Time1;
+    /* a stable order: several markers may share a Time1 */
+    ORDER BY n.Time1, n.MarkerType, n.Time2, n.Time3;
 END;
 GO

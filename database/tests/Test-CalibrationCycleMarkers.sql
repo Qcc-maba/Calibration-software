@@ -173,20 +173,20 @@ BEGIN TRANSACTION;
     FROM #S WHERE Outcome = N'NoChange';
     DELETE #S;
 
-    /* the same size and the same distinct rows, but which one is repeated changes: a change */
+    /* the same lines, another peak choice on one of two door openings: a change */
     INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
         @CalibrationCycleStartDate = @Cycle, @Apply = 1,
-        @Markers = N'[{"Type":"General","Time1":"2026-11-20T10:25:00"},{"Type":"General","Time1":"2026-11-20T10:25:00"},
-                      {"Type":"General","Time1":"2026-11-20T10:26:00"}]';
+        @Markers = N'[{"Type":"DoorOpening","Time1":"2026-11-20T10:05:00","Time2":"2026-11-20T10:06:00","Time3":"2026-11-20T10:09:00","PeakMode":"Overshoot"},
+                      {"Type":"DoorOpening","Time1":"2026-11-20T10:15:00","Time2":"2026-11-20T10:16:00","Time3":"2026-11-20T10:19:00","PeakMode":"Overshoot"}]';
     DELETE #S;
     INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
         @CalibrationCycleStartDate = @Cycle, @Apply = 1,
-        @Markers = N'[{"Type":"General","Time1":"2026-11-20T10:25:00"},{"Type":"General","Time1":"2026-11-20T10:26:00"},
-                      {"Type":"General","Time1":"2026-11-20T10:26:00"}]';
-    INSERT @Out SELECT N'1b several', N'a repeated marker changing to another is saved, not NoChange', N'3 Saved / 2',
+        @Markers = N'[{"Type":"DoorOpening","Time1":"2026-11-20T10:05:00","Time2":"2026-11-20T10:06:00","Time3":"2026-11-20T10:09:00","PeakMode":"Overshoot"},
+                      {"Type":"DoorOpening","Time1":"2026-11-20T10:15:00","Time2":"2026-11-20T10:16:00","Time3":"2026-11-20T10:19:00","PeakMode":"Undershoot"}]';
+    INSERT @Out SELECT N'1b several', N'another peak on one of two door openings is saved, not NoChange', N'2 Saved / Undershoot',
         CONCAT((SELECT COUNT(*) FROM #S WHERE Outcome = N'Saved'), N' Saved / ',
-               (SELECT COUNT(*) FROM dbo.CalibrationCycleMarkers WHERE OrderDetailsItemId = @Item
-                AND CalibrationCycleStartDate = @Cycle AND IsDeleted = 0 AND Time1 = '2026-11-20T10:26:00')), NULL;
+               (SELECT PeakMode FROM dbo.CalibrationCycleMarkers WHERE OrderDetailsItemId = @Item
+                AND CalibrationCycleStartDate = @Cycle AND IsDeleted = 0 AND Time1 = '2026-11-20T10:15:00')), NULL;
     DELETE #S;
 
 ROLLBACK TRANSACTION;
@@ -253,6 +253,10 @@ INSERT @Cases (Test, Markers, Expected) VALUES
   N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00"},
      {"Type":"Calibration","Time1":"2026-11-20T11:00:00","Time2":"2026-11-20T11:30:00"}]',
   N'One Calibration marker per cycle.'),
+ (N'two markers of one type on the same lines',
+  N'[{"Type":"DoorOpening","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:01:00","Time3":"2026-11-20T10:05:00"},
+     {"Type":"DoorOpening","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:01:00","Time3":"2026-11-20T10:05:00","PeakMode":"Overshoot"}]',
+  N'Two markers of one type on the same lines.'),
  (N'accepted: two markers of another type',
   N'[{"Type":"General","Time1":"2026-11-20T10:00:00"},{"Type":"General","Time1":"2026-11-20T11:00:00"}]',
   N'(no error)'),

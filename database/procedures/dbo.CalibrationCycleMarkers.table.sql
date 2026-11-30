@@ -37,8 +37,9 @@ GO
     marker with a results range except Calibration: Stabilization, DoorOpening, PowerFailure and a
     two-line General (38499).
     The lines of a marker are strictly in time order. Across markers, a Stabilization end may be at
-    the Calibration start but not after it; that rule needs two rows, so
-    dbo.SaveCalibrationCycleMarkers checks it.
+    the Calibration start but not after it, and two markers of one type may not sit on the same
+    lines (a double-submitted marker would count twice in the results); those rules need two rows,
+    so dbo.SaveCalibrationCycleMarkers checks them.
 
     Times are the station's wall-clock time, as dbo.CalibrationCycles stores the cycle's, to the
     millisecond: a marker sits on a logger sample, and samples come faster than once a second.
@@ -95,7 +96,7 @@ BEGIN
         CONSTRAINT CK_CalibrationCycleMarkers_TimeOrder CHECK
             ((Time2 IS NULL OR Time1 < Time2) AND (Time3 IS NULL OR Time2 < Time3)),
         /* on every marker with a results range except Calibration (38499) */
-        CONSTRAINT CK_CalibrationCycleMarkers_PeakMode CHECK
+        CONSTRAINT CK_CalibrationCycleMarkers_PeakMode_38499 CHECK
             (   PeakMode IS NULL
              OR (    PeakMode IN (N'Overshoot', N'Undershoot')
                  AND (   MarkerType IN (N'Stabilization', N'DoorOpening', N'PowerFailure')
@@ -113,11 +114,22 @@ BEGIN
 END
 GO
 
+/* one live Calibration marker per cycle (38499: the only type limited to one). Created before the
+   old per-type index is dropped, so the table is never without a uniqueness guard, even when a run
+   stops part-way (review of #81); the two can coexist, the new one being looser. */
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_OneCalibration'
+                                         AND object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
+CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationCycleMarkers_OneCalibration
+    ON dbo.CalibrationCycleMarkers (OrderDetailsItemId, CalibrationCycleStartDate)
+    WHERE IsDeleted = 0 AND MarkerType = N'Calibration';
+GO
+
 /* Upgrade of a table created before 38499 (STAGE and PROD, 2026-11-25 / 2026-11-29): it allowed
    one live marker of each type per cycle, PeakMode on Stabilization only and no results on any
    General marker. Each step runs only when the old object is there, so the file can be replayed on
    either server and on a fresh database, where the CREATE above already has the new rules. The new
-   rules are looser than the old, so every existing row satisfies them. */
+   rules are looser than the old, so every existing row satisfies them. The new rules have new
+   names, so an old object is found by its name alone, never by reading its definition. */
 IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_CycleType'
                                      AND object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
     DROP INDEX UX_CalibrationCycleMarkers_CycleType ON dbo.CalibrationCycleMarkers;
@@ -135,26 +147,17 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_Calibration
          OR (    MinValue IS NULL AND MaxValue IS NULL AND AverageValue IS NULL
              AND SecondaryMinValue IS NULL AND SecondaryMaxValue IS NULL AND SecondaryAverageValue IS NULL));
 GO
-/* the old PeakMode rule names Stabilization only */
+/* the old PeakMode rule (Stabilization only) */
 IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_PeakMode'
-                                               AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers')
-                                               AND definition NOT LIKE N'%DoorOpening%')
+                                               AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
     ALTER TABLE dbo.CalibrationCycleMarkers DROP CONSTRAINT CK_CalibrationCycleMarkers_PeakMode;
 GO
-IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_PeakMode'
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_PeakMode_38499'
                                                    AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
     ALTER TABLE dbo.CalibrationCycleMarkers WITH CHECK
-    ADD CONSTRAINT CK_CalibrationCycleMarkers_PeakMode CHECK
+    ADD CONSTRAINT CK_CalibrationCycleMarkers_PeakMode_38499 CHECK
         (   PeakMode IS NULL
          OR (    PeakMode IN (N'Overshoot', N'Undershoot')
              AND (   MarkerType IN (N'Stabilization', N'DoorOpening', N'PowerFailure')
                   OR (MarkerType = N'General' AND Time2 IS NOT NULL))));
-GO
-
-/* one live Calibration marker per cycle (38499: the only type limited to one) */
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_OneCalibration'
-                                         AND object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
-CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationCycleMarkers_OneCalibration
-    ON dbo.CalibrationCycleMarkers (OrderDetailsItemId, CalibrationCycleStartDate)
-    WHERE IsDeleted = 0 AND MarkerType = N'Calibration';
 GO
