@@ -45,6 +45,24 @@ GO
         reaches the statement. Anything else sorts by CalibratioinDate instead of failing.
 
     Output, paging, NULL = no search, and LIKE wildcards in the search text behave as before.
+
+    2026-11-29 - MBA-1063: the query no longer stops at 4000 characters.
+    ---------------------------------------------------------------------------------
+    @sql is NVARCHAR(MAX), but what was assigned to it was not: CONCAT of non-MAX arguments
+    returns at most 4000 characters, and so does the + chain of literals that forms its first
+    argument. Both cut without an error. With a search the query is about 3925 characters with
+    LF line endings and 4009 with CRLF, so a CRLF deploy lost the end of the statement and every
+    search failed with error 137, Must declare the scalar variable "@Row...".
+
+    The first operand of that + chain is now CAST(N'' AS NVARCHAR(MAX)), so the chain and the
+    CONCAT around it are both MAX. A separate first CONCAT argument would not have been enough:
+    the chain is evaluated before CONCAT sees it. Test-CustomerPortalReads.sql case R8 pads the
+    query past 4000 characters and must pass whatever the line endings are.
+
+    Also in MBA-1063: the fallback status for an empty StatusDescriptionHEB was Hebrew inside the
+    varchar literal, which this database's Latin collation turns into ?? ???? ????? when the
+    procedure parses it. It is now spliced in as its own N'' literal, the way the other Hebrew
+    strings in the query already are. No item on STAGE or PROD reached that branch on 2026-11-29.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -87,7 +105,8 @@ COALESCE(
 
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(
-'
+/* MBA-1063: MAX from the first operand on - see the header. */
+CAST(N'' AS NVARCHAR(MAX)) + '
 ;WITH ds
 AS
 (
@@ -130,7 +149,7 @@ devices_cnt
 AS
 (
 SELECT
-COALESCE(NULLIF(d.DeviceStatus,N''''),N''לא ניתן לקבוע'') as DeviceStatus
+COALESCE(NULLIF(d.DeviceStatus,N''''),N'''+N'לא ניתן לקבוע'+''') as DeviceStatus
 ,d.CalibratioinDate
 ,d.NextCalibrationDate
 ,d.CalibratioinLocation

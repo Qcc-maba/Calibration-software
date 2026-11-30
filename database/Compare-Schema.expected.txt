@@ -80,7 +80,7 @@ BODIES      | DIFFERS    | dbo.CreateCustomerPortalRequest                     |
 # ---- STAGE ahead of PROD, waiting for its app change ----------------------------------------------
 ROUTINES    | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-904 @SummaryAsJson; deploy with app PR #166 (checklist item 6)
 BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-904 @SummaryAsJson; deploy with app PR #166 (checklist item 6)
-BODIES      | DIFFERS    | dbo.GetCustomerInvoicesFromPriority                 | held back on 2026-10-25; deploy with MBA-998 (invoice PDFs via S3)
+BODIES      | DIFFERS    | dbo.GetCustomerInvoicesFromPriority                 | MBA-998 documentKey from dbo.CustomerInvoiceDocument; deploy with the MBA-998 block below
 BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        | MBA-522 placeholder points keyed by name; on STAGE 2026-11-16, works with the current app too
 
 # ---- MBA-911 Priority calibration status, outbox and sender: on STAGE, PROD later ---------------------
@@ -172,3 +172,42 @@ BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        |
 BODIES      | DIFFERS    | dbo.GetCalibrationCycles                            | MBA-800 returns the Secondary* columns (on top of MBA-980), not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-800 returns the pair (on top of MBA-1004), not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-800 PairId / ValueRole (on top of MBA-904), not deployed to PROD yet
+
+# ---- MBA-998 invoice PDFs to S3: on STAGE 2026-11-22, PROD together with the app change and a PROD ReportArchiveSync with -InvoiceRoot ----
+# Delete this block in the change that deploys MBA-998 to PROD.
+COLUMNS     | STAGE only | dbo.CustomerInvoiceDocument.*                       | MBA-998 invoice PDFs copied to S3, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CustomerInvoiceDocument*                      | MBA-998, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetInvoiceDocumentsToSync                       | MBA-998, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.UpsertCustomerInvoiceDocument                   | MBA-998, not deployed to PROD yet
+
+# ---- MBA-930 order attachments converted into S3: on STAGE 2026-11-23, PROD with a PROD ReportArchiveSync with -OrderAttachmentShare ----
+# Delete this block in the change that deploys it to PROD. Safe ahead of the service: nothing reads these until it runs.
+COLUMNS     | STAGE only | dbo.CrmOrderAttachmentConversion.*                  | MBA-930 conversion state per file, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CrmOrderAttachmentPart.*                        | MBA-930 one row per PDF part, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CrmOrderAttachmentConversion*                 | MBA-930, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CrmOrderAttachmentPart*                       | MBA-930, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetOrderAttachmentsToConvert                    | MBA-930, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SaveOrderAttachmentConversion                   | MBA-930, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetOrderAttachmentDocuments                     | MBA-930, not deployed to PROD yet
+
+# ---- MBA-1056 logger ownership: on STAGE 2026-11-25, PROD before app PR #216 reaches main (STATUS item 23) ----
+# Delete this block in the change that deploys it to PROD. Safe ahead of the app: the current app ignores the save's result.
+COLUMNS     | STAGE only | dbo.LoggerOwnershipTransfer.*                       | MBA-1056 one row per logger taken from a calibrator, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.LoggerOwnershipTransfer*                      | MBA-1056, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetLoggerOtherOwners                            | MBA-1056, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetLoggersTakenFromCalibrator                   | MBA-1056, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.DismissLoggerOwnershipTransfers                 | MBA-1056, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentDevicesToCalibrator             | MBA-1056 save takes the whole logger, on STAGE 2026-11-25, not deployed to PROD yet
+
+# ---- MBA-950 humidity compensation points: on STAGE 2026-11-25 (PR #73), not on PROD yet ----
+# Delete this block in the change that deploys it to PROD. PROD needs MBA-802's PairId column on
+# MeasurmentPointsToOrderDetailsItems first: both read procedures below read it.
+COLUMNS     | STAGE only | dbo.MeasurementDevicesHumidityCorrections.*          | MBA-950 humidity certificate points, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurementDevicesHumidityCorrections*         | MBA-950, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetMasterHumidityCorrectionPoints                | MBA-950, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetMasterValuesAfterCorrection                   | MBA-950, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 rewritten (inline -> multi-statement, new signature), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 triangle interpolation over the points table, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-950 RH rows compensated at the pair's temperature, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-950 same as the singular procedure, not deployed to PROD yet
