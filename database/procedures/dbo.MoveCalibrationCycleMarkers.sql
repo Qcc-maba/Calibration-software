@@ -17,7 +17,8 @@ GO
 
     Only the key moves: the marker times are absolute, so a new cycle start does not move the lines
     on the graph. Markers left live on the target cycle (it was revived from a deleted row that
-    still had some) are retired first, so the one-of-each-type rule holds.
+    still had some) are retired first, so the one-Calibration-marker rule holds (38499) and the
+    moved set is not mixed with old markers.
 
     No @Apply: this is one step of the app's cycle update, not a standalone change, and a default
     dry run there would drop the markers silently.

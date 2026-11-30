@@ -10,6 +10,11 @@ GO
     Saves one chamber cycle's markers as a whole, in one transaction: the set sent replaces the set
     saved. Markers are saved with the cycle so a reload or re-opening the order shows them again, and
     the per-type results on the Summary screen and in the report stay the same (Jira 38416, 38479).
+    A cycle may hold several markers of every type but Calibration (Nofar, 38499).
+
+    Deploy dbo.CalibrationCycleMarkers.table.sql first (its 38499 upgrade): on the old table a second
+    marker of a type, or a PeakMode beyond Stabilization, fails on its index or check with a raw
+    2601 / 547 instead of the 51000 messages below, which the app maps.
 
     @OrderDetailsItemId + @CalibrationCycleStartDate  the cycle (the key of dbo.CalibrationCycles;
             cycles have no id). It must exist and be live, so a new cycle is saved first.
@@ -25,19 +30,22 @@ GO
                   with no time zone (a Z or +hh:mm is refused: converting would drop it
                   silently); as many as the type has
                   (Calibration, Stabilization 2; DoorOpening, PowerFailure 3; General 1 or 2)
-        PeakMode  Overshoot | Undershoot, Stabilization only; null = not chosen yet
+        PeakMode  Overshoot | Undershoot, on Stabilization, DoorOpening, PowerFailure and a
+                  two-line General (38499); null = not chosen yet
         Min, Max, Average (+ Secondary* for the RH value of a Temperature + RH cycle)
-                  the results the app calculated from the readings between the marker's lines.
-                  A General marker has none. Optional: a marker placed where there are no readings
-                  has none either.
+                  the results the app calculated from the readings of the marker's results range.
+                  A one-line General marker has none. Optional: a marker placed where there are no
+                  readings has none either.
         Absent keys read as null. Key names are checked exactly, so a misspelled key is refused
         rather than read as absent.
 
-    Rules (Nofar, MBA-983 and 38474), refused with THROW 51000:
-        - one marker of each type per cycle;
+    Rules (Nofar, MBA-983, 38474 and 38499), refused with THROW 51000:
+        - one Calibration marker per cycle; any number of the other types, but never two of one
+          type on the same lines;
         - the type's number of lines, strictly in time order;
-        - the Stabilization end may be at the Calibration start but not after it;
-        - PeakMode only on Stabilization; no results on General; Min <= Max.
+        - every Stabilization end may be at the Calibration start but not after it;
+        - PeakMode not on Calibration nor on a one-line General; no results on a one-line General;
+          Min <= Max.
     Also refused: an unknown user, a cycle that does not exist or is deleted, malformed JSON, a time
     or a result that does not convert.
 
@@ -149,8 +157,12 @@ BEGIN
                   OR MarkerType COLLATE Latin1_General_100_BIN2
                      NOT IN (N'Calibration', N'Stabilization', N'DoorOpening', N'PowerFailure', N'General'))
         THROW 51000, 'Type must be Calibration, Stabilization, DoorOpening, PowerFailure or General.', 1;
-    IF EXISTS (SELECT 1 FROM #New GROUP BY MarkerType HAVING COUNT(*) > 1)
-        THROW 51000, 'One marker of each type per cycle.', 1;
+    IF (SELECT COUNT(*) FROM #New WHERE MarkerType = N'Calibration') > 1
+        THROW 51000, 'One Calibration marker per cycle.', 1;
+    /* a double-submitted marker: the Summary screen and the report would count it twice (review of
+       #81). GROUP BY treats two NULL lines as equal. */
+    IF EXISTS (SELECT 1 FROM #New GROUP BY MarkerType, Time1, Time2, Time3 HAVING COUNT(*) > 1)
+        THROW 51000, 'Two markers of one type on the same lines.', 1;
     IF EXISTS (SELECT 1 FROM #New WHERE Time1 IS NULL)
         THROW 51000, 'Every marker needs Time1.', 1;
     IF EXISTS (SELECT 1 FROM #New
@@ -162,20 +174,21 @@ BEGIN
         THROW 51000, 'The lines of a marker must be in time order.', 1;
     IF EXISTS (SELECT 1 FROM #New
                WHERE PeakMode IS NOT NULL
-                 AND (MarkerType <> N'Stabilization'
-                      OR PeakMode COLLATE Latin1_General_100_BIN2 NOT IN (N'Overshoot', N'Undershoot')))
-        THROW 51000, 'PeakMode is Overshoot or Undershoot, on the Stabilization marker only.', 1;
+                 AND (   PeakMode COLLATE Latin1_General_100_BIN2 NOT IN (N'Overshoot', N'Undershoot')
+                      OR MarkerType = N'Calibration'
+                      OR (MarkerType = N'General' AND Time2 IS NULL)))
+        THROW 51000, 'PeakMode is Overshoot or Undershoot, on Stabilization, DoorOpening, PowerFailure or a two-line General marker.', 1;
     IF EXISTS (SELECT 1 FROM #New
-               WHERE MarkerType = N'General'
+               WHERE MarkerType = N'General' AND Time2 IS NULL
                  AND COALESCE(MinValue, MaxValue, AverageValue,
                               SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue) IS NOT NULL)
-        THROW 51000, 'A General marker is a visual mark only: it has no results.', 1;
+        THROW 51000, 'A one-line General marker is a visual mark only: it has no results.', 1;
     IF EXISTS (SELECT 1 FROM #New WHERE MinValue > MaxValue OR SecondaryMinValue > SecondaryMaxValue)
         THROW 51000, 'Min must not be greater than Max.', 1;
     IF EXISTS (SELECT 1 FROM #New AS s
                JOIN #New AS c ON c.MarkerType = N'Calibration'
                WHERE s.MarkerType = N'Stabilization' AND s.Time2 > c.Time1)
-        THROW 51000, 'The Stabilization marker must end at or before the Calibration marker starts.', 1;
+        THROW 51000, 'A Stabilization marker must end at or before the Calibration marker starts.', 1;
 
     BEGIN TRANSACTION;
 
@@ -196,16 +209,32 @@ BEGIN
       AND m.CalibrationCycleStartDate = @CalibrationCycleStartDate
       AND m.IsDeleted = 0;
 
-    /* EXCEPT treats two NULLs as equal */
+    /* Compared as multisets: with several markers of one type, two sets of the same size can share
+       every distinct row and still differ in how often each occurs, which a plain EXCEPT misses.
+       GROUP BY and EXCEPT both treat two NULLs as equal. */
     DECLARE @NoChange BIT =
-        CASE WHEN (SELECT COUNT(*) FROM #Old) = (SELECT COUNT(*) FROM #New)
-              AND NOT EXISTS (SELECT MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
-                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue
+        CASE WHEN NOT EXISTS (SELECT MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue, COUNT(*)
                               FROM #New
+                              GROUP BY MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                       SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue
                               EXCEPT
                               SELECT MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
-                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue
-                              FROM #Old)
+                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue, COUNT(*)
+                              FROM #Old
+                              GROUP BY MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                       SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue)
+              AND NOT EXISTS (SELECT MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue, COUNT(*)
+                              FROM #Old
+                              GROUP BY MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                       SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue
+                              EXCEPT
+                              SELECT MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                     SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue, COUNT(*)
+                              FROM #New
+                              GROUP BY MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
+                                       SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue)
              THEN 1 ELSE 0 END;
 
     IF @Apply = 1 AND @NoChange = 0
@@ -234,6 +263,7 @@ BEGIN
            n.MinValue, n.MaxValue, n.AverageValue,
            n.SecondaryMinValue, n.SecondaryMaxValue, n.SecondaryAverageValue
     FROM #New AS n
-    ORDER BY n.Time1;
+    /* a stable order: several markers may share a Time1 */
+    ORDER BY n.Time1, n.MarkerType, n.Time2, n.Time3;
 END;
 GO
