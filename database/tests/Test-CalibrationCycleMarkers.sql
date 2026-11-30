@@ -131,6 +131,68 @@ ROLLBACK TRANSACTION;
 
 
 /* =============================================================================================
+   Section 1b - several markers of one type, PeakMode and results beyond Stabilization (38499)
+   ============================================================================================= */
+DECLARE @Several NVARCHAR(MAX) = N'[
+  {"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00"},
+  {"Type":"DoorOpening","Time1":"2026-11-20T10:05:00","Time2":"2026-11-20T10:06:00","Time3":"2026-11-20T10:09:00",
+   "PeakMode":"Overshoot","Min":19.1,"Max":20.3,"Average":19.9},
+  {"Type":"DoorOpening","Time1":"2026-11-20T10:15:00","Time2":"2026-11-20T10:16:00","Time3":"2026-11-20T10:19:00",
+   "PeakMode":"Undershoot","Min":19.0,"Max":20.2,"Average":19.8},
+  {"Type":"General","Time1":"2026-11-20T10:20:00","Time2":"2026-11-20T10:22:00","PeakMode":"Overshoot",
+   "Min":19.9,"Max":20.1,"Average":20.0},
+  {"Type":"General","Time1":"2026-11-20T10:25:00"}
+]';
+BEGIN TRANSACTION;
+
+    INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Markers = @Several, @Apply = 1;
+    INSERT @Out SELECT N'1b several', N'two door openings and two generals are saved', N'5 Saved / 2 / 2',
+        CONCAT((SELECT COUNT(*) FROM #S WHERE Outcome = N'Saved'), N' Saved / ',
+               (SELECT COUNT(*) FROM dbo.CalibrationCycleMarkers WHERE OrderDetailsItemId = @Item
+                AND CalibrationCycleStartDate = @Cycle AND IsDeleted = 0 AND MarkerType = N'DoorOpening'), N' / ',
+               (SELECT COUNT(*) FROM dbo.CalibrationCycleMarkers WHERE OrderDetailsItemId = @Item
+                AND CalibrationCycleStartDate = @Cycle AND IsDeleted = 0 AND MarkerType = N'General')), NULL;
+    DELETE #S;
+
+    INSERT #G EXEC dbo.GetCalibrationCycleMarkers @OrderDetailsItemId = @Item;
+    INSERT @Out SELECT N'1b several', N'each door opening keeps its own PeakMode, in line-1 order',
+        N'Overshoot,Undershoot',
+        (SELECT STRING_AGG(PeakMode, N',') WITHIN GROUP (ORDER BY Time1) FROM #G
+         WHERE MarkerType = N'DoorOpening' AND CalibrationCycleStartDate = CONVERT(VARCHAR(23), @Cycle, 126)), NULL;
+    INSERT @Out SELECT N'1b several', N'a two-line General has results and a PeakMode',
+        N'19.900000 20.100000 20.000000 / Overshoot',
+        (SELECT CONCAT(MinValue, N' ', MaxValue, N' ', AverageValue, N' / ', PeakMode) FROM #G
+         WHERE MarkerType = N'General' AND Time2 IS NOT NULL
+           AND CalibrationCycleStartDate = CONVERT(VARCHAR(23), @Cycle, 126)), NULL;
+    DELETE #G;
+
+    INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Markers = @Several, @Apply = 1;
+    INSERT @Out SELECT N'1b several', N'the same set again is NoChange', N'5', COUNT(*), NULL
+    FROM #S WHERE Outcome = N'NoChange';
+    DELETE #S;
+
+    /* the same size and the same distinct rows, but which one is repeated changes: a change */
+    INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Apply = 1,
+        @Markers = N'[{"Type":"General","Time1":"2026-11-20T10:25:00"},{"Type":"General","Time1":"2026-11-20T10:25:00"},
+                      {"Type":"General","Time1":"2026-11-20T10:26:00"}]';
+    DELETE #S;
+    INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Apply = 1,
+        @Markers = N'[{"Type":"General","Time1":"2026-11-20T10:25:00"},{"Type":"General","Time1":"2026-11-20T10:26:00"},
+                      {"Type":"General","Time1":"2026-11-20T10:26:00"}]';
+    INSERT @Out SELECT N'1b several', N'a repeated marker changing to another is saved, not NoChange', N'3 Saved / 2',
+        CONCAT((SELECT COUNT(*) FROM #S WHERE Outcome = N'Saved'), N' Saved / ',
+               (SELECT COUNT(*) FROM dbo.CalibrationCycleMarkers WHERE OrderDetailsItemId = @Item
+                AND CalibrationCycleStartDate = @Cycle AND IsDeleted = 0 AND Time1 = '2026-11-20T10:26:00')), NULL;
+    DELETE #S;
+
+ROLLBACK TRANSACTION;
+
+
+/* =============================================================================================
    Section 2 - move with the cycle, delete with the cycle
    ============================================================================================= */
 BEGIN TRANSACTION;
@@ -187,9 +249,13 @@ INSERT @Cases (Test, Markers, Expected) VALUES
   N'Type must be Calibration, Stabilization, DoorOpening, PowerFailure or General.'),
  (N'a type in the wrong case', N'[{"Type":"general","Time1":"2026-11-20T10:00:00"}]',
   N'Type must be Calibration, Stabilization, DoorOpening, PowerFailure or General.'),
- (N'two markers of one type',
+ (N'two calibration markers',
+  N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00"},
+     {"Type":"Calibration","Time1":"2026-11-20T11:00:00","Time2":"2026-11-20T11:30:00"}]',
+  N'One Calibration marker per cycle.'),
+ (N'accepted: two markers of another type',
   N'[{"Type":"General","Time1":"2026-11-20T10:00:00"},{"Type":"General","Time1":"2026-11-20T11:00:00"}]',
-  N'One marker of each type per cycle.'),
+  N'(no error)'),
  (N'no Time1', N'[{"Type":"General"}]', N'Every marker needs Time1.'),
  (N'calibration with one line', N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00"}]',
   N'Wrong number of lines: Calibration and Stabilization have 2, DoorOpening and PowerFailure 3, General 1 or 2.'),
@@ -207,19 +273,31 @@ INSERT @Cases (Test, Markers, Expected) VALUES
   N'The lines of a marker must be in time order.'),
  (N'PeakMode on a calibration marker',
   N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00","PeakMode":"Overshoot"}]',
-  N'PeakMode is Overshoot or Undershoot, on the Stabilization marker only.'),
+  N'PeakMode is Overshoot or Undershoot, on Stabilization, DoorOpening, PowerFailure or a two-line General marker.'),
  (N'an unknown PeakMode',
   N'[{"Type":"Stabilization","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00","PeakMode":"Peak"}]',
-  N'PeakMode is Overshoot or Undershoot, on the Stabilization marker only.'),
- (N'results on a General marker', N'[{"Type":"General","Time1":"2026-11-20T10:00:00","Min":1}]',
-  N'A General marker is a visual mark only: it has no results.'),
+  N'PeakMode is Overshoot or Undershoot, on Stabilization, DoorOpening, PowerFailure or a two-line General marker.'),
+ (N'PeakMode on a one-line General marker',
+  N'[{"Type":"General","Time1":"2026-11-20T10:00:00","PeakMode":"Undershoot"}]',
+  N'PeakMode is Overshoot or Undershoot, on Stabilization, DoorOpening, PowerFailure or a two-line General marker.'),
+ (N'accepted: PeakMode on a power failure',
+  N'[{"Type":"PowerFailure","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:05:00","Time3":"2026-11-20T10:09:00",
+      "PeakMode":"Undershoot"}]',
+  N'(no error)'),
+ (N'results on a one-line General marker', N'[{"Type":"General","Time1":"2026-11-20T10:00:00","Min":1}]',
+  N'A one-line General marker is a visual mark only: it has no results.'),
  (N'Min greater than Max',
   N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00","Min":21,"Max":20}]',
   N'Min must not be greater than Max.'),
  (N'stabilization ends after the calibration starts',
   N'[{"Type":"Stabilization","Time1":"2026-11-20T09:50:00","Time2":"2026-11-20T10:00:01"},
      {"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00"}]',
-  N'The Stabilization marker must end at or before the Calibration marker starts.'),
+  N'A Stabilization marker must end at or before the Calibration marker starts.'),
+ (N'the second of two stabilizations ends after the calibration starts',
+  N'[{"Type":"Stabilization","Time1":"2026-11-20T09:30:00","Time2":"2026-11-20T09:40:00"},
+     {"Type":"Stabilization","Time1":"2026-11-20T10:10:00","Time2":"2026-11-20T10:20:00"},
+     {"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00"}]',
+  N'A Stabilization marker must end at or before the Calibration marker starts.'),
  (N'a time in UTC (Z)', N'[{"Type":"General","Time1":"2026-11-20T08:00:00.000Z"}]',
   N'Times are the station''s wall-clock time: send them without a time zone (no Z or +hh:mm).'),
  (N'a time with an offset', N'[{"Type":"Calibration","Time1":"2026-11-20T10:00:00","Time2":"2026-11-20T10:30:00+02:00"}]',

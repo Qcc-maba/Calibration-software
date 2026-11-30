@@ -19,19 +19,25 @@ GO
     the old row, so dbo.MoveCalibrationCycleMarkers carries the markers along in the same
     transaction, and dbo.DeleteCalibrationCycle retires them with the cycle.
 
-    At most one live marker of each type per cycle (Nofar, 38474): the filtered unique index below.
+    At most one live Calibration marker per cycle: the filtered unique index below. Every other type
+    may appear any number of times - a door can be opened twice in one cycle (Nofar, 38499, after
+    talking with the senior calibrators; it replaces 38474's "at most one of each type").
 
-    The marker types and their lines (Nofar, MBA-983 description and 38474)
-    ------------------------------------------------------------------------
-        Calibration    2 lines  results from line 1 to line 2
-        Stabilization  2 lines  results from line 1 to line 2, plus PeakMode:
-                                Overshoot = the highest reading, Undershoot = the lowest
+    The marker types and their lines (Nofar, MBA-983 description, 38474 and 38499)
+    -------------------------------------------------------------------------------
+        Calibration    2 lines  results from line 1 to line 2; one per cycle
+        Stabilization  2 lines  results from line 1 to line 2
         DoorOpening    3 lines  1 = event starts, 2 = event ends, 3 = chamber stable again;
-                                results from line 2 to line 3 (the recovery)
+                                results from line 2 to line 3 (the recovery). The event length,
+                                line 1 to line 2, comes from the stored times.
         PowerFailure   3 lines  the same lines as DoorOpening; results from line 2 to line 3
-        General        1 or 2   a visual mark only, no results
-    The lines of a marker are strictly in time order. Across markers, the Stabilization end may be
-    at the Calibration start but not after it; that rule needs two rows, so
+        General        1 or 2   one line: a visual mark only, no results;
+                                two lines: results from line 1 to line 2
+    PeakMode (Overshoot = the highest reading, Undershoot = the lowest) can be chosen on every
+    marker with a results range except Calibration: Stabilization, DoorOpening, PowerFailure and a
+    two-line General (38499).
+    The lines of a marker are strictly in time order. Across markers, a Stabilization end may be at
+    the Calibration start but not after it; that rule needs two rows, so
     dbo.SaveCalibrationCycleMarkers checks it.
 
     Times are the station's wall-clock time, as dbo.CalibrationCycles stores the cycle's, to the
@@ -88,12 +94,16 @@ BEGIN
              OR (MarkerType = N'General'                          AND Time3 IS NULL)),
         CONSTRAINT CK_CalibrationCycleMarkers_TimeOrder CHECK
             ((Time2 IS NULL OR Time1 < Time2) AND (Time3 IS NULL OR Time2 < Time3)),
+        /* on every marker with a results range except Calibration (38499) */
         CONSTRAINT CK_CalibrationCycleMarkers_PeakMode CHECK
             (   PeakMode IS NULL
-             OR (MarkerType = N'Stabilization' AND PeakMode IN (N'Overshoot', N'Undershoot'))),
-        /* a General marker is a visual mark only */
-        CONSTRAINT CK_CalibrationCycleMarkers_GeneralHasNoResults CHECK
+             OR (    PeakMode IN (N'Overshoot', N'Undershoot')
+                 AND (   MarkerType IN (N'Stabilization', N'DoorOpening', N'PowerFailure')
+                      OR (MarkerType = N'General' AND Time2 IS NOT NULL)))),
+        /* a one-line General marker is a visual mark only */
+        CONSTRAINT CK_CalibrationCycleMarkers_OneLineGeneralHasNoResults CHECK
             (   MarkerType <> N'General'
+             OR Time2 IS NOT NULL
              OR (    MinValue IS NULL AND MaxValue IS NULL AND AverageValue IS NULL
                  AND SecondaryMinValue IS NULL AND SecondaryMaxValue IS NULL AND SecondaryAverageValue IS NULL)),
         CONSTRAINT CK_CalibrationCycleMarkers_MinMax CHECK
@@ -103,10 +113,48 @@ BEGIN
 END
 GO
 
-/* one live marker of each type per cycle (Nofar, 38474) */
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_CycleType'
+/* Upgrade of a table created before 38499 (STAGE and PROD, 2026-11-25 / 2026-11-29): it allowed
+   one live marker of each type per cycle, PeakMode on Stabilization only and no results on any
+   General marker. Each step runs only when the old object is there, so the file can be replayed on
+   either server and on a fresh database, where the CREATE above already has the new rules. The new
+   rules are looser than the old, so every existing row satisfies them. */
+IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_CycleType'
+                                     AND object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
+    DROP INDEX UX_CalibrationCycleMarkers_CycleType ON dbo.CalibrationCycleMarkers;
+GO
+IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_GeneralHasNoResults'
+                                               AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
+    ALTER TABLE dbo.CalibrationCycleMarkers DROP CONSTRAINT CK_CalibrationCycleMarkers_GeneralHasNoResults;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_OneLineGeneralHasNoResults'
+                                                   AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
+    ALTER TABLE dbo.CalibrationCycleMarkers WITH CHECK
+    ADD CONSTRAINT CK_CalibrationCycleMarkers_OneLineGeneralHasNoResults CHECK
+        (   MarkerType <> N'General'
+         OR Time2 IS NOT NULL
+         OR (    MinValue IS NULL AND MaxValue IS NULL AND AverageValue IS NULL
+             AND SecondaryMinValue IS NULL AND SecondaryMaxValue IS NULL AND SecondaryAverageValue IS NULL));
+GO
+/* the old PeakMode rule names Stabilization only */
+IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_PeakMode'
+                                               AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers')
+                                               AND definition NOT LIKE N'%DoorOpening%')
+    ALTER TABLE dbo.CalibrationCycleMarkers DROP CONSTRAINT CK_CalibrationCycleMarkers_PeakMode;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_CalibrationCycleMarkers_PeakMode'
+                                                   AND parent_object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
+    ALTER TABLE dbo.CalibrationCycleMarkers WITH CHECK
+    ADD CONSTRAINT CK_CalibrationCycleMarkers_PeakMode CHECK
+        (   PeakMode IS NULL
+         OR (    PeakMode IN (N'Overshoot', N'Undershoot')
+             AND (   MarkerType IN (N'Stabilization', N'DoorOpening', N'PowerFailure')
+                  OR (MarkerType = N'General' AND Time2 IS NOT NULL))));
+GO
+
+/* one live Calibration marker per cycle (38499: the only type limited to one) */
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_CalibrationCycleMarkers_OneCalibration'
                                          AND object_id = OBJECT_ID('dbo.CalibrationCycleMarkers'))
-CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationCycleMarkers_CycleType
-    ON dbo.CalibrationCycleMarkers (OrderDetailsItemId, CalibrationCycleStartDate, MarkerType)
-    WHERE IsDeleted = 0;
+CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationCycleMarkers_OneCalibration
+    ON dbo.CalibrationCycleMarkers (OrderDetailsItemId, CalibrationCycleStartDate)
+    WHERE IsDeleted = 0 AND MarkerType = N'Calibration';
 GO
