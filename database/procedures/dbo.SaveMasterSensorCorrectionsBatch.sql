@@ -172,6 +172,16 @@ BEGIN
         THROW 51000, 'Every point needs both Reference and Reading.', 1;
     IF EXISTS (SELECT 1 FROM @Pts AS p WHERE NOT EXISTS (SELECT 1 FROM dbo.Measurements AS m WHERE m.ID = p.Qty))
         THROW 51000, 'A point names an unknown MeasurementId.', 1;
+    /* PR #84 review: a UnitId that maps to no quantity must not fall through to the device's own
+       quantity - a humidity row would land in the temperature certificate the station compensates with */
+    IF @HasRanges = 1
+       AND EXISTS (SELECT 1
+                   FROM OPENJSON(@Data) WITH (MeasurementId INT '$.MeasurementId', UnitId INT '$.UnitId') AS p
+                   WHERE p.MeasurementId IS NULL AND p.UnitId IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceUnits AS u
+                                     JOIN dbo.Measurements AS m ON m.NameEn = u.ShortNameEn AND m.IsDeleted = 0
+                                     WHERE u.MeasurementDeviceUnitId = p.UnitId))
+        THROW 51000, 'A point''s UnitId maps to no quantity.', 1;
     IF @HasRanges = 1
        AND EXISTS (SELECT 1 FROM @Pts AS p
                    WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
@@ -237,7 +247,13 @@ BEGIN
                    OrderDetailsItemId, UnitID, MainCategoryId, Note, UpdateUserID)
             OUTPUT inserted.DeviceCorrectionSetId INTO @SetId
             VALUES (@MeasurementDevicesId, @Q, 1, @Version, N'Calibration',
-                    @OrderDetailsItemId, @UnitID, @MainCategoryId,
+                    /* PR #84 review: each certificate of a merged device carries its own range's
+                       unit; @UnitID only for a device without ranges */
+                    @OrderDetailsItemId,
+                    COALESCE((SELECT TOP (1) r.UnitId FROM dbo.MeasurementDeviceRanges AS r
+                              WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.MeasurementId = @Q
+                                AND r.IsDeleted = 0), @UnitID),
+                    @MainCategoryId,
                     CASE WHEN @OrderDetailsItemId IS NULL THEN N'MBA-816 master calibration'
                          ELSE CONCAT(N'MBA-816 master calibration, OrderDetailsItemId ', @OrderDetailsItemId) END,
                     @UserId);
@@ -253,7 +269,11 @@ BEGIN
     /* MBA-1019: a merged device's saved ranges take this calibration's dates (the order item's
        ActualCalibrationDate / NextCalibrationDate; today when the item has none), and the device
        record is re-derived: latest calibration, furthest expiry (Nofar, 38566). A range that was
-       not filled keeps its dates, or stays "Not calibrated". */
+       not filled keeps its dates, or stays "Not calibrated".
+       PR #84 review: only ranges that got a NEW certificate (Saved, not NoChange) are re-dated, and
+       only forward, so re-pressing Save on an older order item cannot move dates back. The next
+       calibration is this item's (NULL when it has none), never the previous cycle's: a range
+       calibrated today must not show the old, possibly past, expiry. */
     IF @Apply = 1
        AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
     BEGIN
@@ -263,11 +283,12 @@ BEGIN
         SET @CalDate = COALESCE(@CalDate, CAST(CAST(GETDATE() AS DATE) AS DATETIME2));
 
         UPDATE r SET CalibrationDate = @CalDate,
-                     NextCalibration = COALESCE(@NextCal, r.NextCalibration),
+                     NextCalibration = @NextCal,
                      UpdateDate = SYSDATETIME(), UpdateUserID = @UserId
         FROM dbo.MeasurementDeviceRanges AS r
         WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
-          AND r.MeasurementId IN (SELECT Qty FROM @Res);
+          AND r.MeasurementId IN (SELECT Qty FROM @Res WHERE Outcome = N'Saved')
+          AND (r.CalibrationDate IS NULL OR r.CalibrationDate <= @CalDate);
 
         UPDATE md SET CalibrationDate = d.LastCal, NextCalibration = d.NextCal, UpdateDate = SYSDATETIME()
         FROM dbo.MeasurementDevices AS md

@@ -27,9 +27,13 @@
      14  Save to DB with temperature points only: humidity range stays "Not calibrated"
      15  Save to DB with both quantities in one call: two certificates, both ranges dated
      16  a quantity the device has no range for is refused
-     17  a filled range with one point is refused and nothing of the call is saved (criterion 5)
+     17  a filled range with one point is refused before any write (validation runs first; it does
+         not prove the multi-range write's atomicity, which is the single transaction itself)
      18  Save to DB under an old number is refused with 51071
      19  Save to DB with each row's unit (UnitId) splits by quantity, as the report screen sends it
+     20  a UnitId that maps to no quantity is refused (PR #84 review)
+     21  each certificate of a merged device carries its own range's unit (PR #84 review)
+     22  a save never moves a range's calibration date backwards (PR #84 review)
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -207,6 +211,22 @@ BEGIN
            CONCAT(SUM(IIF(MeasurementId = @DegC, 1, 0)), N' degC segment, ', SUM(IIF(MeasurementId = @Rh, 1, 0)), N' percent RH segment'),
            IIF(SUM(IIF(MeasurementId = @DegC, 1, 0)) = 1 AND SUM(IIF(MeasurementId = @Rh, 1, 0)) = 1, 1, 0)
     FROM @Saved WHERE Outcome = N'Saved';
+
+    /* 21: each certificate carries its own range's unit (PR #84 review) */
+    INSERT @Snap SELECT 21,
+           CONCAT(N'degC set unit ', IIF(MAX(IIF(s.MeasurementId = @DegC, s.UnitID, NULL)) = @UnitC, N'degC', N'other'),
+                  N', RH set unit ', IIF(MAX(IIF(s.MeasurementId = @Rh, s.UnitID, NULL)) = @UnitRH, N'RH', N'other')),
+           IIF(MAX(IIF(s.MeasurementId = @DegC, s.UnitID, NULL)) = @UnitC AND MAX(IIF(s.MeasurementId = @Rh, s.UnitID, NULL)) = @UnitRH, 1, 0)
+    FROM dbo.DeviceCorrectionSets AS s
+    WHERE s.MeasurementDevicesId = @Dev AND s.SourceSystem = N'Calibration' AND s.IsDeleted = 0;
+
+    /* 22: a save never moves a range's calibration date backwards (PR #84 review) */
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2099-01-01' WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":20,"Reading":22,"MeasurementId":', @Rh, N'},{"Reference":80,"Reading":82,"MeasurementId":', @Rh, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 22, CONVERT(NVARCHAR(10), CalibrationDate, 23), IIF(CAST(CalibrationDate AS DATE) = '2099-01-01', 1, 0)
+    FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh AND IsDeleted = 0;
 END
 
 /* 13: an active record created with an old number by some other writer does not capture it */
@@ -257,6 +277,17 @@ BEGIN CATCH
 END CATCH;
 INSERT @Snap SELECT 18, ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), IIF(@Err = 51071, 1, 0);
 
+/* 20: a UnitId that maps to no quantity is refused, not saved as the device's own quantity */
+SET @Err = NULL;
+BEGIN TRY
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev,
+         @Data = N'[{"Reference":20,"Reading":21,"UnitId":-77},{"Reference":80,"Reading":80.5,"UnitId":-77}]', @Apply = 0;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 20, ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), IIF(@Err = 51000, 1, 0);
+
 IF @@TRANCOUNT > 0 ROLLBACK;
 
 INSERT @Out (Test, Expected, Actual, Result)
@@ -277,9 +308,12 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (14, N'14 save temperature only: humidity stays Not calibrated', N'1 saved; degC dated; RH not calibrated; device today'),
              (15, N'15 save both quantities in one call', N'2 quantities saved, 2 versions, 2 ranges dated'),
              (16, N'16 save a quantity the device has no range for -> refused', N'51000'),
-             (17, N'17 one point in a filled range -> refused, nothing saved', N'51000, 0 new sets'),
+             (17, N'17 one point in a filled range -> refused before any write', N'51000, 0 new sets'),
              (18, N'18 save under an old number -> 51071', N'51071'),
-             (19, N'19 save with row units -> split by quantity', N'1 degC segment, 1 percent RH segment')) AS t (N, Name, Expected)
+             (19, N'19 save with row units -> split by quantity', N'1 degC segment, 1 percent RH segment'),
+             (20, N'20 a UnitId that maps to no quantity -> refused', N'51000'),
+             (21, N'21 each certificate carries its range''s unit', N'degC set unit degC, RH set unit RH'),
+             (22, N'22 a save never moves a range date backwards', N'2099-01-01')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 
