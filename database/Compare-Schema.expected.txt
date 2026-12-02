@@ -240,3 +240,6 @@ BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 
 BODIES      | DIFFERS    | dbo.ImportMissingDevicesFromKyulan                   | MBA-1019 skips old numbers of merged devices, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.CreateEquipmentRecord                            | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.EditEquipmentRecord                              | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-1019 one call saves each range of a merged device + range dates, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetAllCalibrationDevices                         | MBA-1019 RangesJson column, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  | MBA-1019 RangesJson column (file added to the repo), not deployed to PROD yet

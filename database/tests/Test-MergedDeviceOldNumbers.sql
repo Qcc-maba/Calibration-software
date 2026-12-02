@@ -24,6 +24,21 @@
      11  station: an old number whose quantity has no certificate gets nothing, not the other curve
      12  station history (@GetLatestVersionOnly = 0) of a merged device: its own quantity only
      13  an active record created with an old number anyway does not capture it
+     14  Save to DB with temperature points only: humidity range stays "Not calibrated"
+     15  Save to DB with both quantities in one call: two certificates, both ranges dated
+     16  a quantity the device has no range for is refused
+     17  a filled range with one point is refused before any write (validation runs first; it does
+         not prove the multi-range write's atomicity, which is the single transaction itself)
+     18  Save to DB under an old number is refused with 51071
+     19  Save to DB with each row's unit (UnitId) splits by quantity, as the report screen sends it
+     20  a UnitId that maps to no quantity is refused (PR #84 review)
+     21  each certificate of a merged device carries its own range's unit (PR #84 review)
+     22  a save never moves a range's calibration date backwards (PR #84 review)
+     23  with no next date from an order item, a range keeps its own interval (PR #84 review)
+     24  with no next date and no interval, the device shows no expiry rather than the other
+         range's past one (PR #84 review)
+     25  a one-year interval carried across a leap day stays one year: 2027-03-01 -> 2028-03-01,
+         not 2028-02-29 (PR #84 review)
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -153,6 +168,113 @@ BEGIN CATCH
 END CATCH;
 INSERT @Snap SELECT 10, ISNULL(CAST(@Err AS NVARCHAR(10)), N'saved'), IIF(@Err = 51071, 1, 0);
 
+/* 14-18: "Save to DB" on a merged device (SaveMasterSensorCorrectionsBatch, points per quantity).
+   The two that write come first, while the transaction is still writable; the refusals last. */
+DECLARE @Email NVARCHAR(255) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email IS NOT NULL ORDER BY ID);
+DECLARE @Today DATE = CAST(GETDATE() AS DATE);
+DECLARE @Saved TABLE (Outcome NVARCHAR(10), CorVersion INT, Source NVARCHAR(20), MeasurementId INT,
+                      Value1 DECIMAL(25,15), Value2 DECIMAL(25,15), Deviation DECIMAL(35,15), Equation NVARCHAR(300));
+DECLARE @Pts NVARCHAR(MAX);
+
+IF XACT_STATE() = 1
+BEGIN
+    /* 14: temperature only - the humidity range stays Not calibrated */
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = NULL, NextCalibration = NULL WHERE MeasurementDevicesId = @Dev;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.2,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.3,"MeasurementId":', @DegC, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 14,
+           CONCAT((SELECT COUNT(DISTINCT CorVersion) FROM @Saved WHERE Outcome = N'Saved'), N' saved; degC ',
+                  IIF(SUM(IIF(r.MeasurementId = @DegC AND CAST(r.CalibrationDate AS DATE) = @Today, 1, 0)) = 1, N'dated', N'not dated'),
+                  N'; RH ', IIF(SUM(IIF(r.MeasurementId = @Rh AND r.CalibrationDate IS NULL, 1, 0)) = 1, N'not calibrated', N'changed'),
+                  N'; device ', IIF(MAX(CAST(md.CalibrationDate AS DATE)) = @Today, N'today', N'other')),
+           IIF((SELECT COUNT(DISTINCT CorVersion) FROM @Saved WHERE Outcome = N'Saved') = 1
+               AND SUM(IIF(r.MeasurementId = @DegC AND CAST(r.CalibrationDate AS DATE) = @Today, 1, 0)) = 1
+               AND SUM(IIF(r.MeasurementId = @Rh AND r.CalibrationDate IS NULL, 1, 0)) = 1
+               AND MAX(CAST(md.CalibrationDate AS DATE)) = @Today, 1, 0)
+    FROM dbo.MeasurementDeviceRanges AS r JOIN dbo.MeasurementDevices AS md ON md.ID = r.MeasurementDevicesId
+    WHERE r.MeasurementDevicesId = @Dev AND r.IsDeleted = 0;
+
+    /* 15: both quantities in one call - two certificates, two versions, both ranges dated */
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.25,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.35,"MeasurementId":', @DegC,
+                      N'},{"Reference":20,"Reading":21,"MeasurementId":', @Rh, N'},{"Reference":80,"Reading":80.5,"MeasurementId":', @Rh, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 15,
+           CONCAT((SELECT COUNT(DISTINCT MeasurementId) FROM @Saved WHERE Outcome = N'Saved'), N' quantities saved, ',
+                  (SELECT COUNT(DISTINCT CorVersion) FROM @Saved), N' versions, ',
+                  (SELECT COUNT(*) FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND IsDeleted = 0 AND CalibrationDate IS NOT NULL), N' ranges dated'),
+           IIF((SELECT COUNT(DISTINCT MeasurementId) FROM @Saved WHERE Outcome = N'Saved') = 2
+               AND (SELECT COUNT(DISTINCT CorVersion) FROM @Saved) = 2
+               AND (SELECT COUNT(*) FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND IsDeleted = 0 AND CalibrationDate IS NOT NULL) = 2, 1, 0);
+
+    /* 19: the screen sends each row's UNIT (what a calibration row carries); it maps to the quantity */
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.4,"UnitId":', @UnitC, N'},{"Reference":40,"Reading":40.5,"UnitId":', @UnitC,
+                      N'},{"Reference":20,"Reading":21.5,"UnitId":', @UnitRH, N'},{"Reference":80,"Reading":81,"UnitId":', @UnitRH, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 19,
+           CONCAT(SUM(IIF(MeasurementId = @DegC, 1, 0)), N' degC segment, ', SUM(IIF(MeasurementId = @Rh, 1, 0)), N' percent RH segment'),
+           IIF(SUM(IIF(MeasurementId = @DegC, 1, 0)) = 1 AND SUM(IIF(MeasurementId = @Rh, 1, 0)) = 1, 1, 0)
+    FROM @Saved WHERE Outcome = N'Saved';
+
+    /* 21: each certificate carries its own range's unit (PR #84 review) */
+    INSERT @Snap SELECT 21,
+           CONCAT(N'degC set unit ', IIF(MAX(IIF(s.MeasurementId = @DegC, s.UnitID, NULL)) = @UnitC, N'degC', N'other'),
+                  N', RH set unit ', IIF(MAX(IIF(s.MeasurementId = @Rh, s.UnitID, NULL)) = @UnitRH, N'RH', N'other')),
+           IIF(MAX(IIF(s.MeasurementId = @DegC, s.UnitID, NULL)) = @UnitC AND MAX(IIF(s.MeasurementId = @Rh, s.UnitID, NULL)) = @UnitRH, 1, 0)
+    FROM dbo.DeviceCorrectionSets AS s
+    WHERE s.MeasurementDevicesId = @Dev AND s.SourceSystem = N'Calibration' AND s.IsDeleted = 0;
+
+    /* 22: a save never moves a range's calibration date backwards (PR #84 review) */
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2099-01-01' WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":20,"Reading":22,"MeasurementId":', @Rh, N'},{"Reference":80,"Reading":82,"MeasurementId":', @Rh, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 22, CONVERT(NVARCHAR(10), CalibrationDate, 23), IIF(CAST(CalibrationDate AS DATE) = '2099-01-01', 1, 0)
+    FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh AND IsDeleted = 0;
+
+    /* 23: no next date from an order item -> the range keeps its own interval (PR #84 review, round 2) */
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2026-03-01', NextCalibration = '2027-03-01'
+    WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC;
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.6,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.7,"MeasurementId":', @DegC, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 23, IIF(CAST(NextCalibration AS DATE) = DATEADD(YEAR, 1, @Today), N'today + 1 year', CONVERT(NVARCHAR(10), NextCalibration, 23)),
+           IIF(CAST(CalibrationDate AS DATE) = @Today AND CAST(NextCalibration AS DATE) = DATEADD(YEAR, 1, @Today), 1, 0)
+    FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC AND IsDeleted = 0;
+
+    /* 24: no next date and no interval, the other range already expired -> the device shows no
+       expiry, not the other range's past one (PR #84 review, round 2) */
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = NULL, NextCalibration = NULL
+    WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC;
+    UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2024-06-01', NextCalibration = '2025-06-01'
+    WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.8,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.9,"MeasurementId":', @DegC, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 24, CONCAT(N'device ', IIF(CAST(CalibrationDate AS DATE) = @Today, N'today', N'other'), N', next ',
+                                   ISNULL(CONVERT(NVARCHAR(10), NextCalibration, 23), N'none')),
+           IIF(CAST(CalibrationDate AS DATE) = @Today AND NextCalibration IS NULL, 1, 0)
+    FROM dbo.MeasurementDevices WHERE ID = @Dev;
+
+    /* 25: a one-year interval stays one year across a leap day (PR #84 review). The dates come from
+       an order item: any existing one, re-dated to 2027-03-01 with no next date (rolled back) */
+    DECLARE @Item INT = (SELECT TOP (1) OrderDetailsItemId FROM dbo.OrderDetailsItems ORDER BY OrderDetailsItemId DESC);
+    IF @Item IS NOT NULL
+    BEGIN
+        UPDATE dbo.OrderDetailsItems SET ActualCalibrationDate = '2027-03-01', NextCalibrationDate = NULL WHERE OrderDetailsItemId = @Item;
+        UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2026-03-01', NextCalibration = '2027-03-01'
+        WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC;
+        DELETE @Saved;
+        SET @Pts = CONCAT(N'[{"Reference":0,"Reading":1.0,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":41.1,"MeasurementId":', @DegC, N'}]');
+        INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev,
+                                                             @OrderDetailsItemId = @Item, @Data = @Pts, @Apply = 1;
+        INSERT @Snap SELECT 25, CONCAT(CONVERT(NVARCHAR(10), CalibrationDate, 23), N' -> ', ISNULL(CONVERT(NVARCHAR(10), NextCalibration, 23), N'none')),
+               IIF(CAST(CalibrationDate AS DATE) = '2027-03-01' AND CAST(NextCalibration AS DATE) = '2028-03-01', 1, 0)
+        FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC AND IsDeleted = 0;
+    END
+END
+
 /* 13: an active record created with an old number by some other writer does not capture it */
 IF XACT_STATE() = 1
 BEGIN
@@ -162,6 +284,55 @@ BEGIN
            IIF(MeasurementDevicesId = @Dev AND MeasurementId = @DegC, 1, 0)
     FROM dbo.fnDeviceForMabaId(N'ZZ-1019-1');
 END
+
+/* 16: a quantity the device has no range for is refused */
+DECLARE @OtherQty INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE ID NOT IN (@DegC, @Rh) ORDER BY ID);
+SET @Err = NULL;
+SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.1,"MeasurementId":', @OtherQty, N'},{"Reference":5,"Reading":5.1,"MeasurementId":', @OtherQty, N'}]');
+BEGIN TRY
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 0;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 16, ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), IIF(@Err = 51000, 1, 0);
+
+/* 17: a filled range with one point is refused, and nothing of the call is saved */
+DECLARE @SetsBefore INT = (SELECT COUNT(*) FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @Dev);
+SET @Err = NULL;
+SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.3,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.4,"MeasurementId":', @DegC,
+                  N'},{"Reference":20,"Reading":21,"MeasurementId":', @Rh, N'}]');
+BEGIN TRY
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 17, CONCAT(ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), N', ',
+                               (SELECT COUNT(*) FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @Dev) - @SetsBefore, N' new sets'),
+       IIF(@Err = 51000 AND (SELECT COUNT(*) FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @Dev) = @SetsBefore, 1, 0);
+
+/* 18: an old number as @MabaID is refused with 51071 */
+SET @Err = NULL;
+BEGIN TRY
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MabaID = N'ZZ-1019-2',
+                                                         @Data = N'[{"Reference":20,"Reading":21},{"Reference":80,"Reading":80.5}]', @Apply = 0;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 18, ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), IIF(@Err = 51071, 1, 0);
+
+/* 20: a UnitId that maps to no quantity is refused, not saved as the device's own quantity */
+SET @Err = NULL;
+BEGIN TRY
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev,
+         @Data = N'[{"Reference":20,"Reading":21,"UnitId":-77},{"Reference":80,"Reading":80.5,"UnitId":-77}]', @Apply = 0;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 20, ISNULL(CAST(@Err AS NVARCHAR(10)), N'accepted'), IIF(@Err = 51000, 1, 0);
 
 IF @@TRANCOUNT > 0 ROLLBACK;
 
@@ -179,7 +350,19 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (10, N'10 edit to an old number -> 51071', N'51071'),
              (11, N'11 old number, no certificate of its quantity -> nothing', N'0 rows'),
              (12, N'12 history of a merged device -> its quantity only', N'1 rows, 0 percent RH'),
-             (13, N'13 stray active record with an old number -> merged device', N'ZZ-1019')) AS t (N, Name, Expected)
+             (13, N'13 stray active record with an old number -> merged device', N'ZZ-1019'),
+             (14, N'14 save temperature only: humidity stays Not calibrated', N'1 saved; degC dated; RH not calibrated; device today'),
+             (15, N'15 save both quantities in one call', N'2 quantities saved, 2 versions, 2 ranges dated'),
+             (16, N'16 save a quantity the device has no range for -> refused', N'51000'),
+             (17, N'17 one point in a filled range -> refused before any write', N'51000, 0 new sets'),
+             (18, N'18 save under an old number -> 51071', N'51071'),
+             (19, N'19 save with row units -> split by quantity', N'1 degC segment, 1 percent RH segment'),
+             (20, N'20 a UnitId that maps to no quantity -> refused', N'51000'),
+             (21, N'21 each certificate carries its range''s unit', N'degC set unit degC, RH set unit RH'),
+             (22, N'22 a save never moves a range date backwards', N'2099-01-01'),
+             (23, N'23 no next date from the item -> range keeps its interval', N'today + 1 year'),
+             (24, N'24 no next date, other range expired -> device shows none', N'device today, next none'),
+             (25, N'25 one-year interval across a leap day stays one year', N'2027-03-01 -> 2028-03-01')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 
