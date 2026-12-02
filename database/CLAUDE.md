@@ -56,17 +56,28 @@ procedure, read the exception, `rollback()`. Only a faithful payload reproduces 
 "succeeds" and proves nothing. This is what produced the real text behind two "Internal server
 error"s in one afternoon.
 
-## Master compensation: two certificate shapes (MBA-950)
+## Master compensation: one set of tables for every certificate (MBA-950)
 
-- **Temperature** certificates are one-axis RANGES in `dbo.MeasurementDevicesCorrections`
-  (`Value1..Value2`, one equation per range), read by `dbo.fnMasterValueAfterCorrection`.
-- **Humidity** certificates are POINTS (temperature, reference %RH, deviation) in
-  `dbo.MeasurementDevicesHumidityCorrections`, read by `dbo.fnHumidityAfterCorrection`: triangle
-  interpolation at the master's *compensated* temperature (Nofar, 38472). Written only by
-  `dbo.SaveMasterHumidityCorrectionPoints`. Never put points in the range table, or ranges in the
-  points table: each function reads its table only one way.
-- An RH row's temperature input is the other row of its `PairId`, compensated against that row's own
-  master. Old one-axis `%RH` curves still answer when a master has no points.
+- Every certificate is a row in `dbo.DeviceCorrectionSets` (device, quantity, `CorVersion`,
+  `CorrectionMethodId`) with its POINTS in `dbo.DeviceCorrectionPoints` (`Reference`, `Reading`;
+  `Deviation` is computed). `dbo.CorrectionMethods`: 1 = one-axis interpolation, 2 = two-axis
+  (`ConditionMeasurementId` / `ConditionValue`, e.g. humidity over temperature).
+- `dbo.fnDeviceCorrection` is the only place compensation is computed;
+  `dbo.fnCurrentDeviceCorrectionSet` is the only definition of "current" (highest live `CorVersion`
+  of that quantity). `fnMasterValueAfterCorrection` and `fnHumidityAfterCorrection` are wrappers kept
+  for their callers.
+- `CorVersion` is numbered across the device (MABA 2000 does the same), but each quantity has its own
+  current certificate: saving one quantity never hides another. No carry-forward copies.
+- Humidity: triangle interpolation at the master's *compensated* temperature (Nofar, 38472). An RH
+  row's temperature input is the other row of its `PairId`, compensated against that row's own master.
+- MABA 2000 certificates arrive hourly through `stg.MergeMeasurementDevicesCorrection`, which writes
+  the new tables and still archives into the old `dbo.MeasurementDevicesCorrections`: the SSIS
+  package reads `MAX(CreatedDate)` from that table as its hourly watermark, so it must keep
+  receiving rows (or be replaced by a same-name view). `dbo.GetMeasurementDevicesCorrections` (the station) returns the current
+  one-axis certificate as range rows, the same shape as before.
+- The old tables `dbo.MeasurementDevicesCorrections` and `dbo.MeasurementDevicesHumidityCorrections`
+  are no longer read. Migration: `database/data/Migrate-DeviceCorrections.sql`; proof:
+  `database/diagnostics/Compare-DeviceCorrection-Legacy.sql`.
 - `THROW` returns an **empty message** when its text contains `%`. Write "percent RH".
 - `dbo.GetMasterValuesAfterCorrection` gives the sensors table the same numbers before a save.
   The browser must not compute compensation itself.

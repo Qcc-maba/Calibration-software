@@ -81,17 +81,8 @@ BEGIN
            DeviationExtrapolated           = IIF(r.QuantityId = @RhId, h.Extrapolated, t.Extrapolated),
            MasterHasCorrectionForQuantity  = CAST(CASE
                WHEN r.DeviceId IS NULL THEN NULL
-               WHEN r.QuantityId = @RhId AND EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections AS hc
-                                                     WHERE hc.MeasurementDevicesId = r.DeviceId AND hc.IsDeleted = 0) THEN 1
-               WHEN EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS mc
-                            WHERE mc.MeasurementDevicesId = r.DeviceId
-                              AND ISNULL(mc.IsDeleted, 0) = 0
-                              AND mc.Equation IS NOT NULL
-                              AND (r.QuantityId IS NULL OR mc.MeasurementId = r.QuantityId)
-                              AND mc.CorVersion = (SELECT MAX(m2.CorVersion) FROM dbo.MeasurementDevicesCorrections AS m2
-                                                   WHERE m2.MeasurementDevicesId = r.DeviceId
-                                                     AND ISNULL(m2.IsDeleted, 0) = 0
-                                                     AND m2.Equation IS NOT NULL)) THEN 1
+               /* MBA-950: the certificate the compensation itself would use - one rule, one place */
+               WHEN EXISTS (SELECT 1 FROM dbo.fnCurrentDeviceCorrectionSet(r.DeviceId, r.QuantityId)) THEN 1
                ELSE 0 END AS BIT),
            CompensationSource = IIF(r.QuantityId = @RhId, h.Source, IIF(t.Deviation IS NOT NULL, N'curve', NULL)),
            CompensationMethod = IIF(r.QuantityId = @RhId, h.Method, IIF(t.Deviation IS NOT NULL, N'range', NULL)),

@@ -198,15 +198,31 @@ ROUTINES    | STAGE only | dbo.GetLoggersTakenFromCalibrator                   |
 ROUTINES    | STAGE only | dbo.DismissLoggerOwnershipTransfers                 | MBA-1056, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.AssignMeasurmentDevicesToCalibrator             | MBA-1056 save takes the whole logger, on STAGE 2026-11-25, not deployed to PROD yet
 
-# ---- MBA-950 humidity compensation points: on STAGE 2026-11-25 (PR #73), not on PROD yet ----
-# Delete this block in the change that deploys it to PROD. PROD needs MBA-802's PairId column on
-# MeasurmentPointsToOrderDetailsItems first: both read procedures below read it.
-COLUMNS     | STAGE only | dbo.MeasurementDevicesHumidityCorrections.*          | MBA-950 humidity certificate points, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.MeasurementDevicesHumidityCorrections*         | MBA-950, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetMasterHumidityCorrectionPoints                | MBA-950, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetMasterValuesAfterCorrection                   | MBA-950, not deployed to PROD yet
-ROUTINES    | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 rewritten (inline -> multi-statement, new signature), not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 triangle interpolation over the points table, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-950 RH rows compensated at the pair's temperature, not deployed to PROD yet
+# ---- MBA-950 generic correction tables: on STAGE 2026-12-02, not on PROD yet ----
+# (The earlier MBA-950 block - humidity points, PR #73 - reached PROD on 2026-11-29 and is replaced by
+# this one.) Every certificate in DeviceCorrectionSets/Points; the old functions are wrappers over
+# fnDeviceCorrection. Delete this block in the change that deploys it to PROD, in the order given in
+# database/data/Migrate-DeviceCorrections.sql (tables and functions, the merge, the migration, then the
+# rest).
+COLUMNS     | STAGE only | dbo.CorrectionMethods.*                              | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionSets.*                           | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionPoints.*                         | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CorrectionMethods*                             | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionSets*                          | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionPoints*                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnCurrentDeviceCorrectionSet                     | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection                               | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection1D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection2D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnParseCorrectionEquation                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection (multi-statement -> inline), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnMasterValueAfterCorrection                     | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-950 has-correction checks read the new tables, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-950 same as the singular procedure, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-950 has-correction check reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterHumidityCorrectionPoints                | MBA-950 reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-950 station read, same shape, from the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-950 also writes the new tables, not deployed to PROD yet

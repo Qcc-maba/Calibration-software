@@ -119,13 +119,10 @@ BEGIN
             NULL means no master is assigned to the row at all - a different thing from an
             uncalibrated one, and the screen should say so differently. */
         ,CAST(CASE WHEN combined.[SensorMeasurementDeviceId] IS NULL THEN NULL
-                   WHEN EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS mc
-                                WHERE mc.MeasurementDevicesId = md.ID
-                                  AND ISNULL(mc.IsDeleted, 0) = 0) THEN 1
-                   /* MBA-950: a humidity certificate entered as points is a certificate too */
-                   WHEN EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections AS hcc
-                                WHERE hcc.MeasurementDevicesId = md.ID
-                                  AND hcc.IsDeleted = 0) THEN 1
+                   /* MBA-950: any live certificate, of any quantity or shape */
+                   WHEN EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS dcs
+                                WHERE dcs.MeasurementDevicesId = md.ID
+                                  AND dcs.IsDeleted = 0) THEN 1
                    ELSE 0 END AS BIT) as [MasterHasCertificate]
         ,cmp.LastCalibratedPoint as [LastCalibratedPoint]
         /* MBA-475: whether this instrument is permitted to go out of range at all, from the
@@ -154,20 +151,11 @@ BEGIN
             master really has nothing to compensate it with - instead of for any RH row with a master.
             NULL: no master on the row. For a row whose quantity is unknown (no unit), any curve counts. */
         ,CAST(CASE WHEN md.ID IS NULL THEN NULL
-                   WHEN q.IsHumidity = 1 AND EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections AS hc
-                                                     WHERE hc.MeasurementDevicesId = md.ID AND hc.IsDeleted = 0) THEN 1
-                   WHEN EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS mc
-                                WHERE mc.MeasurementDevicesId = md.ID
-                                  AND ISNULL(mc.IsDeleted, 0) = 0
-                                  AND mc.Equation IS NOT NULL
-                                  AND (q.QuantityId IS NULL OR mc.MeasurementId = q.QuantityId)
-                                  AND mc.CorVersion = (SELECT MAX(m2.CorVersion) FROM dbo.MeasurementDevicesCorrections AS m2
-                                                       WHERE m2.MeasurementDevicesId = md.ID
-                                                         AND ISNULL(m2.IsDeleted, 0) = 0
-                                                         AND m2.Equation IS NOT NULL)) THEN 1
+                   /* MBA-950: the certificate the compensation itself would use - one rule, one place */
+                   WHEN EXISTS (SELECT 1 FROM dbo.fnCurrentDeviceCorrectionSet(md.ID, q.QuantityId)) THEN 1
                    ELSE 0 END AS BIT) as [MasterHasCorrectionForQuantity]
         /* where the compensated value came from: 'curve' (a one-axis certificate), or for RH rows
-           'points' | 'curve-humidity' | 'curve-temperature' (see dbo.fnHumidityAfterCorrection) */
+           'points' | 'curve-humidity' (see dbo.fnHumidityAfterCorrection) */
         ,cmp.Source as [CompensationSource]
         ,cmp.Method as [CompensationMethod]
         /* the master temperature, after its own compensation, that an RH row was compensated at */

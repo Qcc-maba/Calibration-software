@@ -8,63 +8,107 @@ GO
 -- JiraLink:
 -- =============================================
 /*
-    MBA-1060: resolve the MabaID to ONE active device, deterministically.
+    MBA-950: reads the generic correction tables, returns the SAME SHAPE as before.
 
-    The station loads a master's certificate through this procedure (CalibrationRepository,
-    @GetLatestVersionOnly = 1). It used to resolve the MabaID with
-        SELECT @MeasurementDevicesId = md.ID ... WHERE md.MabaID = @MabaID GROUP BY md.ID
-    which, when several rows share the MabaID, assigns whichever group SQL Server returns last,
-    including a soft-deleted row. On PROD 21-242, 21-260 and 21-401 carry identical corrections on
-    3-4 copies each, so the pick was arbitrary but harmless. Once the extra copies are retired
-    (database/data/Retire-DuplicateMeasurementDevices.sql), a certificate saved later goes only
-    onto the kept copy, because the save procedures filter IsDeleted = 0, and the old resolution
-    could keep serving the stale one.
+    The station loads a master's certificate through this procedure (Hydra/VCT
+    CalibrationRepository, @GetLatestVersionOnly = 1). It reads Value1 and Deviation of each row as
+    a point and interpolates between them; it never sees the quantity. Keeping the columns and the
+    meaning of each row means no station code change and no new installer.
 
-    Now: only IsDeleted = 0 devices that have active corrections, the lowest ID if more than one,
-    and the latest version taken over active corrections only. Measured on PROD 2026-11-26: the
-    latest version is the same whether deleted rows count or not for every MabaID (0 differ), and
-    no device has only deleted corrections. So today the output changes for no MabaID.
+    Each row is one SEGMENT between neighbouring points of a one-axis certificate, exactly what a
+    range row of dbo.MeasurementDevicesCorrections was:
+        Value1 = the lower point, Value2 = the upper point, Deviation = the deviation at Value1,
+        Equation = that segment's line 'x * (slope)  + const'.
+    A certificate of one point gives one row with Value2 = Value1. ID is the lower point's
+    DeviceCorrectionPointId (it was the range row's ID; nothing reads it).
+
+    Which certificate with @GetLatestVersionOnly = 1
+    ------------------------------------------------
+    Before, the device's newest version, with every quantity in it mixed into one list - the
+    station then interpolated across a temperature and a humidity curve as if they were one. Now
+    one certificate: the current one-axis certificate of the DEVICE'S OWN quantity
+    (MeasurementDevices.MeasurementId); failing that, the newest one-axis certificate of any
+    quantity (dbo.fnCurrentDeviceCorrectionSet with no quantity). That keeps a temperature/humidity
+    logger merged into one device (MBA-1019) serving its temperature certificate even when its
+    humidity certificate is newer. Two-axis (humidity points) certificates are not returned: the
+    station has no way to read them as segments. A device whose own quantity is current as points
+    therefore gets no rows (no fallback to an older or other curve).
+    @GetLatestVersionOnly = 0: every live one-axis certificate, newest first.
+
+    MBA-1060 (kept): the MabaID is resolved to ONE active device that has corrections, the lowest
+    ID if more than one, so a retired duplicate is never read.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetMeasurementDevicesCorrections]
 @MabaID NVARCHAR(50),
 @GetLatestVersionOnly BIT = 0
-/*
-EXEC dbo.GetMeasurementDevicesCorrections
-*/
-
 AS
-
 BEGIN
+    SET NOCOUNT ON;
 
-DECLARE @CorVersion INT, @MeasurementDevicesId INT
+    DECLARE @MeasurementDevicesId INT, @OwnQuantity INT, @SetId INT;
 
-SELECT TOP (1) @MeasurementDevicesId = md.[ID]
-FROM [dbo].[MeasurementDevices] as md
-WHERE md.[MabaID] = @MabaID
-  AND md.[IsDeleted] = 0
-  AND EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesCorrections] as c
-              WHERE c.[MeasurementDevicesId] = md.[ID] AND c.[IsDeleted] = 0)
-ORDER BY md.[ID]
+    SELECT TOP (1) @MeasurementDevicesId = md.[ID], @OwnQuantity = md.[MeasurementId]
+    FROM [dbo].[MeasurementDevices] AS md
+    WHERE md.[MabaID] = @MabaID
+      AND md.[IsDeleted] = 0
+      AND EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionSets] AS s
+                  WHERE s.[MeasurementDevicesId] = md.[ID] AND s.[IsDeleted] = 0 AND s.[CorrectionMethodId] = 1)
+    ORDER BY md.[ID];
 
-SELECT @CorVersion = MAX(mdc.CorVersion)
-FROM [dbo].[MeasurementDevicesCorrections] as mdc
-WHERE mdc.[MeasurementDevicesId] = @MeasurementDevicesId AND mdc.IsDeleted = 0
+    /* The own quantity's current certificate decides. When it is two-axis (humidity points), the
+       station gets NOTHING rather than the fallback: an older one-axis curve of that quantity, or
+       another quantity's curve, would compensate its readings wrongly (PR #82 review). The
+       fallback is only for a device whose own quantity is unknown or has no certificate at all. */
+    DECLARE @OwnSetId INT, @OwnMethod INT;
+    SELECT @OwnSetId = c.DeviceCorrectionSetId, @OwnMethod = c.CorrectionMethodId
+    FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @OwnQuantity) AS c
+    WHERE @OwnQuantity IS NOT NULL;
 
+    SET @SetId = CASE WHEN @OwnSetId IS NULL
+                      THEN (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, NULL) AS c)
+                      WHEN @OwnMethod = 1 THEN @OwnSetId
+                      ELSE NULL END;
 
-SELECT mdc.[ID]
-      ,mdc.[Value1]
-      ,mdc.[Value2]
-      ,mdc.[Deviation]
-      ,mdc.[Note]
-      ,mdc.[MeasurementDevicesId]
-      ,mdc.[MeasurementId]
-      ,mdc.[UnitID]
-      ,mdc.[CreatedDate]
-      ,mdc.[CorVersion]
-      ,mdc.[MainCategoryId] as  [DepartmentId]
-      ,mdc.[Equation]
-  FROM [dbo].[MeasurementDevicesCorrections] as mdc
-  WHERE mdc.IsDeleted = 0 AND mdc.[MeasurementDevicesId] = @MeasurementDevicesId AND (@GetLatestVersionOnly = 0 OR mdc.[CorVersion] = @CorVersion)
-
-
+    ;WITH Sets AS
+    (
+        SELECT s.DeviceCorrectionSetId, s.MeasurementDevicesId, s.MeasurementId, s.UnitID, s.CreatedDate,
+               s.CorVersion, s.MainCategoryId, s.Note
+        FROM dbo.DeviceCorrectionSets AS s
+        WHERE s.MeasurementDevicesId = @MeasurementDevicesId
+          AND s.IsDeleted = 0
+          AND s.CorrectionMethodId = 1
+          AND (@GetLatestVersionOnly = 0 OR s.DeviceCorrectionSetId = @SetId)
+    ),
+    Pts AS
+    (
+        SELECT p.DeviceCorrectionSetId, p.DeviceCorrectionPointId, p.Reference, p.Deviation,
+               NextRef = LEAD(p.Reference) OVER (PARTITION BY p.DeviceCorrectionSetId ORDER BY p.Reference),
+               NextDev = LEAD(p.Deviation) OVER (PARTITION BY p.DeviceCorrectionSetId ORDER BY p.Reference),
+               N       = COUNT(*) OVER (PARTITION BY p.DeviceCorrectionSetId)
+        FROM dbo.DeviceCorrectionPoints AS p
+        WHERE p.DeviceCorrectionSetId IN (SELECT DeviceCorrectionSetId FROM Sets)
+    )
+    SELECT [ID]                   = p.DeviceCorrectionPointId,
+           [Value1]               = p.Reference,
+           [Value2]               = COALESCE(p.NextRef, p.Reference),
+           [Deviation]            = p.Deviation,
+           [Note]                 = s.Note,
+           [MeasurementDevicesId] = s.MeasurementDevicesId,
+           [MeasurementId]        = s.MeasurementId,
+           [UnitID]               = s.UnitID,
+           [CreatedDate]          = CAST(s.CreatedDate AS DATETIME),
+           [CorVersion]           = s.CorVersion,
+           [DepartmentId]         = s.MainCategoryId,
+           [Equation]             = N'x * (' + FORMAT(CAST(l.Slope AS DECIMAL(38,12)), N'0.############', 'en-US') + N')  '
+                                  + CASE WHEN l.Const < 0 THEN N'- ' ELSE N'+ ' END
+                                  + FORMAT(CAST(ABS(l.Const) AS DECIMAL(38,12)), N'0.############', 'en-US')
+    FROM Pts AS p
+    JOIN Sets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+    CROSS APPLY (SELECT Slope = CASE WHEN p.NextRef IS NULL THEN 0
+                                     ELSE CAST(p.NextDev - p.Deviation AS FLOAT) / CAST(p.NextRef - p.Reference AS FLOAT) END) AS g
+    CROSS APPLY (SELECT g.Slope, Const = CAST(p.Deviation AS FLOAT) - g.Slope * CAST(p.Reference AS FLOAT)) AS l
+    /* every point starts a segment except the top one; a one-point certificate is its own row */
+    WHERE p.NextRef IS NOT NULL OR p.N = 1
+    ORDER BY s.CorVersion DESC, p.Reference;
 END
+GO
