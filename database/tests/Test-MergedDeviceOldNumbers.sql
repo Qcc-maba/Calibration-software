@@ -237,8 +237,8 @@ BEGIN
     DELETE @Saved;
     SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.6,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":40.7,"MeasurementId":', @DegC, N'}]');
     INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
-    INSERT @Snap SELECT 23, CONCAT(N'today + ', DATEDIFF(DAY, @Today, NextCalibration), N' days'),
-           IIF(CAST(CalibrationDate AS DATE) = @Today AND CAST(NextCalibration AS DATE) = DATEADD(DAY, 365, @Today), 1, 0)
+    INSERT @Snap SELECT 23, IIF(CAST(NextCalibration AS DATE) = DATEADD(YEAR, 1, @Today), N'today + 1 year', CONVERT(NVARCHAR(10), NextCalibration, 23)),
+           IIF(CAST(CalibrationDate AS DATE) = @Today AND CAST(NextCalibration AS DATE) = DATEADD(YEAR, 1, @Today), 1, 0)
     FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC AND IsDeleted = 0;
 
     /* 24: no next date and no interval, the other range already expired -> the device shows no
@@ -341,7 +341,7 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (20, N'20 a UnitId that maps to no quantity -> refused', N'51000'),
              (21, N'21 each certificate carries its range''s unit', N'degC set unit degC, RH set unit RH'),
              (22, N'22 a save never moves a range date backwards', N'2099-01-01'),
-             (23, N'23 no next date from the item -> range keeps its interval', N'today + 365 days'),
+             (23, N'23 no next date from the item -> range keeps its interval', N'today + 1 year'),
              (24, N'24 no next date, other range expired -> device shows none', N'device today, next none')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;

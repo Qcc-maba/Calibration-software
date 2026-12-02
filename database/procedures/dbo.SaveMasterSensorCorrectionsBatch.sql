@@ -289,9 +289,11 @@ BEGIN
 
         UPDATE r SET CalibrationDate = @CalDate,
                      NextCalibration = COALESCE(@NextCal,
-                                                IIF(r.NextCalibration > r.CalibrationDate,
-                                                    DATEADD(DAY, DATEDIFF(DAY, r.CalibrationDate, r.NextCalibration), @CalDate),
-                                                    NULL)),
+                                                CASE WHEN NOT r.NextCalibration > r.CalibrationDate THEN NULL
+                                                     /* whole calendar months stay months, so a year stays a year across a leap day */
+                                                     WHEN DATEADD(MONTH, DATEDIFF(MONTH, r.CalibrationDate, r.NextCalibration), r.CalibrationDate) = r.NextCalibration
+                                                     THEN DATEADD(MONTH, DATEDIFF(MONTH, r.CalibrationDate, r.NextCalibration), @CalDate)
+                                                     ELSE DATEADD(DAY, DATEDIFF(DAY, r.CalibrationDate, r.NextCalibration), @CalDate) END),
                      UpdateDate = SYSDATETIME(), UpdateUserID = @UserId
         FROM dbo.MeasurementDeviceRanges AS r
         WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
