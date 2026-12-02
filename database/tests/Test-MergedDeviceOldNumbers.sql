@@ -29,6 +29,7 @@
      16  a quantity the device has no range for is refused
      17  a filled range with one point is refused and nothing of the call is saved (criterion 5)
      18  Save to DB under an old number is refused with 51071
+     19  Save to DB with each row's unit (UnitId) splits by quantity, as the report screen sends it
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -196,6 +197,16 @@ BEGIN
            IIF((SELECT COUNT(DISTINCT MeasurementId) FROM @Saved WHERE Outcome = N'Saved') = 2
                AND (SELECT COUNT(DISTINCT CorVersion) FROM @Saved) = 2
                AND (SELECT COUNT(*) FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND IsDeleted = 0 AND CalibrationDate IS NOT NULL) = 2, 1, 0);
+
+    /* 19: the screen sends each row's UNIT (what a calibration row carries); it maps to the quantity */
+    DELETE @Saved;
+    SET @Pts = CONCAT(N'[{"Reference":0,"Reading":0.4,"UnitId":', @UnitC, N'},{"Reference":40,"Reading":40.5,"UnitId":', @UnitC,
+                      N'},{"Reference":20,"Reading":21.5,"UnitId":', @UnitRH, N'},{"Reference":80,"Reading":81,"UnitId":', @UnitRH, N'}]');
+    INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev, @Data = @Pts, @Apply = 1;
+    INSERT @Snap SELECT 19,
+           CONCAT(SUM(IIF(MeasurementId = @DegC, 1, 0)), N' degC segment, ', SUM(IIF(MeasurementId = @Rh, 1, 0)), N' percent RH segment'),
+           IIF(SUM(IIF(MeasurementId = @DegC, 1, 0)) = 1 AND SUM(IIF(MeasurementId = @Rh, 1, 0)) = 1, 1, 0)
+    FROM @Saved WHERE Outcome = N'Saved';
 END
 
 /* 13: an active record created with an old number by some other writer does not capture it */
@@ -267,7 +278,8 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (15, N'15 save both quantities in one call', N'2 quantities saved, 2 versions, 2 ranges dated'),
              (16, N'16 save a quantity the device has no range for -> refused', N'51000'),
              (17, N'17 one point in a filled range -> refused, nothing saved', N'51000, 0 new sets'),
-             (18, N'18 save under an old number -> 51071', N'51071')) AS t (N, Name, Expected)
+             (18, N'18 save under an old number -> 51071', N'51071'),
+             (19, N'19 save with row units -> split by quantity', N'1 degC segment, 1 percent RH segment')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 

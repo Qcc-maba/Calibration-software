@@ -48,7 +48,8 @@
     @MeasurementId  the quantity; NULL = the device's own MeasurementId.
     @Data   JSON array of points, e.g. [{"Reference":0.039,"Reading":0.04}, ...]. At least two,
             no repeated reference, no NULLs. Reading = what the master being calibrated showed.
-            MBA-1019: a point may carry "MeasurementId". A merged temperature/humidity device is
+            MBA-1019: a point may carry "MeasurementId", or "UnitId" (its row's unit, used only for
+            a device with ranges). A merged temperature/humidity device is
             then saved in ONE call: one certificate per quantity that has points, in one
             transaction; every filled quantity needs two points, and on a device with ranges a
             quantity must be one of them. Its saved ranges take the order item's calibration and
@@ -137,21 +138,33 @@ BEGIN
     IF ISJSON(@Data) = 0
         THROW 51000, 'Data is not valid JSON.', 1;
 
-    /* MBA-1019: a point may name its quantity ("MeasurementId"). A merged temperature/humidity
-       device is saved in ONE call: one certificate per quantity whose points were filled, all in
-       one transaction (ticket criterion 5). Points without a quantity are the device's own
-       quantity, as before. */
+    /* MBA-1019: a point may name its quantity ("MeasurementId"), or the unit its row was measured
+       in ("UnitId", dbo.MeasurementDeviceUnits - what a calibration row carries; mapped to the
+       quantity of the same name, °C -> °C, %RH -> %RH). A merged temperature/humidity device is
+       saved in ONE call: one certificate per quantity whose points were filled, all in one
+       transaction (ticket criterion 5). The unit is used ONLY for a device with ranges, so an
+       ordinary device's save never changes because of a row's unit. Points without either are the
+       device's own quantity, as before. */
+    DECLARE @HasRanges BIT = IIF(EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges
+                                         WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0), 1, 0);
     /* a table variable, not #Pts: it stays writable when a caller's transaction is doomed, so a
        refusal below always reports its own reason */
     DECLARE @Pts TABLE (Qty INT, Ref DECIMAL(18,6), Rdg DECIMAL(18,6), Dev DECIMAL(18,6));
     INSERT @Pts (Qty, Ref, Rdg, Dev)
-    SELECT Qty = COALESCE(p.MeasurementId, @MeasurementId),
+    SELECT Qty = COALESCE(p.MeasurementId,
+                          CASE WHEN @HasRanges = 1 AND p.UnitId IS NOT NULL
+                               THEN (SELECT TOP (1) m.ID
+                                     FROM dbo.MeasurementDeviceUnits AS u
+                                     JOIN dbo.Measurements AS m ON m.NameEn = u.ShortNameEn AND m.IsDeleted = 0
+                                     WHERE u.MeasurementDeviceUnitId = p.UnitId
+                                     ORDER BY m.ID) END,
+                          @MeasurementId),
            Ref = CAST(p.Reference AS DECIMAL(18,6)),
            Rdg = CAST(p.Reading AS DECIMAL(18,6)),
            Dev = CAST(p.Reading AS DECIMAL(18,6)) - CAST(p.Reference AS DECIMAL(18,6))
     FROM OPENJSON(@Data)
     WITH (Reference DECIMAL(25,15) '$.Reference', Reading DECIMAL(25,15) '$.Reading',
-          MeasurementId INT '$.MeasurementId') AS p;
+          MeasurementId INT '$.MeasurementId', UnitId INT '$.UnitId') AS p;
 
     IF NOT EXISTS (SELECT 1 FROM @Pts)
         THROW 51000, 'No points: fill at least one range.', 1;
@@ -159,7 +172,7 @@ BEGIN
         THROW 51000, 'Every point needs both Reference and Reading.', 1;
     IF EXISTS (SELECT 1 FROM @Pts AS p WHERE NOT EXISTS (SELECT 1 FROM dbo.Measurements AS m WHERE m.ID = p.Qty))
         THROW 51000, 'A point names an unknown MeasurementId.', 1;
-    IF EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0)
+    IF @HasRanges = 1
        AND EXISTS (SELECT 1 FROM @Pts AS p
                    WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
                                      WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
