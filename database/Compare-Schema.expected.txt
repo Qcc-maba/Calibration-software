@@ -226,3 +226,17 @@ BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 
 BODIES      | DIFFERS    | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950 writes the new tables, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-950 writes the new tables, not deployed to PROD yet
 BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-950 also writes the new tables, not deployed to PROD yet
+
+# ---- MBA-1019 one record per temperature/humidity device: on STAGE, not on PROD yet ----
+# Needs the MBA-950 block above on PROD first. Order: the table, the two functions, the five
+# procedures, then database/data/Merge-SuffixedMeasurementDevices.sql (dry run, then @Apply = 1).
+# Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.MeasurementDeviceRanges.*                        | MBA-1019 ranges of merged devices, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurementDeviceRanges*                       | MBA-1019 ranges of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceForMabaId                                | MBA-1019 resolves old numbers of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnMeasurementDeviceRanges                        | MBA-1019 ranges of any device, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ImportMissingDevicesFromKyulan                   | MBA-1019 skips old numbers of merged devices, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateEquipmentRecord                            | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.EditEquipmentRecord                              | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
