@@ -1,0 +1,189 @@
+/*
+    Tests for merged temperature/humidity devices and their old numbers                MBA-1019
+    ---------------------------------------------------------------------------------------------
+    Builds its own fixture inside a transaction and rolls everything back. Anything other than
+    PASS is a failure. Needs an empty stg.stg_MeasurementDevicesCorrections (the SSIS package
+    empties it after every run).
+
+    Fixture, the shape database/data/Merge-SuffixedMeasurementDevices.sql leaves behind:
+      ZZ-1019    active, quantity degC, two ranges: Temperature (old number ZZ-1019-1, calibrated)
+                 and Humidity (old number ZZ-1019-2, no calibration date = "Not calibrated");
+                 a one-axis degC certificate v1 (deviation 0.1) and a one-axis percent RH v2 (0.5)
+      ZZ-1019-2  the retired humidity record
+
+      1  dbo.fnDeviceForMabaId: the device's own number -> itself, no quantity
+      2  an old number -> the merged device and the old record's quantity
+      3  an unknown number -> nothing
+      4  dbo.fnMeasurementDeviceRanges: two ranges, humidity "Not calibrated"
+      5  station: GetMeasurementDevicesCorrections('ZZ-1019') -> the degC curve, though percent RH is newer
+      6  station: GetMeasurementDevicesCorrections('ZZ-1019-2') -> the percent RH curve
+      7  hourly sync: a percent RH certificate sent as ZZ-1019-2 lands on ZZ-1019 as percent RH, not on the retired record
+      8  hourly sync: the merged device's quantity stays degC
+      9  CreateEquipmentRecord refuses an old number with 51071
+     10  EditEquipmentRecord refuses giving a device an old number with 51071
+     11  station: an old number whose quantity has no certificate gets nothing, not the other curve
+     12  station history (@GetLatestVersionOnly = 0) of a merged device: its own quantity only
+     13  an active record created with an old number anyway does not capture it
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT OFF;
+
+DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(60), Actual NVARCHAR(200), Result NVARCHAR(10));
+
+DECLARE @DegC INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID);
+DECLARE @Rh   INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
+DECLARE @UnitC  INT = (SELECT TOP (1) MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits WHERE ShortNameEn = NCHAR(176) + N'C' AND IsDeleted = 0 ORDER BY MeasurementDeviceUnitId);
+DECLARE @UnitRH INT = (SELECT TOP (1) MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits WHERE ShortNameEn = N'%RH' AND IsDeleted = 0 ORDER BY MeasurementDeviceUnitId);
+
+IF @DegC IS NULL OR @Rh IS NULL OR @UnitC IS NULL OR @UnitRH IS NULL
+   OR EXISTS (SELECT 1 FROM stg.stg_MeasurementDevicesCorrections)
+   OR EXISTS (SELECT 1 FROM dbo.MeasurementDevices WHERE MabaID LIKE N'ZZ-1019%')
+BEGIN
+    SELECT Seq = 0, Test = N'fixture', Expected = N'quantities, units, empty staging, no ZZ-1019', Actual = N'missing or busy', Result = N'SKIP';
+    RETURN;
+END;
+
+DECLARE @Corr TABLE (ID INT, Value1 DECIMAL(18,6), Value2 DECIMAL(18,6), Deviation DECIMAL(18,6), Note NVARCHAR(500),
+                     MeasurementDevicesId INT, MeasurementId INT, UnitID INT, CreatedDate DATETIME, CorVersion INT,
+                     DepartmentId INT, Equation NVARCHAR(200));
+DECLARE @Snap TABLE (Test INT, Actual NVARCHAR(200), Pass BIT);
+DECLARE @Dev INT, @Old INT, @Other INT, @Set INT, @Err INT;
+
+BEGIN TRAN;
+
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, WorkRangeMin, WorkRangeMax, WorkRangeUnitId, CalibrationDate,
+                               NextCalibration, IsDeleted, DisplayToCoordinator, CreateDate)
+VALUES (N'ZZ-1019', @DegC, -30, 60, @UnitC, '2026-03-01', '2027-03-31', 0, 1, GETDATE());
+SET @Dev = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate, RemoveDate)
+VALUES (N'ZZ-1019-2', @Rh, 1, 1, GETDATE(), GETDATE());
+SET @Old = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate)
+VALUES (N'ZZ-1019-OTHER', 0, 1, GETDATE());
+SET @Other = SCOPE_IDENTITY();
+
+INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId,
+                                    CalibrationDate, NextCalibration, LegacyMabaID, LegacyMeasurementDevicesId)
+VALUES (@Dev, @DegC, -30, 60, @UnitC, '2026-03-01', '2027-03-31', N'ZZ-1019-1', @Dev),
+       (@Dev, @Rh,    10, 90, @UnitRH, NULL, NULL, N'ZZ-1019-2', @Old);
+
+INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
+VALUES (@Dev, @DegC, 1, 1, N'Manual', GETDATE());
+SET @Set = SCOPE_IDENTITY();
+INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 0, 0.1), (@Set, 50, 50.1);
+INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
+VALUES (@Dev, @Rh, 1, 2, N'Manual', GETDATE());
+SET @Set = SCOPE_IDENTITY();
+INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 10, 10.5), (@Set, 90, 90.5);
+
+/* 1-3 */
+INSERT @Snap SELECT 1, CONCAT(IIF(MeasurementDevicesId = @Dev, N'itself', N'other'), N', qty ', ISNULL(CAST(MeasurementId AS NVARCHAR(10)), N'none')),
+       IIF(MeasurementDevicesId = @Dev AND MeasurementId IS NULL AND ViaLegacyMabaID = 0, 1, 0)
+FROM dbo.fnDeviceForMabaId(N'ZZ-1019');
+INSERT @Snap SELECT 2, CONCAT(IIF(MeasurementDevicesId = @Dev, N'ZZ-1019', N'other'), N', ', IIF(MeasurementId = @Rh, N'percent RH', N'other qty')),
+       IIF(MeasurementDevicesId = @Dev AND MeasurementId = @Rh AND ViaLegacyMabaID = 1, 1, 0)
+FROM dbo.fnDeviceForMabaId(N'ZZ-1019-2');
+INSERT @Snap SELECT 3, CAST(COUNT(*) AS NVARCHAR(10)), IIF(COUNT(*) = 0, 1, 0) FROM dbo.fnDeviceForMabaId(N'ZZ-1019-9');
+
+/* 4 */
+INSERT @Snap SELECT 4, CONCAT(COUNT(*), N' ranges, ', SUM(IIF(MeasurementId = @Rh AND IsCalibrated = 0, 1, 0)), N' humidity not calibrated'),
+       IIF(COUNT(*) = 2 AND SUM(IIF(MeasurementId = @Rh AND IsCalibrated = 0, 1, 0)) = 1
+           AND SUM(IIF(MeasurementId = @DegC AND IsCalibrated = 1, 1, 0)) = 1, 1, 0)
+FROM dbo.fnMeasurementDeviceRanges(@Dev);
+
+/* 5-6 */
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 5, CONCAT(COUNT(*), N' rows, qty ', IIF(MIN(MeasurementId) = @DegC AND MAX(MeasurementId) = @DegC, N'degC', N'other'), N', dev ', MIN(Deviation)),
+       IIF(COUNT(*) = 1 AND MIN(MeasurementId) = @DegC AND MIN(Deviation) = 0.1, 1, 0) FROM @Corr;
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019-2', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 6, CONCAT(COUNT(*), N' rows, qty ', IIF(MIN(MeasurementId) = @Rh AND MAX(MeasurementId) = @Rh, N'percent RH', N'other'), N', dev ', MIN(Deviation)),
+       IIF(COUNT(*) = 1 AND MIN(MeasurementId) = @Rh AND MIN(Deviation) = 0.5, 1, 0) FROM @Corr;
+
+/* 12: the history of a merged device is its own quantity's only */
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019', @GetLatestVersionOnly = 0;
+INSERT @Snap SELECT 12, CONCAT(COUNT(*), N' rows, ', SUM(IIF(MeasurementId = @Rh, 1, 0)), N' percent RH'),
+       IIF(COUNT(*) = 1 AND SUM(IIF(MeasurementId = @Rh, 1, 0)) = 0, 1, 0) FROM @Corr;
+
+/* 11: an old number whose quantity has no certificate gets nothing, never the other curve */
+UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 1 WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019-2', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 11, CONCAT(COUNT(*), N' rows'), IIF(COUNT(*) = 0, 1, 0) FROM @Corr;
+UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 0 WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+
+/* 7-8: a MABA 2000 percent RH certificate sent under the old number, and one under the device's own */
+INSERT stg.stg_MeasurementDevicesCorrections
+      (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
+       ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
+SELECT 10, 90, N'x * (0)  + 0.7', GETDATE(), 77, v.Maba, m.NoteEn, m.NoteHe,
+       m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', v.Src, 0.7
+FROM (VALUES (N'ZZ-1019-2', -1019001), (N'ZZ-1019', -1019002)) AS v (Maba, Src)
+JOIN dbo.Measurements AS m ON m.ID = @Rh;
+
+EXEC stg.MergeMeasurementDevicesCorrection;
+
+INSERT @Snap SELECT 7, CONCAT(SUM(IIF(s.MeasurementDevicesId = @Dev AND s.MeasurementId = @Rh, 1, 0)), N' on ZZ-1019 as percent RH, ',
+                              SUM(IIF(s.MeasurementDevicesId = @Old, 1, 0)), N' on the retired record'),
+       IIF(SUM(IIF(s.MeasurementDevicesId = @Dev AND s.MeasurementId = @Rh, 1, 0)) = 1 AND SUM(IIF(s.MeasurementDevicesId = @Old, 1, 0)) = 0, 1, 0)
+FROM dbo.DeviceCorrectionSets AS s
+WHERE s.SourceSystem = N'MABA2000' AND s.SourceCorVersion = 77 AND s.MeasurementDevicesId IN (@Dev, @Old);
+INSERT @Snap SELECT 8, IIF(MeasurementId = @DegC, N'degC', N'changed'), IIF(MeasurementId = @DegC, 1, 0)
+FROM dbo.MeasurementDevices WHERE ID = @Dev;
+
+DELETE stg.stg_MeasurementDevicesCorrections;
+
+/* 9-10 */
+SET @Err = NULL;
+BEGIN TRY
+    EXEC dbo.CreateEquipmentRecord @MabaID = N'ZZ-1019-1';
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 9, ISNULL(CAST(@Err AS NVARCHAR(10)), N'created'), IIF(@Err = 51071, 1, 0);
+
+SET @Err = NULL;
+BEGIN TRY
+    EXEC dbo.EditEquipmentRecord @ID = @Other, @MabaID = N'ZZ-1019-2';
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+END CATCH;
+INSERT @Snap SELECT 10, ISNULL(CAST(@Err AS NVARCHAR(10)), N'saved'), IIF(@Err = 51071, 1, 0);
+
+/* 13: an active record created with an old number by some other writer does not capture it */
+IF XACT_STATE() = 1
+BEGIN
+    INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate)
+    VALUES (N'ZZ-1019-1', 0, 1, GETDATE());
+    INSERT @Snap SELECT 13, IIF(MeasurementDevicesId = @Dev, N'ZZ-1019', N'the stray record'),
+           IIF(MeasurementDevicesId = @Dev AND MeasurementId = @DegC, 1, 0)
+    FROM dbo.fnDeviceForMabaId(N'ZZ-1019-1');
+END
+
+IF @@TRANCOUNT > 0 ROLLBACK;
+
+INSERT @Out (Test, Expected, Actual, Result)
+SELECT t.Name, t.Expected, ISNULL(s.Actual, N'no row'), IIF(s.Pass = 1, N'PASS', N'FAIL')
+FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
+             (2, N'2 old number -> merged device + quantity', N'ZZ-1019, percent RH'),
+             (3, N'3 unknown number -> nothing', N'0'),
+             (4, N'4 two ranges, humidity Not calibrated', N'2 ranges, 1 humidity not calibrated'),
+             (5, N'5 station, device number -> degC curve', N'1 rows, qty degC, dev 0.1'),
+             (6, N'6 station, old number -> percent RH curve', N'1 rows, qty percent RH, dev 0.5'),
+             (7, N'7 sync: old number lands on merged device', N'1 on ZZ-1019 as percent RH, 0 on retired'),
+             (8, N'8 sync: merged device quantity unchanged', N'degC'),
+             (9, N'9 create with an old number -> 51071', N'51071'),
+             (10, N'10 edit to an old number -> 51071', N'51071'),
+             (11, N'11 old number, no certificate of its quantity -> nothing', N'0 rows'),
+             (12, N'12 history of a merged device -> its quantity only', N'1 rows, 0 percent RH'),
+             (13, N'13 stray active record with an old number -> merged device', N'ZZ-1019')) AS t (N, Name, Expected)
+LEFT JOIN @Snap AS s ON s.Test = t.N
+ORDER BY t.N;
+
+INSERT @Out SELECT N'rolled back', N'0', CAST(COUNT(*) AS NVARCHAR(10)), IIF(COUNT(*) = 0, N'PASS', N'FAIL')
+FROM dbo.MeasurementDevices WHERE MabaID LIKE N'ZZ-1019%';
+
+SELECT Seq, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

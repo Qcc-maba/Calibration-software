@@ -22,6 +22,15 @@ GO
 
     MBA-950: also writes the new certificates into dbo.DeviceCorrectionSets /
     dbo.DeviceCorrectionPoints, which every reader now uses (block at the end).
+
+    MBA-1019: a temperature/humidity device is one record now (30-1000, Temperature and Humidity
+    ranges), but MABA 2000 keeps sending its certificates as 30-1000-1 / 30-1000-2. Both device
+    lookups resolve the number through dbo.fnDeviceForMabaId: an active device with exactly that
+    number, else the merged device whose range came from it, else (as before) the lowest retired
+    record. The quantity is still the staging row's own (ShortNameEn), so a %RH certificate of
+    30-1000-2 becomes 30-1000's humidity certificate. The MeasurementId update skips devices with
+    ranges: a merged device's quantity is °C by design (the station's certificate) and must not
+    flip to whichever certificate arrived last.
 */
 CREATE OR ALTER PROCEDURE [stg].[MergeMeasurementDevicesCorrection]
 -- =============================================
@@ -85,6 +94,7 @@ SET MeasurementId = c.MeasurementId
 FROM dbo.MeasurementDevices as md
 JOIN cte as c ON md.MabaID = c.MabaID 
 WHERE COALESCE(md.MeasurementId,0) <> COALESCE(c.MeasurementId,0)
+  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges as r WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0)
 
 
 INSERT INTO [dbo].[MeasurementDevicesCorrections]
@@ -122,8 +132,12 @@ JOIN [dbo].[MainCategories] as mc ON
             WHEN N'מסה' THEN N'מסה' 
         END = mc.MainCategoryName
 JOIN [dbo].[Measurements] as m ON m.[NameEn] = stg.ShortNameEn
-OUTER APPLY (SELECT TOP (1) d.[ID] FROM [dbo].[MeasurementDevices] as d
-             WHERE d.MabaID = stg.MabaID ORDER BY d.IsDeleted, d.ID) as md
+OUTER APPLY (SELECT TOP (1) x.[ID] FROM (
+                 SELECT [ID] = f.MeasurementDevicesId, Pri = 0 FROM dbo.fnDeviceForMabaId(stg.MabaID) as f
+                 UNION ALL
+                 SELECT d.[ID], 1 FROM [dbo].[MeasurementDevices] as d
+                 WHERE d.MabaID = stg.MabaID AND d.IsDeleted = 1) as x
+             ORDER BY x.Pri, x.[ID]) as md
 LEFT JOIN [dbo].[MeasurementDevicesCorrections] as dest ON stg.[MeasurementDevicesCorrectionsSourceId] = dest.[MeasurementDevicesCorrectionsSourceId]
 WHERE dest.[MeasurementDevicesCorrectionsSourceId] IS NULL
 
@@ -176,8 +190,12 @@ JOIN [dbo].[MainCategories] as mc ON
             WHEN N'מסה' THEN N'מסה'
         END = mc.MainCategoryName
 JOIN [dbo].[Measurements] as m ON m.[NameEn] = stg.ShortNameEn
-CROSS APPLY (SELECT TOP (1) d.[ID] FROM [dbo].[MeasurementDevices] as d
-             WHERE d.MabaID = stg.MabaID ORDER BY d.IsDeleted, d.ID) as md
+CROSS APPLY (SELECT TOP (1) x.[ID] FROM (
+                 SELECT [ID] = f.MeasurementDevicesId, Pri = 0 FROM dbo.fnDeviceForMabaId(stg.MabaID) as f
+                 UNION ALL
+                 SELECT d.[ID], 1 FROM [dbo].[MeasurementDevices] as d
+                 WHERE d.MabaID = stg.MabaID AND d.IsDeleted = 1) as x
+             ORDER BY x.Pri, x.[ID]) as md
 CROSS APPLY dbo.fnParseCorrectionEquation(stg.Value) as e
 WHERE e.Coef IS NOT NULL AND e.Const IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionPoints] as p

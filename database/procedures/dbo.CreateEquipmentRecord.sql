@@ -15,6 +15,9 @@ GO
     index UX_MeasurementDevices_MabaID_Active (database/constraints), which is the backstop for
     any other writer.
 
+    MBA-1019: an old number of a merged temperature/humidity device (30-1000-1, now the Temperature
+    range of 30-1000) raises 51071 naming the device it belongs to.
+
     The CATCH now re-raises instead of "SELECT ERROR_MESSAGE(); ROLLBACK", so whatever fails inside
     the TRY (the index's 2601 when two users save the same number at once, a 1934, ...) reaches the
     app as an error, not as a result row the screen reads as success.
@@ -99,6 +102,17 @@ BEGIN
 	DECLARE @TakenMsg NVARCHAR(400) = CONCAT(N'MABA number ', @MabaID,
 		N' is already used by active device ID ', @TakenById, N'. Each MABA number can belong to one device only.');
 	THROW 51070, @TakenMsg, 1;
+END
+
+/* MBA-1019: the old number of a merged device (30-1000-1, now a range of 30-1000) is retired and
+   cannot become a device again (ticket criterion 8). No '%' in the text: THROW would blank it. */
+IF @MabaID IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(@MabaID) WHERE ViaLegacyMabaID = 1)
+BEGIN
+	DECLARE @MergedInto NVARCHAR(50) = (SELECT TOP (1) md.MabaID FROM dbo.fnDeviceForMabaId(@MabaID) AS f
+	                                    JOIN [dbo].[MeasurementDevices] AS md ON md.ID = f.MeasurementDevicesId);
+	DECLARE @RetiredMsg NVARCHAR(400) = CONCAT(N'MABA number ', @MabaID, N' is a retired number: it is now a range of device ',
+		@MergedInto, N'. Use ', @MergedInto, N'.');
+	THROW 51071, @RetiredMsg, 1;
 END
 
 

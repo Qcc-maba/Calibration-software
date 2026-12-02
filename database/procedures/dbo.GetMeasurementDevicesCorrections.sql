@@ -35,8 +35,10 @@ GO
     therefore gets no rows (no fallback to an older or other curve).
     @GetLatestVersionOnly = 0: every live one-axis certificate, newest first.
 
-    MBA-1060 (kept): the MabaID is resolved to ONE active device that has corrections, the lowest
-    ID if more than one, so a retired duplicate is never read.
+    MBA-1060 (kept): the MabaID is resolved to ONE active device that has corrections, so a retired
+    duplicate is never read. MBA-1019: resolved through dbo.fnDeviceForMabaId; a merged
+    temperature/humidity logger keeps MeasurementId = °C, so asking for 30-1000 returns its
+    temperature curve, and asking for an old number (30-1000-2) returns that number's quantity.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetMeasurementDevicesCorrections]
 @MabaID NVARCHAR(50),
@@ -47,13 +49,14 @@ BEGIN
 
     DECLARE @MeasurementDevicesId INT, @OwnQuantity INT, @SetId INT;
 
-    SELECT TOP (1) @MeasurementDevicesId = md.[ID], @OwnQuantity = md.[MeasurementId]
-    FROM [dbo].[MeasurementDevices] AS md
-    WHERE md.[MabaID] = @MabaID
-      AND md.[IsDeleted] = 0
-      AND EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionSets] AS s
-                  WHERE s.[MeasurementDevicesId] = md.[ID] AND s.[IsDeleted] = 0 AND s.[CorrectionMethodId] = 1)
-    ORDER BY md.[ID];
+    /* MBA-1019: the number goes through dbo.fnDeviceForMabaId. An old number of a merged device
+       (a station still configured with 30-1000-2) gets that device and the old record's quantity,
+       so it keeps receiving the curve it received before the merge. */
+    SELECT TOP (1) @MeasurementDevicesId = md.[ID], @OwnQuantity = COALESCE(f.[MeasurementId], md.[MeasurementId])
+    FROM dbo.fnDeviceForMabaId(@MabaID) AS f
+    JOIN [dbo].[MeasurementDevices] AS md ON md.[ID] = f.[MeasurementDevicesId]
+    WHERE EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionSets] AS s
+                  WHERE s.[MeasurementDevicesId] = md.[ID] AND s.[IsDeleted] = 0 AND s.[CorrectionMethodId] = 1);
 
     /* The own quantity's current certificate decides. When it is two-axis (humidity points), the
        station gets NOTHING rather than the fallback: an older one-axis curve of that quantity, or
@@ -64,7 +67,18 @@ BEGIN
     FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @OwnQuantity) AS c
     WHERE @OwnQuantity IS NOT NULL;
 
-    SET @SetId = CASE WHEN @OwnSetId IS NULL
+    /* MBA-1019 (PR #83 review): a merged device, or an old number of one, has a KNOWN quantity per
+       range, so it never falls back to another quantity's curve and its history is that quantity's
+       only. Otherwise a station on 30-1000-2 whose humidity range is "Not calibrated" would
+       compensate humidity with the temperature curve. */
+    DECLARE @PerQuantity BIT =
+        IIF(@OwnQuantity IS NOT NULL
+            AND (EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(@MabaID) WHERE ViaLegacyMabaID = 1)
+                 OR EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
+                            WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0)), 1, 0);
+
+    SET @SetId = CASE WHEN @OwnSetId IS NULL AND @PerQuantity = 1 THEN NULL
+                      WHEN @OwnSetId IS NULL
                       THEN (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, NULL) AS c)
                       WHEN @OwnMethod = 1 THEN @OwnSetId
                       ELSE NULL END;
@@ -77,6 +91,7 @@ BEGIN
         WHERE s.MeasurementDevicesId = @MeasurementDevicesId
           AND s.IsDeleted = 0
           AND s.CorrectionMethodId = 1
+          AND (@PerQuantity = 0 OR s.MeasurementId = @OwnQuantity)
           AND (@GetLatestVersionOnly = 0 OR s.DeviceCorrectionSetId = @SetId)
     ),
     Pts AS

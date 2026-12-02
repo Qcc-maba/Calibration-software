@@ -82,3 +82,28 @@ error"s in one afternoon.
 - `dbo.GetMasterValuesAfterCorrection` gives the sensors table the same numbers before a save.
   The browser must not compute compensation itself.
 
+## One record per temperature/humidity device (MBA-1019)
+
+- A device that measures several quantities is ONE record with one row per range in
+  `dbo.MeasurementDeviceRanges` (quantity, limits, unit, resolution, dates; no calibration date =
+  "Not calibrated"). 30-1000-1 / 30-1000-2 became 30-1000. A device with no range rows keeps its
+  single range on `dbo.MeasurementDevices`; `dbo.fnMeasurementDeviceRanges` reads both shapes.
+- The device record is derived from its ranges: CalibrationDate = latest, NextCalibration =
+  furthest (Nofar, 38566); slot 1 = Temperature, slot 2 = Humidity (MBA-902's WorkRange*2);
+  MeasurementId = °C, so the station, which asks for certificates by number only, keeps getting the
+  temperature curve. Whoever writes a range writes these in the same transaction.
+- **Turn a MABA number into a device only through `dbo.fnDeviceForMabaId`.** MABA 2000 (kyulan)
+  and station settings still use the old numbers. It answers the merged device whose range came
+  from that number (`LegacyMabaID`) with that range's quantity, else the active device with exactly
+  that number. The old number wins: it is retired, so a record created with it anyway must not
+  capture certificates. No suffix is parsed: 30-700-2 was °C.
+  Users: the hourly sync, the station's certificate read (`GetMeasurementDevicesCorrections`),
+  `ImportMissingDevicesFromKyulan` and create/edit device (51071 for an old number). The one-off
+  kyulan imports `ImportInstrumentWorkRangeFromKyulan`, `ImportMeasurementDeviceClassFromKyulan`
+  and `BackfillSensorWorkRangeFromText` still match `MabaID` directly, so they skip merged devices
+  (and count them as unknown). Before running one again, route it through the function and have
+  it write the device's ranges, not only its columns.
+- Merge script: `database/data/Merge-SuffixedMeasurementDevices.sql`. 30- by pattern; 21- / 31-
+  only by the explicit list Nofar reviewed (some are separate probes: 21-712). Tests:
+  `database/tests/Test-MergedDeviceOldNumbers.sql`.
+
