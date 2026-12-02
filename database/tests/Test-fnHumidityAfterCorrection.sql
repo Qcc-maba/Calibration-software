@@ -172,8 +172,8 @@ ELSE
     OUTER APPLY dbo.fnHumidityAfterCorrection(@E, 23, 50) AS h;
 
 /* F: 30-1187-2 reads its real humidity curve, never the retired temperature values */
-DECLARE @F INT = (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(ID) END FROM dbo.MeasurementDevices
-                  WHERE LTRIM(RTRIM(MabaID)) = N'30-1187-2' AND IsDeleted = 0);
+/* MBA-1019: 30-1187-2 is now the Humidity range of 30-1187; resolve the old number */
+DECLARE @F INT = (SELECT MeasurementDevicesId FROM dbo.fnDeviceForMabaId(N'30-1187-2'));
 IF @F IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @F AND IsDeleted = 1
                                                                         AND Note LIKE N'%saved as percent RH%')
     INSERT @Out VALUES (N'F 30-1187-2 retired temperature-as-RH certificate', N'-', N'-', N'SKIP');

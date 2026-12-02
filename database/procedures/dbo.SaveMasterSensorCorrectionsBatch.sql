@@ -48,6 +48,11 @@
     @MeasurementId  the quantity; NULL = the device's own MeasurementId.
     @Data   JSON array of points, e.g. [{"Reference":0.039,"Reading":0.04}, ...]. At least two,
             no repeated reference, no NULLs. Reading = what the master being calibrated showed.
+            MBA-1019: a point may carry "MeasurementId". A merged temperature/humidity device is
+            then saved in ONE call: one certificate per quantity that has points, in one
+            transaction; every filled quantity needs two points, and on a device with ranges a
+            quantity must be one of them. Its saved ranges take the order item's calibration and
+            next-calibration dates, and the device's dates are re-derived from its ranges.
     @Apply  0 (default) returns what WOULD be written and touches nothing - the screen can show
             that before the calibrator confirms. 1 writes it.
 
@@ -95,6 +100,17 @@ BEGIN
 
     IF @MeasurementDevicesId IS NULL AND NULLIF(LTRIM(RTRIM(@MabaID)), N'') IS NOT NULL
     BEGIN
+        /* MBA-1019: an old number of a merged device (30-1000-1) is retired and refused with the
+           device it now belongs to, as everywhere a user names a device (51071). */
+        IF EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(LTRIM(RTRIM(@MabaID))) WHERE ViaLegacyMabaID = 1)
+        BEGIN
+            DECLARE @MergedInto NVARCHAR(50) = (SELECT TOP (1) md.MabaID FROM dbo.fnDeviceForMabaId(LTRIM(RTRIM(@MabaID))) AS f
+                                                JOIN dbo.MeasurementDevices AS md ON md.ID = f.MeasurementDevicesId);
+            DECLARE @RetiredMsg NVARCHAR(400) = CONCAT(N'MABA number ', LTRIM(RTRIM(@MabaID)),
+                N' is a retired number: it is now a range of device ', @MergedInto, N'. Use ', @MergedInto, N'.');
+            THROW 51071, @RetiredMsg, 1;
+        END;
+
         DECLARE @Matches INT;
         SELECT @Matches = COUNT(*), @MeasurementDevicesId = MIN(md.ID)
         FROM dbo.MeasurementDevices AS md
@@ -121,21 +137,40 @@ BEGIN
     IF ISJSON(@Data) = 0
         THROW 51000, 'Data is not valid JSON.', 1;
 
-    DROP TABLE IF EXISTS #Pts;
-    SELECT Seq = ROW_NUMBER() OVER (ORDER BY p.Reference),
+    /* MBA-1019: a point may name its quantity ("MeasurementId"). A merged temperature/humidity
+       device is saved in ONE call: one certificate per quantity whose points were filled, all in
+       one transaction (ticket criterion 5). Points without a quantity are the device's own
+       quantity, as before. */
+    /* a table variable, not #Pts: it stays writable when a caller's transaction is doomed, so a
+       refusal below always reports its own reason */
+    DECLARE @Pts TABLE (Qty INT, Ref DECIMAL(18,6), Rdg DECIMAL(18,6), Dev DECIMAL(18,6));
+    INSERT @Pts (Qty, Ref, Rdg, Dev)
+    SELECT Qty = COALESCE(p.MeasurementId, @MeasurementId),
            Ref = CAST(p.Reference AS DECIMAL(18,6)),
            Rdg = CAST(p.Reading AS DECIMAL(18,6)),
            Dev = CAST(p.Reading AS DECIMAL(18,6)) - CAST(p.Reference AS DECIMAL(18,6))
-    INTO #Pts
     FROM OPENJSON(@Data)
-    WITH (Reference DECIMAL(25,15) '$.Reference', Reading DECIMAL(25,15) '$.Reading') AS p;
+    WITH (Reference DECIMAL(25,15) '$.Reference', Reading DECIMAL(25,15) '$.Reading',
+          MeasurementId INT '$.MeasurementId') AS p;
 
-    IF EXISTS (SELECT 1 FROM #Pts WHERE Ref IS NULL OR Rdg IS NULL)
+    IF NOT EXISTS (SELECT 1 FROM @Pts)
+        THROW 51000, 'No points: fill at least one range.', 1;
+    IF EXISTS (SELECT 1 FROM @Pts WHERE Ref IS NULL OR Rdg IS NULL)
         THROW 51000, 'Every point needs both Reference and Reading.', 1;
-    IF (SELECT COUNT(*) FROM #Pts) < 2
-        THROW 51000, 'At least two points are needed to form a range.', 1;
-    IF (SELECT COUNT(DISTINCT Ref) FROM #Pts) <> (SELECT COUNT(*) FROM #Pts)
+    IF EXISTS (SELECT 1 FROM @Pts AS p WHERE NOT EXISTS (SELECT 1 FROM dbo.Measurements AS m WHERE m.ID = p.Qty))
+        THROW 51000, 'A point names an unknown MeasurementId.', 1;
+    IF EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0)
+       AND EXISTS (SELECT 1 FROM @Pts AS p
+                   WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
+                                     WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
+                                       AND r.MeasurementId = p.Qty))
+        THROW 51000, 'A point names a quantity this device has no range for.', 1;
+    IF EXISTS (SELECT 1 FROM @Pts GROUP BY Qty HAVING COUNT(*) < 2)
+        THROW 51000, 'At least two points are needed to form a range (for every range that is filled).', 1;
+    IF EXISTS (SELECT 1 FROM @Pts GROUP BY Qty, Ref HAVING COUNT(*) > 1)
         THROW 51000, 'Two points share a reference value, so the range between them has no width.', 1;
+
+    DECLARE @Res TABLE (Qty INT PRIMARY KEY, Outcome NVARCHAR(10), Version INT);
 
     BEGIN TRANSACTION;
 
@@ -146,65 +181,109 @@ BEGIN
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
              ELSE (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0) END;
+    DECLARE @NextVersion INT = ISNULL(@DeviceTop, 0) + 1;
+    DECLARE @SetId TABLE (Id INT);
 
-    /* the one-axis certificate of this quantity in use now */
-    DECLARE @CurrentSet INT, @Current INT;
-    SELECT @CurrentSet = c.DeviceCorrectionSetId, @Current = c.CorVersion
-    FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @MeasurementId) AS c
-    WHERE c.CorrectionMethodId = 1;
-
-    /* unchanged = the same references with the same deviations, no more and no fewer */
-    DECLARE @NoChange BIT =
-        CASE WHEN @CurrentSet IS NOT NULL
-              AND NOT EXISTS (SELECT Ref, Dev FROM #Pts
-                              EXCEPT
-                              SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
-                              WHERE DeviceCorrectionSetId = @CurrentSet)
-              AND NOT EXISTS (SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
-                              WHERE DeviceCorrectionSetId = @CurrentSet
-                              EXCEPT
-                              SELECT Ref, Dev FROM #Pts)
-             THEN 1 ELSE 0 END;
-
-    DECLARE @Version INT = CASE WHEN @NoChange = 1 THEN @Current ELSE ISNULL(@DeviceTop, 0) + 1 END;
-    DECLARE @Outcome NVARCHAR(10) = CASE WHEN @NoChange = 1 THEN N'NoChange'
-                                         WHEN @Apply = 1    THEN N'Saved'
-                                         ELSE N'WouldSave' END;
-
-    IF @Apply = 1 AND @NoChange = 0
+    DECLARE @Q INT, @CurrentSet INT, @Current INT, @NoChange BIT, @Version INT;
+    DECLARE qty CURSOR LOCAL FAST_FORWARD FOR SELECT DISTINCT Qty FROM @Pts ORDER BY Qty;
+    OPEN qty;
+    FETCH NEXT FROM qty INTO @Q;
+    WHILE @@FETCH_STATUS = 0
     BEGIN
-        DECLARE @SetId TABLE (Id INT);
-        INSERT dbo.DeviceCorrectionSets
-              (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem,
-               OrderDetailsItemId, UnitID, MainCategoryId, Note, UpdateUserID)
-        OUTPUT inserted.DeviceCorrectionSetId INTO @SetId
-        VALUES (@MeasurementDevicesId, @MeasurementId, 1, @Version, N'Calibration',
-                @OrderDetailsItemId, @UnitID, @MainCategoryId,
-                CASE WHEN @OrderDetailsItemId IS NULL THEN N'MBA-816 master calibration'
-                     ELSE CONCAT(N'MBA-816 master calibration, OrderDetailsItemId ', @OrderDetailsItemId) END,
-                @UserId);
+        /* the one-axis certificate of this quantity in use now */
+        SELECT @CurrentSet = NULL, @Current = NULL;
+        SELECT @CurrentSet = c.DeviceCorrectionSetId, @Current = c.CorVersion
+        FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @Q) AS c
+        WHERE c.CorrectionMethodId = 1;
 
-        INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading)
-        SELECT s.Id, p.Ref, p.Rdg FROM #Pts AS p CROSS JOIN @SetId AS s;
+        /* unchanged = the same references with the same deviations, no more and no fewer */
+        SET @NoChange =
+            CASE WHEN @CurrentSet IS NOT NULL
+                  AND NOT EXISTS (SELECT Ref, Dev FROM @Pts WHERE Qty = @Q
+                                  EXCEPT
+                                  SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
+                                  WHERE DeviceCorrectionSetId = @CurrentSet)
+                  AND NOT EXISTS (SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
+                                  WHERE DeviceCorrectionSetId = @CurrentSet
+                                  EXCEPT
+                                  SELECT Ref, Dev FROM @Pts WHERE Qty = @Q)
+                 THEN 1 ELSE 0 END;
+
+        SET @Version = CASE WHEN @NoChange = 1 THEN @Current ELSE @NextVersion END;
+        IF @NoChange = 0 SET @NextVersion += 1;
+
+        INSERT @Res VALUES (@Q, CASE WHEN @NoChange = 1 THEN N'NoChange'
+                                     WHEN @Apply = 1    THEN N'Saved'
+                                     ELSE N'WouldSave' END, @Version);
+
+        IF @Apply = 1 AND @NoChange = 0
+        BEGIN
+            DELETE @SetId;
+            INSERT dbo.DeviceCorrectionSets
+                  (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem,
+                   OrderDetailsItemId, UnitID, MainCategoryId, Note, UpdateUserID)
+            OUTPUT inserted.DeviceCorrectionSetId INTO @SetId
+            VALUES (@MeasurementDevicesId, @Q, 1, @Version, N'Calibration',
+                    @OrderDetailsItemId, @UnitID, @MainCategoryId,
+                    CASE WHEN @OrderDetailsItemId IS NULL THEN N'MBA-816 master calibration'
+                         ELSE CONCAT(N'MBA-816 master calibration, OrderDetailsItemId ', @OrderDetailsItemId) END,
+                    @UserId);
+
+            INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading)
+            SELECT s.Id, p.Ref, p.Rdg FROM @Pts AS p CROSS JOIN @SetId AS s WHERE p.Qty = @Q;
+        END;
+
+        FETCH NEXT FROM qty INTO @Q;
+    END;
+    CLOSE qty; DEALLOCATE qty;
+
+    /* MBA-1019: a merged device's saved ranges take this calibration's dates (the order item's
+       ActualCalibrationDate / NextCalibrationDate; today when the item has none), and the device
+       record is re-derived: latest calibration, furthest expiry (Nofar, 38566). A range that was
+       not filled keeps its dates, or stays "Not calibrated". */
+    IF @Apply = 1
+       AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
+    BEGIN
+        DECLARE @CalDate DATETIME2, @NextCal DATETIME2;
+        SELECT @CalDate = i.ActualCalibrationDate, @NextCal = i.NextCalibrationDate
+        FROM dbo.OrderDetailsItems AS i WHERE i.OrderDetailsItemId = @OrderDetailsItemId;
+        SET @CalDate = COALESCE(@CalDate, CAST(CAST(GETDATE() AS DATE) AS DATETIME2));
+
+        UPDATE r SET CalibrationDate = @CalDate,
+                     NextCalibration = COALESCE(@NextCal, r.NextCalibration),
+                     UpdateDate = SYSDATETIME(), UpdateUserID = @UserId
+        FROM dbo.MeasurementDeviceRanges AS r
+        WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
+          AND r.MeasurementId IN (SELECT Qty FROM @Res);
+
+        UPDATE md SET CalibrationDate = d.LastCal, NextCalibration = d.NextCal, UpdateDate = SYSDATETIME()
+        FROM dbo.MeasurementDevices AS md
+        CROSS APPLY (SELECT LastCal = MAX(r.CalibrationDate), NextCal = MAX(r.NextCalibration)
+                     FROM dbo.MeasurementDeviceRanges AS r
+                     WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0) AS d
+        WHERE md.ID = @MeasurementDevicesId;
     END;
 
     COMMIT TRANSACTION;
 
-    /* the segments between neighbouring points, in the shape the result has always had */
-    SELECT Outcome       = @Outcome,
-           CorVersion    = @Version,
+    /* the segments between neighbouring points of each quantity, in the shape the result has
+       always had */
+    ;WITH P AS (SELECT *, Seq = ROW_NUMBER() OVER (PARTITION BY Qty ORDER BY Ref) FROM @Pts)
+    SELECT Outcome       = r.Outcome,
+           CorVersion    = r.Version,
            Source        = N'new',
-           MeasurementId = @MeasurementId,
+           MeasurementId = a.Qty,
            Value1        = a.Ref,
            Value2        = b.Ref,
            Deviation     = a.Dev,
            Equation      = N'x * (' + FORMAT(CAST(l.Slope AS DECIMAL(38,12)), N'0.############', 'en-US') + N')  '
                          + CASE WHEN l.Const < 0 THEN N'- ' ELSE N'+ ' END
                          + FORMAT(CAST(ABS(l.Const) AS DECIMAL(38,12)), N'0.############', 'en-US')
-    FROM #Pts AS a
-    JOIN #Pts AS b ON b.Seq = a.Seq + 1
+    FROM P AS a
+    JOIN P AS b ON b.Qty = a.Qty AND b.Seq = a.Seq + 1
+    JOIN @Res AS r ON r.Qty = a.Qty
     CROSS APPLY (SELECT Slope = CAST(b.Dev - a.Dev AS FLOAT) / CAST(b.Ref - a.Ref AS FLOAT)) AS s
     CROSS APPLY (SELECT s.Slope, Const = CAST(a.Dev AS FLOAT) - s.Slope * CAST(a.Ref AS FLOAT)) AS l
-    ORDER BY a.Ref;
+    ORDER BY a.Qty, a.Ref;
 END;
 GO
