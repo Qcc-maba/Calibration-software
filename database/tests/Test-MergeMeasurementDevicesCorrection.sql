@@ -16,6 +16,10 @@
       4  the old table gets the two range rows too (kept as an archive)
       5  a second run with the same staging rows writes nothing
       6  the second range arriving in a later run is appended to the same certificate
+      7  a repeated range gives one point per reference instead of a unique-key error
+      8  a %RH certificate below 0 is kept retired, and a second run does not revive it
+    (A staging row with no DateAdded fails the old table's NOT NULL CreatedDate, as it always did;
+    the whole run now rolls back with it, so the new tables never miss what the watermark skips.)
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -86,6 +90,41 @@ SELECT 5, COUNT(DISTINCT s.DeviceCorrectionSetId), COUNT(p.DeviceCorrectionPoint
 FROM dbo.DeviceCorrectionSets AS s
 LEFT JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
 WHERE s.MeasurementDevicesId = @D AND s.SourceSystem = N'MABA2000' AND s.SourceCorVersion = @SrcVer;
+
+/* 7: a certificate that repeats its top range (same Value1 and Value2) - two equal end points
+   used to break the unique index and stop the whole sync.
+   8: a %RH certificate whose range goes below 0 (temperature saved as humidity, 38555/38559) */
+DELETE stg.stg_MeasurementDevicesCorrections;
+DECLARE @RhId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
+INSERT stg.stg_MeasurementDevicesCorrections
+      (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
+       ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
+SELECT v.A, v.B, N'x * (0.002)  + 0.1', GETDATE(), v.Ver, @Maba, m.NoteEn, m.NoteHe,
+       m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', v.Src, 0.1
+FROM (VALUES (0, 50, @SrcVer + 1, -950003, @DegC), (0, 50, @SrcVer + 1, -950004, @DegC),
+             (-20, 10, @SrcVer + 2, -950005, @RhId)) AS v (A, B, Ver, Src, Qty)
+JOIN dbo.Measurements AS m ON m.ID = v.Qty;
+
+EXEC stg.MergeMeasurementDevicesCorrection;
+
+INSERT @Out SELECT N'7 a repeated range: one set, two points, no error', N'1 set, 2 points',
+       CONCAT(COUNT(DISTINCT s.DeviceCorrectionSetId), N' set, ', COUNT(p.DeviceCorrectionPointId), N' points'),
+       IIF(COUNT(DISTINCT s.DeviceCorrectionSetId) = 1 AND COUNT(p.DeviceCorrectionPointId) = 2, N'PASS', N'FAIL')
+FROM dbo.DeviceCorrectionSets AS s
+LEFT JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
+WHERE s.MeasurementDevicesId = @D AND s.SourceSystem = N'MABA2000' AND s.SourceCorVersion = @SrcVer + 1;
+
+/* a second run must not bring the retired %RH set back as a live copy */
+DELETE stg.stg_MeasurementDevicesCorrections WHERE MeasurementDevicesCorrectionsSourceId <> -950005;
+EXEC stg.MergeMeasurementDevicesCorrection;
+
+INSERT @Out SELECT N'8 percent RH below 0: kept as retired, never live', N'1 set, deleted, 0 live',
+       CONCAT(COUNT(*), N' set, ', IIF(MIN(CAST(IsDeleted AS INT)) = 1, N'deleted', N'live'), N', ', SUM(1 - CAST(IsDeleted AS INT)), N' live'),
+       IIF(COUNT(*) = 1 AND MIN(CAST(IsDeleted AS INT)) = 1 AND MAX(Note) LIKE N'MBA-950 sync:%', N'PASS', N'FAIL')
+FROM dbo.DeviceCorrectionSets
+WHERE MeasurementDevicesId = @D AND SourceSystem = N'MABA2000' AND SourceCorVersion = @SrcVer + 2;
+
+DELETE stg.stg_MeasurementDevicesCorrections;
 
 ROLLBACK;
 

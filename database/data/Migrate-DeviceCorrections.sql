@@ -37,7 +37,8 @@
     * Rows whose equation does not parse are skipped; a certificate left with no rows is skipped.
     * 'Carried forward from version N' rows (MBA-816 copied other quantities into each new
       version) are skipped: they repeat a certificate already copied, and the new tables version
-      each quantity on its own. None on PROD.
+      each quantity on its own. Their versions still count for the superseded rule below, which
+      they kept alive under the old rule. None on PROD or STAGE (2026-12-02).
 
     What the copy deliberately does NOT reproduce, so that no reading changes
     -------------------------------------------------------------------------
@@ -97,6 +98,13 @@ INSERT @Skipped SELECT N'range rows: equation does not parse', COUNT(*) FROM #Rn
 INSERT @Skipped SELECT N'range rows: carried forward copies', COUNT(*) FROM #Rng WHERE Dev IS NOT NULL AND IsCarried = 1;
 INSERT @Skipped SELECT N'range rows: repeated Value1', COUNT(*) FROM #Rng WHERE Dev IS NOT NULL AND Rn > 1;
 
+/* Every version the old device-wide rule saw, taken BEFORE any row is dropped below: carried
+   forward copies kept their quantity alive in the device's newest version, and versions the hourly
+   sync already copied still count as the device's newest. The superseded rule reads this, not
+   #Set (PR #82 review). */
+DROP TABLE IF EXISTS #Ver;
+SELECT DISTINCT Dev, Qty, Ver INTO #Ver FROM #Rng WHERE Dev IS NOT NULL;
+
 DELETE #Rng WHERE Dev IS NULL OR Coef IS NULL OR Const IS NULL OR IsCarried = 1 OR Rn > 1;
 
 /* already copied by the new hourly sync (stg.MergeMeasurementDevicesCorrection), which is deployed
@@ -133,8 +141,8 @@ GROUP BY r.Dev, r.Qty, r.Ver;
 UPDATE s SET Retire = CONCAT(N'MBA-950 migration: superseded - device version ', d.DevMax,
                              N' has no certificate of this quantity, so the old rule never read it')
 FROM #Set AS s
-JOIN (SELECT Dev, DevMax = MAX(Ver) FROM #Set GROUP BY Dev) AS d ON d.Dev = s.Dev
-JOIN (SELECT Dev, Qty, QtyMax = MAX(Ver) FROM #Set GROUP BY Dev, Qty) AS q ON q.Dev = s.Dev AND q.Qty = s.Qty
+JOIN (SELECT Dev, DevMax = MAX(Ver) FROM #Ver GROUP BY Dev) AS d ON d.Dev = s.Dev
+JOIN (SELECT Dev, Qty, QtyMax = MAX(Ver) FROM #Ver GROUP BY Dev, Qty) AS q ON q.Dev = s.Dev AND q.Qty = s.Qty
 WHERE q.QtyMax < d.DevMax;
 
 /* a one-axis %RH certificate below 0 is a temperature certificate saved as humidity (38555) */

@@ -35,6 +35,14 @@ BEGIN
 
 SET NOCOUNT ON;
 
+/*  MBA-950: ONE transaction for every write below (PR #82 review). The INSERT into the old table
+    moves the SSIS watermark (MAX(CreatedDate), see the block at the end); if it committed while
+    the new tables' block failed, the package would never resend those rows and the certificate
+    would exist only in the archive that no reader uses. Now a failure rolls everything back, the
+    watermark stays, and the next hourly run brings the same rows again. */
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+
 INSERT INTO [dbo].[Measurements]
            ([NameEn]
            ,[NameHe]
@@ -177,10 +185,9 @@ WHERE e.Coef IS NOT NULL AND e.Const IS NOT NULL
 
 IF EXISTS (SELECT 1 FROM #NewRng)
 BEGIN
-    SET XACT_ABORT ON;
-    BEGIN TRANSACTION;
-
-    /* one certificate per device, quantity and MABA 2000 version not seen before */
+    /* one certificate per device, quantity and MABA 2000 version not seen before. A retired one
+       counts as seen (IsDeleted not tested): the later ranges of a certificate retired below must
+       join it, not start a live copy. */
     DECLARE @Created TABLE (DeviceCorrectionSetId INT, Dev INT, Qty INT, SrcVer INT);
     INSERT [dbo].[DeviceCorrectionSets]
           (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem,
@@ -194,21 +201,21 @@ BEGIN
            CASE WHEN g.SrcVer > ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) - 1
                 THEN g.SrcVer
                 ELSE ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) END,
-           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, g.DateAdded, 0
+           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, ISNULL(g.DateAdded, SYSUTCDATETIME()), 0
     FROM (SELECT Dev, Qty, SrcVer, MainCategoryId = MAX(MainCategoryId), DateAdded = MIN(DateAdded)
           FROM #NewRng GROUP BY Dev, Qty, SrcVer) as g
     OUTER APPLY (SELECT Top1 = MAX(s.CorVersion) FROM [dbo].[DeviceCorrectionSets] as s WITH (UPDLOCK, HOLDLOCK)
                  WHERE s.MeasurementDevicesId = g.Dev AND s.IsDeleted = 0) as t
     WHERE NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionSets] as s
                       WHERE s.SourceSystem = N'MABA2000' AND s.MeasurementDevicesId = g.Dev
-                        AND s.MeasurementId = g.Qty AND s.SourceCorVersion = g.SrcVer AND s.IsDeleted = 0);
+                        AND s.MeasurementId = g.Qty AND s.SourceCorVersion = g.SrcVer);
 
     DROP TABLE IF EXISTS #Target;
     SELECT DISTINCT r.Dev, r.Qty, r.SrcVer,
            SetId = (SELECT TOP (1) s.DeviceCorrectionSetId FROM [dbo].[DeviceCorrectionSets] as s
                     WHERE s.SourceSystem = N'MABA2000' AND s.MeasurementDevicesId = r.Dev
-                      AND s.MeasurementId = r.Qty AND s.SourceCorVersion = r.SrcVer AND s.IsDeleted = 0
-                    ORDER BY s.DeviceCorrectionSetId DESC)
+                      AND s.MeasurementId = r.Qty AND s.SourceCorVersion = r.SrcVer
+                    ORDER BY s.IsDeleted, s.DeviceCorrectionSetId DESC)
     INTO #Target
     FROM #NewRng as r;
 
@@ -220,31 +227,50 @@ BEGIN
     JOIN #NewRng as r ON r.Dev = t.Dev AND r.Qty = t.Qty AND r.SrcVer = t.SrcVer AND r.V1 = p.Reference
     WHERE p.SourceRowId IS NULL AND p.ConditionValue IS NULL;
 
-    /* the start of every range, then the end of a range nothing starts inside or at */
+    /* the start of every range, then the end of a range nothing starts inside or at. One point per
+       (set, reference) over BOTH halves: a repeated range (same Value1 and Value2) gives its start
+       twice and its end twice, and the unique index takes only one (PR #82 review). A start wins
+       over an end, the lowest source row over a later one, as the migration keeps the lowest ID. */
     INSERT [dbo].[DeviceCorrectionPoints] (DeviceCorrectionSetId, Reference, Reading, SourceRowId)
     SELECT x.SetId, x.Ref, x.Ref + x.Dev6, x.SourceRowId
     FROM (
-        SELECT t.SetId, Ref = r.V1, Dev6 = CAST(r.Coef * CAST(r.V1 AS FLOAT) + r.Const AS DECIMAL(18,6)),
-               SourceRowId = r.SourceId,
-               Rn = ROW_NUMBER() OVER (PARTITION BY t.SetId, r.V1 ORDER BY r.SourceId)
-        FROM #NewRng as r
-        JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
-        UNION ALL
-        SELECT t.SetId, r.V2, CAST(r.Coef * CAST(r.V2 AS FLOAT) + r.Const AS DECIMAL(18,6)), NULL, 1
-        FROM #NewRng as r
-        JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
-        WHERE r.V2 > r.V1
-          AND NOT EXISTS (SELECT 1 FROM #NewRng as h
-                          WHERE h.Dev = r.Dev AND h.Qty = r.Qty AND h.SrcVer = r.SrcVer
-                            AND h.V1 > r.V1 AND h.V1 <= r.V2)
+        SELECT u.*, Rn = ROW_NUMBER() OVER (PARTITION BY u.SetId, u.Ref
+                                            ORDER BY CASE WHEN u.SourceRowId IS NULL THEN 1 ELSE 0 END,
+                                                     u.SourceRowId, u.EndOf)
+        FROM (
+            SELECT t.SetId, Ref = r.V1, Dev6 = CAST(r.Coef * CAST(r.V1 AS FLOAT) + r.Const AS DECIMAL(18,6)),
+                   SourceRowId = r.SourceId, EndOf = CAST(NULL AS INT)
+            FROM #NewRng as r
+            JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
+            UNION ALL
+            SELECT t.SetId, r.V2, CAST(r.Coef * CAST(r.V2 AS FLOAT) + r.Const AS DECIMAL(18,6)), NULL, r.SourceId
+            FROM #NewRng as r
+            JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
+            WHERE r.V2 > r.V1
+              AND NOT EXISTS (SELECT 1 FROM #NewRng as h
+                              WHERE h.Dev = r.Dev AND h.Qty = r.Qty AND h.SrcVer = r.SrcVer
+                                AND h.V1 > r.V1 AND h.V1 <= r.V2)
+        ) as u
     ) as x
     WHERE x.Rn = 1
       AND NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionPoints] as p
                       WHERE p.DeviceCorrectionSetId = x.SetId AND p.ConditionValue IS NULL AND p.Reference = x.Ref);
 
-    COMMIT TRANSACTION;
+    /* a %RH certificate that goes below 0 is a temperature certificate saved as humidity: Nofar
+       confirmed all three found so far (MBA-950, 38555/38559), and that humidity is never
+       compensated by temperature alone. Kept, but retired, as the migration does. */
+    DECLARE @RhId INT = (SELECT TOP (1) ID FROM [dbo].[Measurements] WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
+    UPDATE s SET IsDeleted = 1,
+                 Note = LEFT(CONCAT(N'MBA-950 sync: temperature values saved as percent RH (range below 0), see MBA-950 comment 38555',
+                                    CASE WHEN s.Note IS NOT NULL THEN N' | ' END, s.Note), 500)
+    FROM [dbo].[DeviceCorrectionSets] as s
+    WHERE s.DeviceCorrectionSetId IN (SELECT SetId FROM #Target)
+      AND s.MeasurementId = @RhId AND s.CorrectionMethodId = 1 AND s.IsDeleted = 0
+      AND EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionPoints] as p
+                  WHERE p.DeviceCorrectionSetId = s.DeviceCorrectionSetId AND p.Reference < 0);
 END
 
+COMMIT TRANSACTION;
 
 END
 

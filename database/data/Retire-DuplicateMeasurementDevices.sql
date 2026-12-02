@@ -67,9 +67,12 @@
                   MeasurmentPointsToCalibrationCycles (no FK), MeasurementDevicesToOrderHeaders,
                   CarsToEquipment, LoggerOwnershipTransfer. All rows count, deleted ones included.
     Certificate:  MeasurementDevicesCorrections, MeasurementDevicesHumidityCorrections,
-                  ConversionParameters. Active rows only. Tables or columns missing on a server
-                  are skipped (PROD has neither the humidity table nor ConversionParameters'
-                  device column yet).
+                  ConversionParameters, DeviceCorrectionSets (MBA-950). Active rows only. Tables or
+                  columns missing on a server are skipped (PROD has neither the humidity table nor
+                  ConversionParameters' device column yet). DeviceCorrectionSets is signed by its
+                  set columns only, not its points; MABA 2000 certificates are still signed in
+                  full through MeasurementDevicesCorrections, which the sync keeps writing.
+    History:      DeviceCorrectionSets.LegacyMeasurementDevicesId - counted, never moved.
 
     STRANDED CERTIFICATES: for a MabaID of this run's duplicate groups, or one listed in
     @RescueCertMabaIds, when the one surviving active copy has no rows in a certificate table and
@@ -153,7 +156,12 @@ INSERT @Src (Tbl, Col, Kind) VALUES
     (N'LoggerOwnershipTransfer',               N'LoggerMeasurementDeviceId', 'link'),
     (N'MeasurementDevicesCorrections',         N'MeasurementDevicesId',      'cert'),
     (N'MeasurementDevicesHumidityCorrections', N'MeasurementDevicesId',      'cert'),
-    (N'ConversionParameters',                  N'MeasurementDevicesId',      'cert');
+    (N'ConversionParameters',                  N'MeasurementDevicesId',      'cert'),
+    /* MBA-950: the generic certificate table. A set's points hang off the set, so moving the set
+       moves its points. LegacyMeasurementDevicesId records which record a certificate was
+       entered on (MBA-1019): it is history, counted but never moved ('hist'). */
+    (N'DeviceCorrectionSets',                  N'MeasurementDevicesId',      'cert'),
+    (N'DeviceCorrectionSets',                  N'LegacyMeasurementDevicesId','hist');
 
 /* a foreign key this script does not know about means uncounted references */
 DECLARE @UnknownFks NVARCHAR(MAX) =
@@ -199,7 +207,9 @@ BEGIN
               AND c.is_identity = 0
               AND c.name <> @Col
               AND c.name NOT LIKE N'%Date'
-              AND c.name NOT IN (N'UpdateUserID', N'IsDeleted');
+              /* LegacyKey / LegacyMeasurementDevicesId spell out the device id, so two identical
+                 certificates on two copies would always differ */
+              AND c.name NOT IN (N'UpdateUserID', N'IsDeleted', N'LegacyKey', N'LegacyMeasurementDevicesId');
 
             SET @Sql = N'INSERT #Sig (ID, Tbl, Sig) SELECT x.' + QUOTENAME(@Col) + N', @Tbl,
                          CONCAT(COUNT(*), N'':'', CONVERT(NVARCHAR(66), HASHBYTES(''SHA2_256'',

@@ -31,7 +31,8 @@ GO
     quantity (dbo.fnCurrentDeviceCorrectionSet with no quantity). That keeps a temperature/humidity
     logger merged into one device (MBA-1019) serving its temperature certificate even when its
     humidity certificate is newer. Two-axis (humidity points) certificates are not returned: the
-    station has no way to read them as segments.
+    station has no way to read them as segments. A device whose own quantity is current as points
+    therefore gets no rows (no fallback to an older or other curve).
     @GetLatestVersionOnly = 0: every live one-axis certificate, newest first.
 
     MBA-1060 (kept): the MabaID is resolved to ONE active device that has corrections, the lowest
@@ -54,10 +55,19 @@ BEGIN
                   WHERE s.[MeasurementDevicesId] = md.[ID] AND s.[IsDeleted] = 0 AND s.[CorrectionMethodId] = 1)
     ORDER BY md.[ID];
 
-    SELECT @SetId = COALESCE(
-        (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @OwnQuantity) AS c
-         WHERE c.CorrectionMethodId = 1 AND @OwnQuantity IS NOT NULL),
-        (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, NULL) AS c));
+    /* The own quantity's current certificate decides. When it is two-axis (humidity points), the
+       station gets NOTHING rather than the fallback: an older one-axis curve of that quantity, or
+       another quantity's curve, would compensate its readings wrongly (PR #82 review). The
+       fallback is only for a device whose own quantity is unknown or has no certificate at all. */
+    DECLARE @OwnSetId INT, @OwnMethod INT;
+    SELECT @OwnSetId = c.DeviceCorrectionSetId, @OwnMethod = c.CorrectionMethodId
+    FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @OwnQuantity) AS c
+    WHERE @OwnQuantity IS NOT NULL;
+
+    SET @SetId = CASE WHEN @OwnSetId IS NULL
+                      THEN (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, NULL) AS c)
+                      WHEN @OwnMethod = 1 THEN @OwnSetId
+                      ELSE NULL END;
 
     ;WITH Sets AS
     (

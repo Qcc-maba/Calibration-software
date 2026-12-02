@@ -5,9 +5,10 @@
     by default, or every version with @AllVersions = 1. Reads the two-axis %RH certificates in
     dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints.
 
-    Also says whether the master still has a one-axis humidity curve entered the old way, in
-    MABA 2000 (HasLegacyHumidityCurve), so the screen can tell "nothing entered yet" from "entered
-    before as a curve". A newer points certificate takes precedence over that curve.
+    Also says whether the master's humidity is compensated by a one-axis curve entered the old
+    way, in MABA 2000 (HasLegacyHumidityCurve): 1 when its CURRENT %RH certificate is that curve.
+    The newest points stay IsNewest = 1 so they can be edited; with HasLegacyHumidityCurve = 1 the
+    screen says the curve, not those points, is what compensates (a curve newer than the points).
 
     MBA-950 schema change: same parameters and columns as before. CorVersion is now numbered across
     the device, so a master's first points certificate is usually not version 1.
@@ -49,10 +50,12 @@ BEGIN
                            WHERE MeasurementDevicesId = @MeasurementDevicesId AND MeasurementId = @RhId
                              AND CorrectionMethodId = 2 AND IsDeleted = 0);
 
+    /* "the curve is in force": the CURRENT %RH certificate (the one dbo.fnHumidityAfterCorrection
+       compensates with) is one-axis - no points yet, or a MABA 2000 curve arrived after the points.
+       Not "any curve of any version" (PR #82 review). */
     DECLARE @HasCurve BIT = CASE WHEN EXISTS (
-            SELECT 1 FROM dbo.DeviceCorrectionSets AS s
-            WHERE s.MeasurementDevicesId = @MeasurementDevicesId AND s.MeasurementId = @RhId
-              AND s.CorrectionMethodId = 1 AND s.IsDeleted = 0)
+            SELECT 1 FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @RhId) AS c
+            WHERE c.CorrectionMethodId = 1)
         THEN 1 ELSE 0 END;
 
     SELECT md.ID AS MeasurementDevicesId,
