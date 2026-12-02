@@ -201,7 +201,7 @@ BEGIN
            CASE WHEN g.SrcVer > ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) - 1
                 THEN g.SrcVer
                 ELSE ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) END,
-           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, ISNULL(g.DateAdded, SYSUTCDATETIME()), 0
+           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, ISNULL(g.DateAdded, GETDATE()), 0
     FROM (SELECT Dev, Qty, SrcVer, MainCategoryId = MAX(MainCategoryId), DateAdded = MIN(DateAdded)
           FROM #NewRng GROUP BY Dev, Qty, SrcVer) as g
     OUTER APPLY (SELECT Top1 = MAX(s.CorVersion) FROM [dbo].[DeviceCorrectionSets] as s WITH (UPDLOCK, HOLDLOCK)

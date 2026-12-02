@@ -75,6 +75,8 @@ BEGIN
     /* dbo.Measurements is numbered differently on the two servers: resolve by name */
     DECLARE @RhId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
     DECLARE @TempId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID);
+    IF @RhId IS NULL OR @TempId IS NULL
+        THROW 51000, 'Measurements has no percent RH or degree C row.', 1;
 
     DROP TABLE IF EXISTS #New;
     SELECT Temperature       = p.Temperature,

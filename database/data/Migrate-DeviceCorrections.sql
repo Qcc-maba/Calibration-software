@@ -82,7 +82,7 @@ IF @RhId IS NULL OR @TempId IS NULL
 DROP TABLE IF EXISTS #Rng;
 SELECT c.ID, Dev = c.MeasurementDevicesId, Qty = c.MeasurementId, Ver = c.CorVersion,
        V1 = CAST(c.Value1 AS DECIMAL(18,6)), V2 = CAST(c.Value2 AS DECIMAL(18,6)),
-       e.Coef, e.Const, c.UnitID, c.MainCategoryId, c.Note, c.UpdateUserID, c.CreatedDate,
+       e.Coef, e.Const, c.Equation, c.UnitID, c.MainCategoryId, c.Note, c.UpdateUserID, c.CreatedDate,
        c.MeasurementDevicesCorrectionsSourceId AS SourceId,
        IsCarried = CASE WHEN c.Note LIKE N'Carried forward from version%' THEN 1 ELSE 0 END,
        Rn = ROW_NUMBER() OVER (PARTITION BY c.MeasurementDevicesId, c.MeasurementId, c.CorVersion, CAST(c.Value1 AS DECIMAL(18,6))
@@ -101,9 +101,10 @@ INSERT @Skipped SELECT N'range rows: repeated Value1', COUNT(*) FROM #Rng WHERE 
 /* Every version the old device-wide rule saw, taken BEFORE any row is dropped below: carried
    forward copies kept their quantity alive in the device's newest version, and versions the hourly
    sync already copied still count as the device's newest. The superseded rule reads this, not
-   #Set (PR #82 review). */
+   #Set (PR #82 review). Only rows the old function ranked: it ignored a NULL Equation, so a
+   version made only of those never hid an older certificate (none on STAGE or PROD, 2026-12-02). */
 DROP TABLE IF EXISTS #Ver;
-SELECT DISTINCT Dev, Qty, Ver INTO #Ver FROM #Rng WHERE Dev IS NOT NULL;
+SELECT DISTINCT Dev, Qty, Ver INTO #Ver FROM #Rng WHERE Dev IS NOT NULL AND Equation IS NOT NULL;
 
 DELETE #Rng WHERE Dev IS NULL OR Coef IS NULL OR Const IS NULL OR IsCarried = 1 OR Rn > 1;
 
@@ -210,7 +211,7 @@ BEGIN
            s.UnitID, s.MainCategoryId,
            CASE WHEN s.Retire IS NULL THEN s.Note
                 ELSE LEFT(CONCAT(s.Retire, CASE WHEN s.Note IS NOT NULL THEN N' | ' END, s.Note), 500) END,
-           s.UpdateUserID, ISNULL(s.CreatedDate, SYSUTCDATETIME()),
+           s.UpdateUserID, ISNULL(s.CreatedDate, GETDATE()),
            CASE WHEN s.Retire IS NULL THEN 0 ELSE 1 END
     FROM #Set AS s
     WHERE NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS x WHERE x.LegacyKey = s.LegacyKey);
@@ -227,7 +228,7 @@ BEGIN
            SourceSystem, LegacyKey, Note, UpdateUserID, CreatedDate, IsDeleted)
     OUTPUT inserted.DeviceCorrectionSetId, inserted.LegacyKey INTO @NewSets
     SELECT h.Dev, @RhId, @TempId, 2, h.Ver, N'Manual', h.LegacyKey, h.Note, h.UpdateUserID,
-           ISNULL(h.CreatedDate, SYSUTCDATETIME()), 0
+           ISNULL(h.CreatedDate, GETDATE()), 0
     FROM #HSet AS h
     WHERE NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS x WHERE x.LegacyKey = h.LegacyKey);
 

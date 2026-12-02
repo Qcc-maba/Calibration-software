@@ -22,6 +22,13 @@
     Points migrated from the range table were stored as (Value1, deviation at Value1) only, so
     their Reading is reconstructed as Reference + Deviation. The arithmetic needs only the
     deviation, so the reconstruction changes no result.
+
+    Precision: DECIMAL(18,6), against the old table's DECIMAL(25,15). Measured on PROD 2026-12-02
+    over the 31,791 live range rows: no Value1 or Value2 has a digit past the 6th decimal, so no two
+    references collapse. 602 stored deviations do, all of them °C (the smallest 3.4e-7 °C, 21-266),
+    so rounding moves a deviation by at most 5e-7 °C, far below any temperature resolution. Widen
+    the columns (and the casts in the migration, the sync and the save procedures) only if a
+    small-magnitude quantity (mV, µA) is ever certified here.
 */
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

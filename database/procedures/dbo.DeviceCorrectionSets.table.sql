@@ -64,7 +64,7 @@ BEGIN
         Note                       NVARCHAR(500) NULL,
         UpdateUserID               INT           NULL,
         CreatedDate                DATETIME2(3)  NOT NULL
-            CONSTRAINT DF_DeviceCorrectionSets_CreatedDate DEFAULT (SYSUTCDATETIME()),
+            CONSTRAINT DF_DeviceCorrectionSets_CreatedDate DEFAULT (GETDATE()),
         IsDeleted                  BIT           NOT NULL
             CONSTRAINT DF_DeviceCorrectionSets_IsDeleted DEFAULT (0),
 
@@ -101,5 +101,19 @@ BEGIN
     /* the hourly sync looks a MABA 2000 certificate up by its own version */
     CREATE NONCLUSTERED INDEX IX_DeviceCorrectionSets_Source
         ON dbo.DeviceCorrectionSets (SourceSystem, MeasurementDevicesId, MeasurementId, SourceCorVersion);
+END
+GO
+/* CreatedDate is the server's LOCAL time, like dbo.MeasurementDevicesCorrections (GETDATE()) and
+   MABA 2000's DateAdded, so migrated, synced and newly saved certificates share one clock
+   (PR #82 review; the server runs at UTC+2). A table created with the first, UTC default gets the
+   new default here; re-running is a no-op. */
+IF EXISTS (SELECT 1 FROM sys.default_constraints
+           WHERE name = N'DF_DeviceCorrectionSets_CreatedDate'
+             AND parent_object_id = OBJECT_ID(N'dbo.DeviceCorrectionSets')
+             AND definition LIKE N'%sysutcdatetime%')
+BEGIN
+    ALTER TABLE dbo.DeviceCorrectionSets DROP CONSTRAINT DF_DeviceCorrectionSets_CreatedDate;
+    ALTER TABLE dbo.DeviceCorrectionSets ADD CONSTRAINT DF_DeviceCorrectionSets_CreatedDate
+        DEFAULT (GETDATE()) FOR CreatedDate;
 END
 GO
