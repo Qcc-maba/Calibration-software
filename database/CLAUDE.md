@@ -71,8 +71,9 @@ error"s in one afternoon.
 - Humidity: triangle interpolation at the master's *compensated* temperature (Nofar, 38472). An RH
   row's temperature input is the other row of its `PairId`, compensated against that row's own master.
 - MABA 2000 certificates arrive hourly through `stg.MergeMeasurementDevicesCorrection`, which writes
-  the new tables and still archives into the old `dbo.MeasurementDevicesCorrections` until the SSIS
-  package is checked. `dbo.GetMeasurementDevicesCorrections` (the station) returns the current
+  the new tables and still archives into the old `dbo.MeasurementDevicesCorrections`: the SSIS
+  package reads `MAX(CreatedDate)` from that table as its hourly watermark, so it must keep
+  receiving rows (or be replaced by a same-name view). `dbo.GetMeasurementDevicesCorrections` (the station) returns the current
   one-axis certificate as range rows, the same shape as before.
 - The old tables `dbo.MeasurementDevicesCorrections` and `dbo.MeasurementDevicesHumidityCorrections`
   are no longer read. Migration: `database/data/Migrate-DeviceCorrections.sql`; proof:

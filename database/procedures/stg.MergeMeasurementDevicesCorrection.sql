@@ -135,9 +135,14 @@ WHERE COALESCE(mdc.MeasurementDevicesId,0) <> COALESCE(md.ID,0)
     database/data/Migrate-DeviceCorrections.sql. The deviation at a point is the range's own
     equation evaluated there.
 
-    The old table above keeps being written for now, as an archive: whether the SSIS package
-    reads it (for example to decide which rows to send) is not visible from here, and dropping it
-    waits until that is checked.
+    The old table above MUST keep being written: the SSIS package reads it as its watermark.
+    Query Store on PROD (2026-12-02, 310 hourly runs) shows the package's own statement
+        SELECT @CreatedDate = COALESCE((SELECT MAX(CreatedDate) FROM [dbo].[MeasurementDevicesCorrections]),'1900-01-01')
+    and it sends only MABA 2000 rows newer than that. Dropping or emptying the table would make it
+    resend everything; freezing it would make it resend the same rows every hour. To retire the
+    table, either change that statement in the package, or replace the table with a view of the
+    same name whose CreatedDate comes from the MABA2000 certificates in dbo.DeviceCorrectionSets,
+    and remove the INSERT above in the same change.
 
     Idempotent: a range whose SourceId is already a point's SourceRowId is skipped. A certificate
     that arrives in two runs gets its later ranges appended to the set created by the first.
