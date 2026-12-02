@@ -2,22 +2,21 @@
     dbo.SaveMasterHumidityCorrectionPoints                                               MBA-950
     ---------------------------------------------------------------------------------------------
     The data entry of a humidity master's certificate: points of (chamber temperature, reference
-    humidity, what the master read). Written to dbo.MeasurementDevicesHumidityCorrections as a new
-    version; dbo.fnHumidityAfterCorrection interpolates over the newest one.
+    humidity, what the master read). Written as a new two-axis certificate
+    (dbo.DeviceCorrectionSets, method Interpolation2D, %RH over degrees C) with its points in
+    dbo.DeviceCorrectionPoints; dbo.fnHumidityAfterCorrection interpolates over the newest one.
 
     Why points, and why three values each: humidity compensation depends on temperature and is
     found by interpolating over the triangle of points around the reading (Nofar, MBA-950,
     25.11.2026). A certificate that does not say the temperature of each point cannot feed that.
     A certificate taken at a single temperature is entered with that temperature on every point.
 
-    The temperature certificate of the same master is not touched. It stays in
-    dbo.MeasurementDevicesCorrections and keeps its own versions, so a master holding both
-    (Nofar, 35012 - and every logger once MBA-1019 merges 30-1000-1 / 30-1000-2) is saved one
-    quantity at a time without either save retiring the other.
+    MBA-950 schema change: written to the generic tables instead of
+    dbo.MeasurementDevicesHumidityCorrections. Parameters and result are unchanged. The version is
+    now numbered across the device (highest of any quantity + 1), as every certificate is; a
+    certificate of another quantity is never touched or retired by this save.
 
-    Deviation = Reading - Reference, computed here once rather than sent by the screen, exactly as
-    dbo.SaveMasterSensorCorrectionsBatch does: the function subtracts it, so a flipped sign would
-    double every error instead of removing it.
+    Deviation is not sent and not stored: the points table computes Reading - Reference itself.
 
     Parameters
     ----------
@@ -26,21 +25,14 @@
     @Data   JSON array, e.g. [{"Temperature":23,"Reference":10.2,"Reading":10.6}, ...]. At least
             one point; no NULLs; reference humidity within 0..100; no two points at the same
             (temperature, reference).
-    @Note   free text kept on every row (certificate number, lab, ...). Compared as given: saving the
-            same points with a different note - or with none - writes a new version.
+    @Note   free text kept on the certificate (certificate number, lab, ...). Compared as given:
+            saving the same points with a different note - or with none - writes a new version.
     @Apply  0 (default) returns what WOULD be written and touches nothing - the screen can show it
             before the calibrator confirms. 1 writes it.
 
     One result set, one row per point: Outcome (WouldSave | Saved | NoChange), CorVersion,
     Temperature, ReferenceHumidity, ReadingHumidity, Deviation. Saving the same points again writes
     nothing (NoChange), so a double click cannot create a second identical version.
-*/
-/*
-    QUOTED_IDENTIFIER / ANSI_NULLS must be ON: set explicitly so the object does not depend on the
-    client that deploys it (sqlcmd defaults QUOTED_IDENTIFIER to OFF). The table's filtered unique
-    index needs them ON when it is created and in every session that writes the table - a
-    procedure keeps the settings it was created with. Same convention as
-    dbo.CustomerDevices.table.sql.
 */
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
@@ -80,6 +72,10 @@ BEGIN
     IF ISJSON(@Data) = 0
         THROW 51000, 'Data is not valid JSON.', 1;
 
+    /* dbo.Measurements is numbered differently on the two servers: resolve by name */
+    DECLARE @RhId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
+    DECLARE @TempId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID);
+
     DROP TABLE IF EXISTS #New;
     SELECT Temperature       = p.Temperature,
            ReferenceHumidity = p.Reference,
@@ -104,44 +100,53 @@ BEGIN
     BEGIN TRANSACTION;
 
     /* the lock holds the version number until the insert, so two saves cannot both take it */
-    DECLARE @Current INT =
+    DECLARE @DeviceTop INT =
         CASE WHEN @Apply = 1
-             THEN (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesHumidityCorrections WITH (UPDLOCK, HOLDLOCK)
+             THEN (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets WITH (UPDLOCK, HOLDLOCK)
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
-             ELSE (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesHumidityCorrections
+             ELSE (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0) END;
+
+    /* the humidity points certificate in use now, if the current %RH certificate is one */
+    DECLARE @CurrentSet INT, @Current INT;
+    SELECT @CurrentSet = c.DeviceCorrectionSetId, @Current = c.CorVersion
+    FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @RhId) AS c
+    WHERE c.CorrectionMethodId = 2;
 
     /* unchanged = the same points exactly, no more and no fewer, and the same note. A corrected
        note alone (a fixed certificate number) is a change and writes a new version. */
     DECLARE @NoChange BIT =
-        CASE WHEN @Current IS NOT NULL
+        CASE WHEN @CurrentSet IS NOT NULL
               AND NOT EXISTS (SELECT Temperature, ReferenceHumidity, ReadingHumidity FROM #New
                               EXCEPT
-                              SELECT Temperature, ReferenceHumidity, ReadingHumidity
-                              FROM dbo.MeasurementDevicesHumidityCorrections
-                              WHERE MeasurementDevicesId = @MeasurementDevicesId AND CorVersion = @Current AND IsDeleted = 0)
-              AND NOT EXISTS (SELECT Temperature, ReferenceHumidity, ReadingHumidity
-                              FROM dbo.MeasurementDevicesHumidityCorrections
-                              WHERE MeasurementDevicesId = @MeasurementDevicesId AND CorVersion = @Current AND IsDeleted = 0
+                              SELECT ConditionValue, Reference, Reading
+                              FROM dbo.DeviceCorrectionPoints WHERE DeviceCorrectionSetId = @CurrentSet)
+              AND NOT EXISTS (SELECT ConditionValue, Reference, Reading
+                              FROM dbo.DeviceCorrectionPoints WHERE DeviceCorrectionSetId = @CurrentSet
                               EXCEPT
                               SELECT Temperature, ReferenceHumidity, ReadingHumidity FROM #New)
-              AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections
-                              WHERE MeasurementDevicesId = @MeasurementDevicesId AND CorVersion = @Current AND IsDeleted = 0
-                                AND ISNULL(Note, N'') <> ISNULL(@Note, N''))
+              AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets
+                          WHERE DeviceCorrectionSetId = @CurrentSet AND ISNULL(Note, N'') = ISNULL(@Note, N''))
              THEN 1 ELSE 0 END;
 
-    DECLARE @Version INT = CASE WHEN @NoChange = 1 THEN @Current ELSE ISNULL(@Current, 0) + 1 END;
+    DECLARE @Version INT = CASE WHEN @NoChange = 1 THEN @Current ELSE ISNULL(@DeviceTop, 0) + 1 END;
     DECLARE @Outcome NVARCHAR(10) = CASE WHEN @NoChange = 1 THEN N'NoChange'
                                          WHEN @Apply = 1    THEN N'Saved'
                                          ELSE N'WouldSave' END;
 
     IF @Apply = 1 AND @NoChange = 0
-        INSERT dbo.MeasurementDevicesHumidityCorrections
-              (MeasurementDevicesId, CorVersion, Temperature, ReferenceHumidity, ReadingHumidity, Deviation,
-               Note, UpdateUserID)
-        SELECT @MeasurementDevicesId, @Version, n.Temperature, n.ReferenceHumidity, n.ReadingHumidity, n.Deviation,
-               @Note, @UserId
-        FROM #New AS n;
+    BEGIN
+        DECLARE @SetId TABLE (Id INT);
+        INSERT dbo.DeviceCorrectionSets
+              (MeasurementDevicesId, MeasurementId, ConditionMeasurementId, CorrectionMethodId, CorVersion,
+               SourceSystem, Note, UpdateUserID)
+        OUTPUT inserted.DeviceCorrectionSetId INTO @SetId
+        VALUES (@MeasurementDevicesId, @RhId, @TempId, 2, @Version, N'Manual', @Note, @UserId);
+
+        INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, ConditionValue, Reference, Reading)
+        SELECT s.Id, n.Temperature, n.ReferenceHumidity, n.ReadingHumidity
+        FROM #New AS n CROSS JOIN @SetId AS s;
+    END;
 
     COMMIT TRANSACTION;
 
@@ -150,3 +155,4 @@ BEGIN
     FROM #New AS n
     ORDER BY n.Temperature, n.ReferenceHumidity;
 END;
+GO

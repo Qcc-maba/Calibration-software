@@ -1,5 +1,5 @@
 /*
-    Tests for dbo.fnMasterValueAfterCorrection                                         MBA-811
+    Tests for dbo.fnMasterValueAfterCorrection                                MBA-811, MBA-950
     ---------------------------------------------------------------------------------------------
     Run against STAGE. Anything other than 'PASS' in Result is a failure.
 
@@ -15,6 +15,12 @@
                   against the stored Deviation column, which the function does not read
       section 2   Nofar's measured numbers, as literals. External truth, not derived from anything
       section 3   the certificate arithmetic worked by hand for one master, printed in the comment
+
+    MBA-950: the function now reads dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints. Section 1
+    still takes its truth from the OLD range table's stored Deviation column, which the migration
+    did not copy (it evaluated each equation instead) - so it is still independent. It skips the
+    certificates the migration retired on purpose. Once the old table is dropped, this oracle goes
+    with it.
 
     Section 1 is the one that matters. It calls the function 30,000-odd times on live data and
     compares each answer with a value produced by whoever generated the certificates years ago.
@@ -44,6 +50,10 @@ WITH Ranked AS
            Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
     FROM dbo.MeasurementDevicesCorrections AS c
     WHERE ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL AND c.Deviation IS NOT NULL
+      /* MBA-950: not a certificate the migration retired on purpose (Migrate-DeviceCorrections.sql) */
+      AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
+                      WHERE s.LegacyKey = CONCAT(N'MDC:', c.MeasurementDevicesId, N'/', c.MeasurementId, N'/', c.CorVersion)
+                        AND s.IsDeleted = 1)
 ),
 Newest AS (SELECT * FROM Ranked WHERE Rnk = 1),
 Single AS (SELECT MeasurementDevicesId FROM Newest
@@ -74,6 +84,9 @@ WITH Ranked AS
            Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
     FROM dbo.MeasurementDevicesCorrections AS c
     WHERE ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL AND c.Deviation IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
+                      WHERE s.LegacyKey = CONCAT(N'MDC:', c.MeasurementDevicesId, N'/', c.MeasurementId, N'/', c.CorVersion)
+                        AND s.IsDeleted = 1)
 ),
 Newest AS (SELECT * FROM Ranked WHERE Rnk = 1),
 Single AS (SELECT MeasurementDevicesId FROM Newest
@@ -160,12 +173,18 @@ END
         at 100     100 * -0.006 + 0.310456 = -0.289544    corrected 100.289544
 
    Both computed on paper from the printed certificate, not from the table.
+
+   MBA-950: the certificate is now stored as its POINTS, and the function draws the line between
+   two neighbouring points. Range 5's printed equation is that line rounded to 6 digits, so it and
+   range 6's equation disagree at their shared point 100.076 by 3.4e-5. The answer inside range 5
+   is therefore within 1e-4 of the paper value, not 2e-6: 60.049551 and 100.289578 on STAGE.
+   Rounding of the printed coefficients, far below the certificate's resolution.
    ============================================================================================= */
 IF @D98 IS NOT NULL
 BEGIN
     INSERT @Out (Section, Test, Expected, Actual, Result)
     SELECT N'3 by hand', v.Name, CAST(v.Expect AS NVARCHAR(40)), CAST(f.CorrectedExact AS NVARCHAR(40)),
-           CASE WHEN ABS(f.CorrectedExact - v.Expect) > 0.000002 THEN N'FAIL' ELSE N'PASS' END
+           CASE WHEN ABS(f.CorrectedExact - v.Expect) > 0.0001 THEN N'FAIL' ELSE N'PASS' END
     FROM (VALUES
             (N'inside range 5, reading 60',  CAST(60.0 AS DECIMAL(18,6)),  CAST(60.049544 AS DECIMAL(18,6))),
             (N'inside range 5, reading 100', CAST(100.0 AS DECIMAL(18,6)), CAST(100.289544 AS DECIMAL(18,6)))
@@ -228,8 +247,8 @@ END
    1,220 of the 2,653 masters are still in that state and the screen shows them a dash. */
 DECLARE @DNone INT = (SELECT TOP (1) md.ID FROM dbo.MeasurementDevices AS md
                       WHERE ISNULL(md.IsDeleted,0) = 0
-                        AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS c
-                                        WHERE c.MeasurementDevicesId = md.ID AND ISNULL(c.IsDeleted,0) = 0));
+                        AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS c
+                                        WHERE c.MeasurementDevicesId = md.ID AND c.IsDeleted = 0));
 
 IF @DNone IS NOT NULL
     INSERT @Out (Section, Test, Expected, Actual, Result)

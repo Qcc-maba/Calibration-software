@@ -1,6 +1,11 @@
 /*
     dbo.MeasurementDevicesHumidityCorrections                                            MBA-950
     ---------------------------------------------------------------------------------------------
+    SUPERSEDED (MBA-950, 2026-12-02): nothing reads or writes this table any more. Its rows were
+    copied into dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints by
+    database/data/Migrate-DeviceCorrections.sql; it is kept until it is retired with
+    dbo.MeasurementDevicesCorrections.
+
     A humidity master's certificate as POINTS: at a chamber temperature and a reference humidity,
     how far the master's humidity reading was off.
 

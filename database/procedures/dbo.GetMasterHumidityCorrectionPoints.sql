@@ -2,11 +2,15 @@
     dbo.GetMasterHumidityCorrectionPoints                                                MBA-950
     ---------------------------------------------------------------------------------------------
     The humidity certificate points of one master, for the data-entry screen: the newest version
-    by default (what dbo.fnHumidityAfterCorrection uses), or every version with @AllVersions = 1.
+    by default, or every version with @AllVersions = 1. Reads the two-axis %RH certificates in
+    dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints.
 
-    Also says whether the master still has a humidity curve entered the old way (one-axis rows in
-    dbo.MeasurementDevicesCorrections), so the screen can tell "nothing entered yet" from "entered
-    before as a curve": HasLegacyHumidityCurve. Points, once saved, take precedence over that curve.
+    Also says whether the master still has a one-axis humidity curve entered the old way, in
+    MABA 2000 (HasLegacyHumidityCurve), so the screen can tell "nothing entered yet" from "entered
+    before as a curve". A newer points certificate takes precedence over that curve.
+
+    MBA-950 schema change: same parameters and columns as before. CorVersion is now numbered across
+    the device, so a master's first points certificate is usually not version 1.
 
     @MabaID or @MeasurementDevicesId. A MabaID held by more than one live device is refused.
 
@@ -39,36 +43,41 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices WHERE ID = @MeasurementDevicesId AND IsDeleted = 0)
         THROW 51000, 'Unknown or deleted master - give MeasurementDevicesId or MabaID.', 1;
 
-    DECLARE @Newest INT = (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesHumidityCorrections
-                           WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0);
-
-    /* the newest version across the device, as dbo.fnMasterValueAfterCorrection ranks it */
     DECLARE @RhId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID);
-    DECLARE @CurveVersion INT = (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesCorrections
-                                 WHERE MeasurementDevicesId = @MeasurementDevicesId
-                                   AND ISNULL(IsDeleted, 0) = 0 AND Equation IS NOT NULL);
+
+    DECLARE @Newest INT = (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets
+                           WHERE MeasurementDevicesId = @MeasurementDevicesId AND MeasurementId = @RhId
+                             AND CorrectionMethodId = 2 AND IsDeleted = 0);
+
     DECLARE @HasCurve BIT = CASE WHEN EXISTS (
-            SELECT 1 FROM dbo.MeasurementDevicesCorrections AS c
-            WHERE c.MeasurementDevicesId = @MeasurementDevicesId AND c.CorVersion = @CurveVersion
-              AND c.MeasurementId = @RhId AND ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL)
+            SELECT 1 FROM dbo.DeviceCorrectionSets AS s
+            WHERE s.MeasurementDevicesId = @MeasurementDevicesId AND s.MeasurementId = @RhId
+              AND s.CorrectionMethodId = 1 AND s.IsDeleted = 0)
         THEN 1 ELSE 0 END;
 
     SELECT md.ID AS MeasurementDevicesId,
            MabaID = LTRIM(RTRIM(md.MabaID)),
            NewestVersion = @Newest,
            HasLegacyHumidityCurve = @HasCurve,
-           hc.CorVersion,
-           IsNewest = CAST(CASE WHEN hc.CorVersion IS NULL THEN NULL
-                                WHEN hc.CorVersion = @Newest THEN 1 ELSE 0 END AS BIT),
-           hc.Temperature, hc.ReferenceHumidity, hc.ReadingHumidity, hc.Deviation,
-           hc.Note, hc.CreatedDate,
+           pt.CorVersion,
+           IsNewest = CAST(CASE WHEN pt.CorVersion IS NULL THEN NULL
+                                WHEN pt.CorVersion = @Newest THEN 1 ELSE 0 END AS BIT),
+           Temperature = pt.ConditionValue,
+           ReferenceHumidity = pt.Reference,
+           ReadingHumidity = pt.Reading,
+           pt.Deviation,
+           pt.Note, pt.CreatedDate,
            UpdatedBy = u.Email
     FROM dbo.MeasurementDevices AS md
-    LEFT JOIN dbo.MeasurementDevicesHumidityCorrections AS hc
-           ON hc.MeasurementDevicesId = md.ID
-          AND hc.IsDeleted = 0
-          AND (@AllVersions = 1 OR hc.CorVersion = @Newest)
-    LEFT JOIN dbo.Users AS u ON u.ID = hc.UpdateUserID
+    LEFT JOIN (SELECT s.MeasurementDevicesId, s.CorVersion, s.Note, s.CreatedDate, s.UpdateUserID,
+                      p.ConditionValue, p.Reference, p.Reading, p.Deviation
+               FROM dbo.DeviceCorrectionSets AS s
+               JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
+               WHERE s.MeasurementId = @RhId AND s.CorrectionMethodId = 2 AND s.IsDeleted = 0
+                 AND (@AllVersions = 1 OR s.CorVersion = @Newest)) AS pt
+           ON pt.MeasurementDevicesId = md.ID
+    LEFT JOIN dbo.Users AS u ON u.ID = pt.UpdateUserID
     WHERE md.ID = @MeasurementDevicesId
-    ORDER BY hc.CorVersion DESC, hc.Temperature, hc.ReferenceHumidity;
+    ORDER BY pt.CorVersion DESC, pt.ConditionValue, pt.Reference;
 END;
+GO

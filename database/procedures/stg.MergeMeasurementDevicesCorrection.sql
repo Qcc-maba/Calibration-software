@@ -19,6 +19,9 @@ GO
     per row. The MeasurementId update above it is left as it was: it writes the same value to
     every copy.
     Otherwise this is the definition deployed on PROD and STAGE (identical on both, 2026-11-26).
+
+    MBA-950: also writes the new certificates into dbo.DeviceCorrectionSets /
+    dbo.DeviceCorrectionPoints, which every reader now uses (block at the end).
 */
 CREATE OR ALTER PROCEDURE [stg].[MergeMeasurementDevicesCorrection]
 -- =============================================
@@ -119,9 +122,123 @@ WHERE dest.[MeasurementDevicesCorrectionsSourceId] IS NULL
 
 UPDATE mdc
 SET MeasurementDevicesId = md.ID
-FROM [dbo].[MeasurementDevicesCorrections] as mdc 
+FROM [dbo].[MeasurementDevicesCorrections] as mdc
 JOIN [dbo].[MeasurementDevices] as md  ON md.ID = mdc.MeasurementDevicesId
 WHERE COALESCE(mdc.MeasurementDevicesId,0) <> COALESCE(md.ID,0)
+
+
+/*  MBA-950: the same staging rows into the generic correction tables, which every reader now
+    uses. Each MABA 2000 version of one quantity becomes one certificate (dbo.DeviceCorrectionSets,
+    Interpolation1D, SourceSystem 'MABA2000', SourceCorVersion = MABA 2000's version), and each
+    range its points: the start of every range, and the end of a range that no other range of the
+    certificate starts inside or at (the top one, or one before a gap) - the same rule as
+    database/data/Migrate-DeviceCorrections.sql. The deviation at a point is the range's own
+    equation evaluated there.
+
+    The old table above keeps being written for now, as an archive: whether the SSIS package
+    reads it (for example to decide which rows to send) is not visible from here, and dropping it
+    waits until that is checked.
+
+    Idempotent: a range whose SourceId is already a point's SourceRowId is skipped. A certificate
+    that arrives in two runs gets its later ranges appended to the set created by the first.
+    A new certificate's CorVersion is the device's highest + 1, so it is the current one for its
+    quantity even if a certificate was saved in the app in between.  */
+DROP TABLE IF EXISTS #NewRng;
+SELECT Dev  = md.ID,
+       Qty  = m.ID,
+       SrcVer = stg.CorVersion,
+       V1 = CAST(stg.RangeStart AS DECIMAL(18,6)),
+       V2 = CAST(stg.RangeStop AS DECIMAL(18,6)),
+       e.Coef, e.Const,
+       MainCategoryId = mc.ID,
+       stg.DateAdded,
+       SourceId = stg.[MeasurementDevicesCorrectionsSourceId]
+INTO #NewRng
+FROM [stg].[stg_MeasurementDevicesCorrections] as stg
+JOIN [dbo].[MainCategories] as mc ON
+        CASE stg.DepartmentHeb
+            WHEN N'אלקטרוניקה' THEN N'אלקטרוניקה'
+            WHEN N'טמפרטורה' THEN N'טמפרטורה ולחות'
+            WHEN N'אורך וזווית' THEN N'אורך וזווית'
+            WHEN N'מסה' THEN N'מסה'
+        END = mc.MainCategoryName
+JOIN [dbo].[Measurements] as m ON m.[NameEn] = stg.ShortNameEn
+CROSS APPLY (SELECT TOP (1) d.[ID] FROM [dbo].[MeasurementDevices] as d
+             WHERE d.MabaID = stg.MabaID ORDER BY d.IsDeleted, d.ID) as md
+CROSS APPLY dbo.fnParseCorrectionEquation(stg.Value) as e
+WHERE e.Coef IS NOT NULL AND e.Const IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionPoints] as p
+                  WHERE p.SourceRowId = stg.[MeasurementDevicesCorrectionsSourceId]);
+
+IF EXISTS (SELECT 1 FROM #NewRng)
+BEGIN
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
+    /* one certificate per device, quantity and MABA 2000 version not seen before */
+    DECLARE @Created TABLE (DeviceCorrectionSetId INT, Dev INT, Qty INT, SrcVer INT);
+    INSERT [dbo].[DeviceCorrectionSets]
+          (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem,
+           SourceCorVersion, MainCategoryId, UpdateUserID, CreatedDate, IsDeleted)
+    OUTPUT inserted.DeviceCorrectionSetId, inserted.MeasurementDevicesId, inserted.MeasurementId,
+           inserted.SourceCorVersion INTO @Created
+    SELECT g.Dev, g.Qty, 1,
+           /* MABA 2000's own number, as the migration kept it, unless the device already has that
+              number or a higher one (a certificate saved in the app took it): then the next free
+              one. Two new certificates of one device in one run take consecutive versions. */
+           CASE WHEN g.SrcVer > ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) - 1
+                THEN g.SrcVer
+                ELSE ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) END,
+           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, g.DateAdded, 0
+    FROM (SELECT Dev, Qty, SrcVer, MainCategoryId = MAX(MainCategoryId), DateAdded = MIN(DateAdded)
+          FROM #NewRng GROUP BY Dev, Qty, SrcVer) as g
+    OUTER APPLY (SELECT Top1 = MAX(s.CorVersion) FROM [dbo].[DeviceCorrectionSets] as s WITH (UPDLOCK, HOLDLOCK)
+                 WHERE s.MeasurementDevicesId = g.Dev AND s.IsDeleted = 0) as t
+    WHERE NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionSets] as s
+                      WHERE s.SourceSystem = N'MABA2000' AND s.MeasurementDevicesId = g.Dev
+                        AND s.MeasurementId = g.Qty AND s.SourceCorVersion = g.SrcVer AND s.IsDeleted = 0);
+
+    DROP TABLE IF EXISTS #Target;
+    SELECT DISTINCT r.Dev, r.Qty, r.SrcVer,
+           SetId = (SELECT TOP (1) s.DeviceCorrectionSetId FROM [dbo].[DeviceCorrectionSets] as s
+                    WHERE s.SourceSystem = N'MABA2000' AND s.MeasurementDevicesId = r.Dev
+                      AND s.MeasurementId = r.Qty AND s.SourceCorVersion = r.SrcVer AND s.IsDeleted = 0
+                    ORDER BY s.DeviceCorrectionSetId DESC)
+    INTO #Target
+    FROM #NewRng as r;
+
+    /* a range whose start is already there as the end of the range below it (the certificate
+       arrived in two runs): mark that point as this range's, so the range counts as copied */
+    UPDATE p SET SourceRowId = r.SourceId
+    FROM [dbo].[DeviceCorrectionPoints] as p
+    JOIN #Target as t ON t.SetId = p.DeviceCorrectionSetId
+    JOIN #NewRng as r ON r.Dev = t.Dev AND r.Qty = t.Qty AND r.SrcVer = t.SrcVer AND r.V1 = p.Reference
+    WHERE p.SourceRowId IS NULL AND p.ConditionValue IS NULL;
+
+    /* the start of every range, then the end of a range nothing starts inside or at */
+    INSERT [dbo].[DeviceCorrectionPoints] (DeviceCorrectionSetId, Reference, Reading, SourceRowId)
+    SELECT x.SetId, x.Ref, x.Ref + x.Dev6, x.SourceRowId
+    FROM (
+        SELECT t.SetId, Ref = r.V1, Dev6 = CAST(r.Coef * CAST(r.V1 AS FLOAT) + r.Const AS DECIMAL(18,6)),
+               SourceRowId = r.SourceId,
+               Rn = ROW_NUMBER() OVER (PARTITION BY t.SetId, r.V1 ORDER BY r.SourceId)
+        FROM #NewRng as r
+        JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
+        UNION ALL
+        SELECT t.SetId, r.V2, CAST(r.Coef * CAST(r.V2 AS FLOAT) + r.Const AS DECIMAL(18,6)), NULL, 1
+        FROM #NewRng as r
+        JOIN #Target as t ON t.Dev = r.Dev AND t.Qty = r.Qty AND t.SrcVer = r.SrcVer
+        WHERE r.V2 > r.V1
+          AND NOT EXISTS (SELECT 1 FROM #NewRng as h
+                          WHERE h.Dev = r.Dev AND h.Qty = r.Qty AND h.SrcVer = r.SrcVer
+                            AND h.V1 > r.V1 AND h.V1 <= r.V2)
+    ) as x
+    WHERE x.Rn = 1
+      AND NOT EXISTS (SELECT 1 FROM [dbo].[DeviceCorrectionPoints] as p
+                      WHERE p.DeviceCorrectionSetId = x.SetId AND p.ConditionValue IS NULL AND p.Reference = x.Ref);
+
+    COMMIT TRANSACTION;
+END
 
 
 END

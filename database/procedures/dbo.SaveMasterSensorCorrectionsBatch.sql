@@ -1,90 +1,73 @@
 /*
-    dbo.SaveMasterSensorCorrectionsBatch                                               MBA-816
+    dbo.SaveMasterSensorCorrectionsBatch                                      MBA-816, MBA-950
     ---------------------------------------------------------------------------------------------
     A lab master that has been through the ordinary calibration workflow gets a new certificate
-    in MeasurementDevicesCorrections - when the calibrator presses "Save to DB" on the report
-    screen, and only then. Not every calibration of a master should become its correction data,
-    so nothing here runs on its own (Nofar, MBA-816, 08/09).
+    when the calibrator presses "Save to DB" on the report screen, and only then. Not every
+    calibration of a master should become its correction data, so nothing here runs on its own
+    (Nofar, MBA-816, 08/09).
 
-    Why not dbo.CreateMeasurementDevicesCorrectionsRecord
-    ------------------------------------------------------
-    It takes one row per call, and its duplicate check compares Value1/Value2/Deviation across the
-    WHOLE table, not per device - two masters that happen to share a point cannot both be saved.
-    It is left as it is; nothing in this path calls it.
-
-    Points in, RANGES out
+    MBA-950 schema change
     ---------------------
-    The calibration produces points: at each one, the master's reading and the reference value.
-    The table does not hold points. Each row is a range [Value1, Value2] with its own straight
-    line, 'x * (slope)  + const', and dbo.fnMasterValueAfterCorrection compensates a reading by
-    finding the range that contains it and evaluating that row's Equation. Saving the points as
-    rows would reproduce the exact fault MBA-811 fixed on 31-98.
+    Writes a one-axis certificate to the generic tables (dbo.DeviceCorrectionSets, method
+    Interpolation1D, SourceSystem 'Calibration'; its points in dbo.DeviceCorrectionPoints) instead
+    of ranges with equation texts in dbo.MeasurementDevicesCorrections. Parameters unchanged; the
+    result keeps its columns.
 
-    So N points, sorted by reference value, become N-1 ranges, one per neighbouring pair
-    (x1,d1)-(x2,d2):
+    What that removed:
+      * Points are stored as points: the reference value and what the master read. The old table
+        could only hold N-1 ranges with an equation each, and lost the reading.
+      * No more "carried forward" rows. The old function took the newest version of the whole
+        device, so saving a temperature certificate hid the device's humidity one unless its rows
+        were copied into the new version. Every quantity now has its own current certificate, so
+        a save touches only its own quantity. The result no longer has 'carried forward' rows.
 
-        slope = (d2 - d1) / (x2 - x1)        const = d1 - slope * x1
-        Value1 = x1,  Value2 = x2,  Deviation = d1   (the line evaluated at Value1, as on every
-                                                      existing row)
-
-    Each point is stored as its REFERENCE value and the deviation there (Nofar, MBA-816, 24/09).
-    The live certificates cannot tell this apart from storing the reading - 702's ranges start at
-    0.040, 100.109, 249.959, and a measured reference is no rounder than a reading - so it is the
-    lab's definition that decides it, not the data.
-
-    Deviation = Reading - Reference, computed here once rather than sent by each caller: the wizard
-    already shows a column called Deviation that means something else (MasterValue - NominalValue),
-    and the function returns Reading - Deviation as the corrected value, so a flipped sign would
-    double every error instead of removing it.
-
-    The function looks a range up by the raw READING while the certificate is laid out over the
-    reference. The two differ by the deviation itself, so a correction applied at a reading is off
-    by slope x deviation - about 1e-4 for these certificates, far below their resolution. The legacy
-    system has always worked this way.
+    Each point is its REFERENCE value and the master's reading there (Nofar, MBA-816, 24/09).
+    Deviation = Reading - Reference is computed by the points table itself: the wizard already
+    shows a column called Deviation that means something else (MasterValue - NominalValue), and the
+    compensation subtracts this one, so a flipped sign would double every error.
 
     Versions
     --------
-    Rows are never updated. Each save is a new CorVersion = the device's highest + 1, written in one
-    transaction, so a half-written certificate can never become the newest one.
-
-    The function ranks CorVersion across the whole DEVICE, not per quantity. A temperature+humidity
-    master saved for temperature alone would therefore lose its humidity certificate the moment the
-    new version landed. Rows of the previous newest version for any OTHER MeasurementId are carried
-    into the new version unchanged, so each quantity keeps answering.
-
-    Saving the same points twice writes nothing: if the new ranges match the newest version's rows
-    for this quantity to 1e-9, the outcome is NoChange.
+    Rows are never updated. Each save is a new certificate with CorVersion = the device's highest
+    (any quantity) + 1, written in one transaction, so a half-written certificate can never become
+    the current one. Saving the same points twice writes nothing: if they match the current
+    certificate of this quantity (same references, same deviations to 1e-6), the outcome is
+    NoChange.
 
     Parameters
     ----------
     @MabaID the master's MabaID - how the lab identifies it (Nofar, 24/09). Give this or
             @MeasurementDevicesId. A MabaID held by more than one live device is refused rather
-            than guessed - STAGE has three such, all test records.
-    @OrderDetailsItemId  the calibration this came from, kept in Note. When neither @MabaID nor
-            @MeasurementDevicesId is given, the master is worked out from this item's serial
-            number by dbo.fnMasterForOrderItem ('1-21-214' -> 21-214) - so the screen can pass
-            the item it is on and nothing else. Only items of @CustomerCodes (default '1', QCC)
-            are resolved: a lab master is a QCC device, and the rule matches the one the button
-            is shown by (dbo.GetMasterForOrderItem).
+            than guessed.
+    @OrderDetailsItemId  the calibration this came from, kept on the certificate. When neither
+            @MabaID nor @MeasurementDevicesId is given, the master is worked out from this item's
+            serial number by dbo.fnMasterForOrderItem ('1-21-214' -> 21-214) - so the screen can
+            pass the item it is on and nothing else. Only items of @CustomerCodes (default '1',
+            QCC) are resolved: a lab master is a QCC device, and the rule matches the one the
+            button is shown by (dbo.GetMasterForOrderItem).
+    @MeasurementId  the quantity; NULL = the device's own MeasurementId.
     @Data   JSON array of points, e.g. [{"Reference":0.039,"Reading":0.04}, ...]. At least two,
             no repeated reference, no NULLs. Reading = what the master being calibrated showed.
-    @Apply  0 (default) returns the ranges that WOULD be written and touches nothing - the screen
-            can show that before the calibrator confirms. 1 writes them.
+    @Apply  0 (default) returns what WOULD be written and touches nothing - the screen can show
+            that before the calibrator confirms. 1 writes it.
 
-    One result set: one row per range with Outcome (WouldSave | Saved | NoChange), the CorVersion
-    it belongs to, and Source (new | carried forward).
+    One result set, one row per segment between neighbouring points (as before, when they were
+    stored as ranges): Outcome (WouldSave | Saved | NoChange), CorVersion, Source ('new'),
+    MeasurementId, Value1, Value2, Deviation (at Value1), Equation ('x * (slope)  + const').
 
     Deliberately NOT restricted to QCC's devices. Showing the button for QCC only is the screen's
-    rule for now, and saving for customer devices is expected later (Nofar, 24/09) - a guard here
-    would have to be taken out again.
+    rule for now, and saving for customer devices is expected later (Nofar, 24/09).
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE dbo.SaveMasterSensorCorrectionsBatch
     @LoggedInUserEmail    NVARCHAR(255),
     @MeasurementDevicesId INT = NULL,   /* this, or @MabaID, or @OrderDetailsItemId alone */
     @Data                 NVARCHAR(MAX),
     @MeasurementId        INT = NULL,   /* NULL = the device's own MeasurementId */
     @UnitID               INT = NULL,
-    @OrderDetailsItemId   INT = NULL,   /* the calibration this came from, kept in Note */
+    @OrderDetailsItemId   INT = NULL,   /* the calibration this came from */
     @Apply                BIT = 0,
     @MabaID               NVARCHAR(50) = NULL,
     @CustomerCodes        NVARCHAR(200) = N'1'  /* customers whose items may be resolved to a lab master - QCC */
@@ -140,114 +123,88 @@ BEGIN
 
     DROP TABLE IF EXISTS #Pts;
     SELECT Seq = ROW_NUMBER() OVER (ORDER BY p.Reference),
-           Ref = p.Reference,
-           Dev = p.Reading - p.Reference
+           Ref = CAST(p.Reference AS DECIMAL(18,6)),
+           Rdg = CAST(p.Reading AS DECIMAL(18,6)),
+           Dev = CAST(p.Reading AS DECIMAL(18,6)) - CAST(p.Reference AS DECIMAL(18,6))
     INTO #Pts
     FROM OPENJSON(@Data)
     WITH (Reference DECIMAL(25,15) '$.Reference', Reading DECIMAL(25,15) '$.Reading') AS p;
 
-    IF EXISTS (SELECT 1 FROM #Pts WHERE Ref IS NULL OR Dev IS NULL)
+    IF EXISTS (SELECT 1 FROM #Pts WHERE Ref IS NULL OR Rdg IS NULL)
         THROW 51000, 'Every point needs both Reference and Reading.', 1;
     IF (SELECT COUNT(*) FROM #Pts) < 2
         THROW 51000, 'At least two points are needed to form a range.', 1;
     IF (SELECT COUNT(DISTINCT Ref) FROM #Pts) <> (SELECT COUNT(*) FROM #Pts)
         THROW 51000, 'Two points share a reference value, so the range between them has no width.', 1;
 
-    /* one straight line per neighbouring pair; the arithmetic is FLOAT, the stored ends are exact */
-    DROP TABLE IF EXISTS #New;
-    SELECT a.Seq,
-           Value1    = a.Ref,
-           Value2    = b.Ref,
-           Deviation = a.Dev,
-           l.Slope,
-           Const     = CAST(a.Dev AS FLOAT) - l.Slope * CAST(a.Ref AS FLOAT)
-    INTO #New
-    FROM #Pts AS a
-    JOIN #Pts AS b ON b.Seq = a.Seq + 1
-    CROSS APPLY (SELECT Slope = CAST(b.Dev - a.Dev AS FLOAT)
-                              / CAST(b.Ref - a.Ref AS FLOAT)) AS l;
-
-    /* the text the function parses: 'x * (N)  + N' / 'x * (N)  - N', the shape of 30,283 of the
-       30,548 live rows. Twelve decimals, trailing zeros dropped. */
-    ALTER TABLE #New ADD Equation NVARCHAR(300) COLLATE DATABASE_DEFAULT;
-    UPDATE #New
-    SET Equation = N'x * (' + FORMAT(CAST(Slope AS DECIMAL(38,12)), N'0.############', 'en-US') + N')  '
-                 + CASE WHEN Const < 0 THEN N'- ' ELSE N'+ ' END
-                 + FORMAT(CAST(ABS(Const) AS DECIMAL(38,12)), N'0.############', 'en-US');
-
     BEGIN TRANSACTION;
 
     /* the lock holds the version number until the insert, so two saves cannot both take it */
-    DECLARE @Current INT =
+    DECLARE @DeviceTop INT =
         CASE WHEN @Apply = 1
-             THEN (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesCorrections WITH (UPDLOCK, HOLDLOCK)
+             THEN (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets WITH (UPDLOCK, HOLDLOCK)
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
-             ELSE (SELECT MAX(CorVersion) FROM dbo.MeasurementDevicesCorrections
+             ELSE (SELECT MAX(CorVersion) FROM dbo.DeviceCorrectionSets
                    WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0) END;
-    DECLARE @NewVersion INT = ISNULL(@Current, 0) + 1;
 
-    DROP TABLE IF EXISTS #Latest;
-    SELECT c.Value1, c.Value2, c.Deviation, c.Note, c.MeasurementId, c.UnitID,
-           c.MainCategoryId, c.Equation
-    INTO #Latest
-    FROM dbo.MeasurementDevicesCorrections AS c
-    WHERE c.MeasurementDevicesId = @MeasurementDevicesId
-      AND c.CorVersion = @Current
-      AND c.IsDeleted = 0;
+    /* the one-axis certificate of this quantity in use now */
+    DECLARE @CurrentSet INT, @Current INT;
+    SELECT @CurrentSet = c.DeviceCorrectionSetId, @Current = c.CorVersion
+    FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @MeasurementId) AS c
+    WHERE c.CorrectionMethodId = 1;
 
-    /* unchanged = same number of ranges, and every one matches to 1e-9 */
+    /* unchanged = the same references with the same deviations, no more and no fewer */
     DECLARE @NoChange BIT =
-        CASE WHEN (SELECT COUNT(*) FROM #Latest WHERE MeasurementId = @MeasurementId)
-                  = (SELECT COUNT(*) FROM #New)
-              AND NOT EXISTS (SELECT 1 FROM #New AS n
-                              WHERE NOT EXISTS (SELECT 1 FROM #Latest AS l
-                                                WHERE l.MeasurementId = @MeasurementId
-                                                  AND ABS(l.Value1 - n.Value1) < 1e-9
-                                                  AND ABS(ISNULL(l.Value2, l.Value1) - n.Value2) < 1e-9
-                                                  AND ABS(ISNULL(l.Deviation, 0) - n.Deviation) < 1e-9))
+        CASE WHEN @CurrentSet IS NOT NULL
+              AND NOT EXISTS (SELECT Ref, Dev FROM #Pts
+                              EXCEPT
+                              SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
+                              WHERE DeviceCorrectionSetId = @CurrentSet)
+              AND NOT EXISTS (SELECT Reference, Deviation FROM dbo.DeviceCorrectionPoints
+                              WHERE DeviceCorrectionSetId = @CurrentSet
+                              EXCEPT
+                              SELECT Ref, Dev FROM #Pts)
              THEN 1 ELSE 0 END;
 
+    DECLARE @Version INT = CASE WHEN @NoChange = 1 THEN @Current ELSE ISNULL(@DeviceTop, 0) + 1 END;
     DECLARE @Outcome NVARCHAR(10) = CASE WHEN @NoChange = 1 THEN N'NoChange'
                                          WHEN @Apply = 1    THEN N'Saved'
                                          ELSE N'WouldSave' END;
 
     IF @Apply = 1 AND @NoChange = 0
     BEGIN
-        INSERT dbo.MeasurementDevicesCorrections
-              (Value1, Value2, Deviation, Note, MeasurementDevicesId, MeasurementId, UnitID,
-               CorVersion, MainCategoryId, Equation, UpdateUserID, CreatedDate, IsDeleted)
-        SELECT n.Value1, n.Value2, n.Deviation,
-               CASE WHEN @OrderDetailsItemId IS NULL THEN N'MBA-816 master calibration'
-                    ELSE CONCAT(N'MBA-816 master calibration, OrderDetailsItemId ', @OrderDetailsItemId) END,
-               @MeasurementDevicesId, @MeasurementId, @UnitID,
-               @NewVersion, @MainCategoryId, n.Equation, @UserId, GETDATE(), 0
-        FROM #New AS n;
+        DECLARE @SetId TABLE (Id INT);
+        INSERT dbo.DeviceCorrectionSets
+              (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem,
+               OrderDetailsItemId, UnitID, MainCategoryId, Note, UpdateUserID)
+        OUTPUT inserted.DeviceCorrectionSetId INTO @SetId
+        VALUES (@MeasurementDevicesId, @MeasurementId, 1, @Version, N'Calibration',
+                @OrderDetailsItemId, @UnitID, @MainCategoryId,
+                CASE WHEN @OrderDetailsItemId IS NULL THEN N'MBA-816 master calibration'
+                     ELSE CONCAT(N'MBA-816 master calibration, OrderDetailsItemId ', @OrderDetailsItemId) END,
+                @UserId);
 
-        INSERT dbo.MeasurementDevicesCorrections
-              (Value1, Value2, Deviation, Note, MeasurementDevicesId, MeasurementId, UnitID,
-               CorVersion, MainCategoryId, Equation, UpdateUserID, CreatedDate, IsDeleted)
-        SELECT l.Value1, l.Value2, l.Deviation,
-               CONCAT(N'Carried forward from version ', @Current),
-               @MeasurementDevicesId, l.MeasurementId, l.UnitID,
-               @NewVersion, l.MainCategoryId, l.Equation, @UserId, GETDATE(), 0
-        FROM #Latest AS l
-        WHERE l.MeasurementId <> @MeasurementId OR l.MeasurementId IS NULL;
+        INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading)
+        SELECT s.Id, p.Ref, p.Rdg FROM #Pts AS p CROSS JOIN @SetId AS s;
     END;
 
     COMMIT TRANSACTION;
 
-    /* Equation is collated explicitly on both sides: the table column does not necessarily carry
-       the database default, and the UNION fails on the conflict when it does not */
-    SELECT Outcome    = @Outcome,
-           CorVersion = CASE WHEN @NoChange = 1 THEN @Current ELSE @NewVersion END,
-           Source     = N'new',
+    /* the segments between neighbouring points, in the shape the result has always had */
+    SELECT Outcome       = @Outcome,
+           CorVersion    = @Version,
+           Source        = N'new',
            MeasurementId = @MeasurementId,
-           n.Value1, n.Value2, n.Deviation, Equation = n.Equation COLLATE DATABASE_DEFAULT
-    FROM #New AS n
-    UNION ALL
-    SELECT @Outcome, @NewVersion, N'carried forward', l.MeasurementId,
-           l.Value1, l.Value2, l.Deviation, l.Equation COLLATE DATABASE_DEFAULT
-    FROM #Latest AS l
-    WHERE @NoChange = 0 AND (l.MeasurementId <> @MeasurementId OR l.MeasurementId IS NULL)
-    ORDER BY Source DESC, MeasurementId, Value1;
+           Value1        = a.Ref,
+           Value2        = b.Ref,
+           Deviation     = a.Dev,
+           Equation      = N'x * (' + FORMAT(CAST(l.Slope AS DECIMAL(38,12)), N'0.############', 'en-US') + N')  '
+                         + CASE WHEN l.Const < 0 THEN N'- ' ELSE N'+ ' END
+                         + FORMAT(CAST(ABS(l.Const) AS DECIMAL(38,12)), N'0.############', 'en-US')
+    FROM #Pts AS a
+    JOIN #Pts AS b ON b.Seq = a.Seq + 1
+    CROSS APPLY (SELECT Slope = CAST(b.Dev - a.Dev AS FLOAT) / CAST(b.Ref - a.Ref AS FLOAT)) AS s
+    CROSS APPLY (SELECT s.Slope, Const = CAST(a.Dev AS FLOAT) - s.Slope * CAST(a.Ref AS FLOAT)) AS l
+    ORDER BY a.Ref;
 END;
+GO
