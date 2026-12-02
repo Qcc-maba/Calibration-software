@@ -42,7 +42,9 @@
       - the existing base record already has a live certificate of a quantity a record brings
         (the versions could collide; someone has to look);
       - a record's work range has its minimum above its maximum;
-      - a logger-sensor link joins two records of the device (it would become a self-link).
+      - a logger-sensor link joins two records of the device (it would become a self-link);
+      - moving its links would make a link row equal to another live one (a logger holding both
+        -1 and -2, an order item listing both): which row is right is a decision.
     The run refuses outright when a foreign key to MeasurementDevices comes from a table this script
     does not know about, since its rows would not be moved.
 
@@ -68,7 +70,7 @@
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
-DROP TABLE IF EXISTS #Rec, #Grp, #Plan, #Rng, #MoveLog;
+DROP TABLE IF EXISTS #Rec, #Grp, #Plan, #Map, #Rng, #MoveLog;
 
 DECLARE @Apply BIT = 0;
 
@@ -220,6 +222,76 @@ SELECT r.RecId, g.Survivor,
             WHEN r.RecId = g.Survivor THEN N'KEEP+RENAME'
             ELSE N'RETIRE' END
 FROM #Rec AS r JOIN #Grp AS g ON g.Base = r.Base;
+
+/* ---- refuse a base whose moved links would duplicate a live link (PR #83 review) -------------
+   After the move a row keeps its other columns and gets the survivor's id, so two rows that
+   differed only in which record of the device they named become equal: a logger holding both
+   30-1000-1 and 30-1000-2 would hold 30-1000 twice, an order item would list it twice (with a
+   degC and a percent RH unit), and AssignMeasurmentDeviceToOrderDetailsItems' "already assigned"
+   guard would fire. No unique index catches it. Which row is right is a decision (units differ),
+   so the base is refused, not cleaned up silently; only groups that include a MOVED row count, so
+   duplicates that already exist are left alone. 2026-12-02: none on STAGE or PROD for 30-;
+   STAGE has links on 21-486 / 21-620 / 31-4 among the 21-/31- candidates. */
+SELECT FromId = p.RecId, ToId = p.Survivor INTO #Map FROM #Plan AS p WHERE p.Action = N'RETIRE';
+DECLARE @Dup TABLE (FromId INT, Tbl SYSNAME);
+
+INSERT @Dup SELECT k.FromId, N'SensorToLoggerRelation' FROM (
+    SELECT FromId = COALESCE(ms.FromId, ml.FromId),
+           N = COUNT(*) OVER (PARTITION BY COALESCE(ms.ToId, x.SensorMeasurementDeviceId), COALESCE(ml.ToId, x.LoggerMeasurementDeviceId))
+    FROM dbo.SensorToLoggerRelation AS x
+    LEFT JOIN #Map AS ms ON ms.FromId = x.SensorMeasurementDeviceId
+    LEFT JOIN #Map AS ml ON ml.FromId = x.LoggerMeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'ChannelsToSensorRelation' FROM (
+    SELECT FromId = COALESCE(ms.FromId, ml.FromId),
+           N = COUNT(*) OVER (PARTITION BY COALESCE(ms.ToId, x.SensorMeasurementDeviceId), COALESCE(ml.ToId, x.LoggerMeasurementDeviceId), x.ChannelNumber)
+    FROM dbo.ChannelsToSensorRelation AS x
+    LEFT JOIN #Map AS ms ON ms.FromId = x.SensorMeasurementDeviceId
+    LEFT JOIN #Map AS ml ON ml.FromId = x.LoggerMeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'MeasurmentDeviceToOrderDetailsItems' FROM (
+    SELECT FromId = COALESCE(ms.FromId, ml.FromId),
+           N = COUNT(*) OVER (PARTITION BY x.OrderDetailsItemId, COALESCE(ms.ToId, x.SensorMeasurementDeviceId), COALESCE(ml.ToId, x.LoggerMeasurementDeviceId))
+    FROM dbo.MeasurmentDeviceToOrderDetailsItems AS x
+    LEFT JOIN #Map AS ms ON ms.FromId = x.SensorMeasurementDeviceId
+    LEFT JOIN #Map AS ml ON ml.FromId = x.LoggerMeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'MeasurementDevicesToOrderHeaders' FROM (
+    SELECT FromId = m.FromId, N = COUNT(*) OVER (PARTITION BY x.OrderWorkPlanId, COALESCE(m.ToId, x.MeasurementDeviceId))
+    FROM dbo.MeasurementDevicesToOrderHeaders AS x LEFT JOIN #Map AS m ON m.FromId = x.MeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'CarsToEquipment' FROM (
+    SELECT FromId = m.FromId, N = COUNT(*) OVER (PARTITION BY x.CarId, COALESCE(m.ToId, x.MeasurementDeviceId))
+    FROM dbo.CarsToEquipment AS x LEFT JOIN #Map AS m ON m.FromId = x.MeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'MeasurmentPointsToOrderDetailsItems' FROM (
+    SELECT FromId = m.FromId,
+           N = COUNT(*) OVER (PARTITION BY x.OrderDetailsItemId, COALESCE(m.ToId, x.SensorMeasurementDeviceId), x.ChannelNumber, x.MeasurmentPointName)
+    FROM dbo.MeasurmentPointsToOrderDetailsItems AS x LEFT JOIN #Map AS m ON m.FromId = x.SensorMeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+INSERT @Dup SELECT k.FromId, N'MeasurmentPointsToCalibrationCycles' FROM (
+    SELECT FromId = m.FromId,
+           N = COUNT(*) OVER (PARTITION BY x.OrderDetailsItemId, x.CalibrationCycleStartDate, COALESCE(m.ToId, x.SensorMeasurementDeviceId), x.ChannelNumber, x.MeasurmentPointName)
+    FROM dbo.MeasurmentPointsToCalibrationCycles AS x LEFT JOIN #Map AS m ON m.FromId = x.SensorMeasurementDeviceId
+    WHERE x.IsDeleted = 0) AS k WHERE k.N > 1 AND k.FromId IS NOT NULL;
+
+UPDATE g SET Refusal = LEFT(CONCAT(N'moving its links would duplicate a live link: ',
+                                   (SELECT STRING_AGG(t.Tbl, N', ') FROM (SELECT DISTINCT d.Tbl FROM @Dup AS d
+                                     JOIN #Rec AS r ON r.RecId = d.FromId WHERE r.Base = g.Base) AS t)), 200),
+             Survivor = NULL, Renamed = 0
+FROM #Grp AS g
+WHERE g.Refusal IS NULL
+  AND EXISTS (SELECT 1 FROM @Dup AS d JOIN #Rec AS r ON r.RecId = d.FromId WHERE r.Base = g.Base);
+
+UPDATE p SET Action = N'REFUSED', Survivor = NULL
+FROM #Plan AS p JOIN #Rec AS r ON r.RecId = p.RecId JOIN #Grp AS g ON g.Base = r.Base
+WHERE g.Refusal IS NOT NULL;
 
 /* ---- the ranges ----------------------------------------------------------------------------- */
 SELECT Survivor = p.Survivor, r.Qty,
