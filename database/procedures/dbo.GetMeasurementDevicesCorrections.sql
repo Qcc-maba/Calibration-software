@@ -67,7 +67,18 @@ BEGIN
     FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, @OwnQuantity) AS c
     WHERE @OwnQuantity IS NOT NULL;
 
-    SET @SetId = CASE WHEN @OwnSetId IS NULL
+    /* MBA-1019 (PR #83 review): a merged device, or an old number of one, has a KNOWN quantity per
+       range, so it never falls back to another quantity's curve and its history is that quantity's
+       only. Otherwise a station on 30-1000-2 whose humidity range is "Not calibrated" would
+       compensate humidity with the temperature curve. */
+    DECLARE @PerQuantity BIT =
+        IIF(@OwnQuantity IS NOT NULL
+            AND (EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(@MabaID) WHERE ViaLegacyMabaID = 1)
+                 OR EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
+                            WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0)), 1, 0);
+
+    SET @SetId = CASE WHEN @OwnSetId IS NULL AND @PerQuantity = 1 THEN NULL
+                      WHEN @OwnSetId IS NULL
                       THEN (SELECT c.DeviceCorrectionSetId FROM dbo.fnCurrentDeviceCorrectionSet(@MeasurementDevicesId, NULL) AS c)
                       WHEN @OwnMethod = 1 THEN @OwnSetId
                       ELSE NULL END;
@@ -80,6 +91,7 @@ BEGIN
         WHERE s.MeasurementDevicesId = @MeasurementDevicesId
           AND s.IsDeleted = 0
           AND s.CorrectionMethodId = 1
+          AND (@PerQuantity = 0 OR s.MeasurementId = @OwnQuantity)
           AND (@GetLatestVersionOnly = 0 OR s.DeviceCorrectionSetId = @SetId)
     ),
     Pts AS

@@ -21,6 +21,9 @@
       8  hourly sync: the merged device's quantity stays degC
       9  CreateEquipmentRecord refuses an old number with 51071
      10  EditEquipmentRecord refuses giving a device an old number with 51071
+     11  station: an old number whose quantity has no certificate gets nothing, not the other curve
+     12  station history (@GetLatestVersionOnly = 0) of a merged device: its own quantity only
+     13  an active record created with an old number anyway does not capture it
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -97,6 +100,19 @@ INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019-2', @
 INSERT @Snap SELECT 6, CONCAT(COUNT(*), N' rows, qty ', IIF(MIN(MeasurementId) = @Rh AND MAX(MeasurementId) = @Rh, N'percent RH', N'other'), N', dev ', MIN(Deviation)),
        IIF(COUNT(*) = 1 AND MIN(MeasurementId) = @Rh AND MIN(Deviation) = 0.5, 1, 0) FROM @Corr;
 
+/* 12: the history of a merged device is its own quantity's only */
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019', @GetLatestVersionOnly = 0;
+INSERT @Snap SELECT 12, CONCAT(COUNT(*), N' rows, ', SUM(IIF(MeasurementId = @Rh, 1, 0)), N' percent RH'),
+       IIF(COUNT(*) = 1 AND SUM(IIF(MeasurementId = @Rh, 1, 0)) = 0, 1, 0) FROM @Corr;
+
+/* 11: an old number whose quantity has no certificate gets nothing, never the other curve */
+UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 1 WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019-2', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 11, CONCAT(COUNT(*), N' rows'), IIF(COUNT(*) = 0, 1, 0) FROM @Corr;
+UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 0 WHERE MeasurementDevicesId = @Dev AND MeasurementId = @Rh;
+
 /* 7-8: a MABA 2000 percent RH certificate sent under the old number, and one under the device's own */
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
@@ -137,6 +153,16 @@ BEGIN CATCH
 END CATCH;
 INSERT @Snap SELECT 10, ISNULL(CAST(@Err AS NVARCHAR(10)), N'saved'), IIF(@Err = 51071, 1, 0);
 
+/* 13: an active record created with an old number by some other writer does not capture it */
+IF XACT_STATE() = 1
+BEGIN
+    INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate)
+    VALUES (N'ZZ-1019-1', 0, 1, GETDATE());
+    INSERT @Snap SELECT 13, IIF(MeasurementDevicesId = @Dev, N'ZZ-1019', N'the stray record'),
+           IIF(MeasurementDevicesId = @Dev AND MeasurementId = @DegC, 1, 0)
+    FROM dbo.fnDeviceForMabaId(N'ZZ-1019-1');
+END
+
 IF @@TRANCOUNT > 0 ROLLBACK;
 
 INSERT @Out (Test, Expected, Actual, Result)
@@ -150,7 +176,10 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (7, N'7 sync: old number lands on merged device', N'1 on ZZ-1019 as percent RH, 0 on retired'),
              (8, N'8 sync: merged device quantity unchanged', N'degC'),
              (9, N'9 create with an old number -> 51071', N'51071'),
-             (10, N'10 edit to an old number -> 51071', N'51071')) AS t (N, Name, Expected)
+             (10, N'10 edit to an old number -> 51071', N'51071'),
+             (11, N'11 old number, no certificate of its quantity -> nothing', N'0 rows'),
+             (12, N'12 history of a merged device -> its quantity only', N'1 rows, 0 percent RH'),
+             (13, N'13 stray active record with an old number -> merged device', N'ZZ-1019')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 

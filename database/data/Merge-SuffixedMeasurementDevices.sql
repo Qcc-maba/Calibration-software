@@ -40,22 +40,30 @@
       - a record has certificates of more than one quantity, or a quantity other than °C / %RH;
       - two records have the same quantity;
       - the existing base record already has a live certificate of a quantity a record brings
-        (the versions could collide; someone has to look).
+        (the versions could collide; someone has to look);
+      - a record's work range has its minimum above its maximum;
+      - a logger-sensor link joins two records of the device (it would become a self-link).
     The run refuses outright when a foreign key to MeasurementDevices comes from a table this script
     does not know about, since its rows would not be moved.
 
     Run with @Apply = 0 first. The dry run performs EVERY write inside a transaction and rolls it
     back, so a unique index or check that would fail fails here too. It returns:
       1. the plan, one row per record: KEEP+RENAME / RETIRE / REFUSED, quantity, range, survivor;
-      2. the moved rows per table and column (with their keys);
-      3. the totals.
+      2. every device row the run changes, AS IT IS BEFORE THE RUN (survivors and retired records);
+      3. the moved rows per table and column (with their keys);
+      4. the totals.
     Idempotent: after an apply, no active record is left to merge and a re-run reports nothing.
 
+    BEFORE APPLYING, save results 2 and 3 of the apply run itself (the before-values are taken
+    before its writes) as database/_rollback/<database>.MeasurementDevices.before-MBA-1019.csv and
+    ...moves.before-MBA-1019.csv. They are the only record of what the survivors looked like.
+
     UNDO (all rows of one run share its RemoveDate, printed as RunStamp):
-      UPDATE dbo.MeasurementDevices SET IsDeleted = 0, RemoveDate = NULL
-      WHERE IsDeleted = 1 AND RemoveDate = '<RunStamp>';
-      renamed records: MabaID back from 'MBA-1019: was ...' in Note; moved rows back with the keys
-      in result 2; DELETE dbo.MeasurementDeviceRanges WHERE CreateDate = '<RunStamp>'.
+      DELETE dbo.MeasurementDeviceRanges WHERE CreateDate = '<RunStamp>';
+      every row of result 2: put back MabaID, MainClassId, MeasurementId, the six WorkRange
+      columns, CalibrationDate, NextCalibration, UpdateDate and Note, and for RETIRED rows
+      IsDeleted = 0, RemoveDate = NULL (match on ID within one database);
+      every row of result 3: set its column back to its FromId.
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -176,6 +184,24 @@ FROM #Grp AS g WHERE g.Refusal IS NULL AND g.BaseId IS NOT NULL
   AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s JOIN #Rec AS r ON r.Base = g.Base AND r.Qty = s.MeasurementId
               WHERE s.MeasurementDevicesId = g.BaseId AND s.IsDeleted = 0);
 
+/* PR #83 review: a bad range would break CK_MeasurementDeviceRanges_Range and abort the whole run */
+UPDATE g SET Refusal = N'a record''s work range has its minimum above its maximum'
+FROM #Grp AS g WHERE g.Refusal IS NULL
+  AND EXISTS (SELECT 1 FROM #Rec AS r JOIN dbo.MeasurementDevices AS md ON md.ID = r.RecId
+              WHERE r.Base = g.Base AND md.WorkRangeMin > md.WorkRangeMax);
+
+/* PR #83 review: a logger-sensor link between two records of one group (or the base record) would
+   become a link from the merged device to itself. None exists on STAGE or PROD (2026-12-02); if
+   one appears, someone has to decide what it meant. */
+UPDATE g SET Refusal = N'a logger-sensor link joins two records of this device'
+FROM #Grp AS g WHERE g.Refusal IS NULL
+  AND EXISTS (SELECT 1
+              FROM (SELECT LoggerMeasurementDeviceId AS L, SensorMeasurementDeviceId AS S FROM dbo.SensorToLoggerRelation
+                    UNION ALL SELECT LoggerMeasurementDeviceId, SensorMeasurementDeviceId FROM dbo.ChannelsToSensorRelation
+                    UNION ALL SELECT LoggerMeasurementDeviceId, SensorMeasurementDeviceId FROM dbo.MeasurmentDeviceToOrderDetailsItems) AS k
+              WHERE (k.L = g.BaseId OR k.L IN (SELECT RecId FROM #Rec WHERE Base = g.Base))
+                AND (k.S = g.BaseId OR k.S IN (SELECT RecId FROM #Rec WHERE Base = g.Base)));
+
 UPDATE g SET Survivor = COALESCE(g.BaseId,
                                  (SELECT TOP (1) r.RecId FROM #Rec AS r WHERE r.Base = g.Base
                                   ORDER BY IIF(r.Qty = @QtyC, 0, 1), r.RecId)),
@@ -219,6 +245,19 @@ LEFT JOIN dbo.Measurements AS m ON m.ID = r.Qty
 LEFT JOIN dbo.MeasurementDevices AS s ON s.ID = p.Survivor
 LEFT JOIN #Rng AS rg ON rg.LegacyId = r.RecId
 ORDER BY CASE p.Action WHEN N'REFUSED' THEN 0 ELSE 1 END, r.Base, r.MabaID;
+
+/* ---- result 2: every device row this run changes, as it is BEFORE the run (the UNDO source).
+   Keyed by MabaID as well as ID, which differ between STAGE and PROD (PR #83 review). Save it. -- */
+SELECT RunStamp = @RunStamp, Role = CASE WHEN g.Survivor = md.ID THEN N'SURVIVOR' ELSE N'RETIRED' END,
+       md.ID, md.MabaID, md.MainClassId, md.MeasurementId,
+       md.WorkRangeMin, md.WorkRangeMax, md.WorkRangeUnitId, md.WorkRangeMin2, md.WorkRangeMax2, md.WorkRangeUnitId2,
+       md.CalibrationDate, md.NextCalibration, md.UpdateDate, md.Note
+FROM dbo.MeasurementDevices AS md
+JOIN #Grp AS g ON g.Refusal IS NULL
+              AND (md.ID = g.Survivor
+                   OR md.ID IN (SELECT p.RecId FROM #Plan AS p JOIN #Rec AS r ON r.RecId = p.RecId
+                                WHERE r.Base = g.Base AND p.Action = N'RETIRE'))
+ORDER BY g.Base, md.MabaID;
 
 /* ---- the writes: always run, committed only with @Apply = 1 ---------------------------------- */
 CREATE TABLE #MoveLog
@@ -296,7 +335,8 @@ BEGIN TRANSACTION;
     UPDATE md SET
         MainClassId     = CASE WHEN g.Base LIKE N'30-%' THEN @LoggerClass
                                ELSE COALESCE(md.MainClassId, (SELECT TOP (1) x.MainClassId FROM dbo.MeasurementDevices AS x
-                                                             JOIN #Rec AS r ON r.RecId = x.ID WHERE r.Base = g.Base
+                                                             JOIN #Rec AS r ON r.RecId = x.ID
+                                                             WHERE r.Base = g.Base AND x.MainClassId IS NOT NULL
                                                              ORDER BY x.ID)) END,
         MeasurementId   = IIF(t.Qty IS NOT NULL, @QtyC, @QtyRH),
         WorkRangeMin    = IIF(t.Qty IS NOT NULL, t.RangeMin, h.RangeMin),
