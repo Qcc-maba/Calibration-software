@@ -273,7 +273,12 @@ BEGIN
        PR #84 review: only ranges that got a NEW certificate (Saved, not NoChange) are re-dated, and
        only forward, so re-pressing Save on an older order item cannot move dates back. The next
        calibration is this item's (NULL when it has none), never the previous cycle's: a range
-       calibrated today must not show the old, possibly past, expiry. */
+       calibrated today must not show the old, possibly past, expiry.
+       PR #84 review, round 2: when the item gives no next date (no item, or an item without one),
+       the range keeps its own interval: the old CalibrationDate -> NextCalibration span, counted
+       from the new date. With no interval either, the range's expiry stays unknown (NULL), and the
+       device shows no expiry rather than the other range's, when that one is already past the
+       latest calibration. */
     IF @Apply = 1
        AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @MeasurementDevicesId AND IsDeleted = 0)
     BEGIN
@@ -283,14 +288,23 @@ BEGIN
         SET @CalDate = COALESCE(@CalDate, CAST(CAST(GETDATE() AS DATE) AS DATETIME2));
 
         UPDATE r SET CalibrationDate = @CalDate,
-                     NextCalibration = @NextCal,
+                     NextCalibration = COALESCE(@NextCal,
+                                                IIF(r.NextCalibration > r.CalibrationDate,
+                                                    DATEADD(DAY, DATEDIFF(DAY, r.CalibrationDate, r.NextCalibration), @CalDate),
+                                                    NULL)),
                      UpdateDate = SYSDATETIME(), UpdateUserID = @UserId
         FROM dbo.MeasurementDeviceRanges AS r
         WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
           AND r.MeasurementId IN (SELECT Qty FROM @Res WHERE Outcome = N'Saved')
           AND (r.CalibrationDate IS NULL OR r.CalibrationDate <= @CalDate);
 
-        UPDATE md SET CalibrationDate = d.LastCal, NextCalibration = d.NextCal, UpdateDate = SYSDATETIME()
+        UPDATE md SET CalibrationDate = d.LastCal,
+                      NextCalibration = IIF(d.NextCal < d.LastCal
+                                            AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r2
+                                                        WHERE r2.MeasurementDevicesId = md.ID AND r2.IsDeleted = 0
+                                                          AND r2.CalibrationDate = d.LastCal AND r2.NextCalibration IS NULL),
+                                            NULL, d.NextCal),
+                      UpdateDate = SYSDATETIME()
         FROM dbo.MeasurementDevices AS md
         CROSS APPLY (SELECT LastCal = MAX(r.CalibrationDate), NextCal = MAX(r.NextCalibration)
                      FROM dbo.MeasurementDeviceRanges AS r
