@@ -80,6 +80,15 @@ BEGIN
 		  ,md.MainClassId	
 		  ,md.SubClassId
 		  ,u.MeasurementDeviceUnitGroupId
+		  /* MBA-1019: the ranges of a merged temperature/humidity device (NULL for any other device,
+		     whose single range is the columns above); Temperature first */
+		  ,(SELECT r.MeasurementId, r.RangeMin, r.RangeMax, r.UnitId, un.ShortNameEn AS UnitName, r.Resolution,
+		           r.AllowMinOutOfRange, r.AllowMaxOutOfRange, r.CalibrationDate, r.NextCalibration, r.LegacyMabaID
+		    FROM dbo.MeasurementDeviceRanges AS r
+		    LEFT JOIN dbo.MeasurementDeviceUnits AS un ON un.MeasurementDeviceUnitId = r.UnitId
+		    WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0
+		    ORDER BY CASE WHEN un.ShortNameEn = N''%RH'' THEN 1 ELSE 0 END, r.MeasurementId
+		    FOR JSON PATH) AS RangesJson
 	  FROM [dbo].[MeasurementDevices] as md
 	  JOIN [dbo].[MeasurementDevicesMainClasses] as mc ON md.MainClassId = mc.Id
 	  LEFT JOIN [dbo].[MeasurementDeviceUnits] as u ON md.UnitId = u.MeasurementDeviceUnitId
