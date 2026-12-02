@@ -37,6 +37,8 @@
      23  with no next date from an order item, a range keeps its own interval (PR #84 review)
      24  with no next date and no interval, the device shows no expiry rather than the other
          range's past one (PR #84 review)
+     25  a one-year interval carried across a leap day stays one year: 2027-03-01 -> 2028-03-01,
+         not 2028-02-29 (PR #84 review)
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -254,6 +256,23 @@ BEGIN
                                    ISNULL(CONVERT(NVARCHAR(10), NextCalibration, 23), N'none')),
            IIF(CAST(CalibrationDate AS DATE) = @Today AND NextCalibration IS NULL, 1, 0)
     FROM dbo.MeasurementDevices WHERE ID = @Dev;
+
+    /* 25: a one-year interval stays one year across a leap day (PR #84 review). The dates come from
+       an order item: any existing one, re-dated to 2027-03-01 with no next date (rolled back) */
+    DECLARE @Item INT = (SELECT TOP (1) OrderDetailsItemId FROM dbo.OrderDetailsItems ORDER BY OrderDetailsItemId DESC);
+    IF @Item IS NOT NULL
+    BEGIN
+        UPDATE dbo.OrderDetailsItems SET ActualCalibrationDate = '2027-03-01', NextCalibrationDate = NULL WHERE OrderDetailsItemId = @Item;
+        UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = '2026-03-01', NextCalibration = '2027-03-01'
+        WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC;
+        DELETE @Saved;
+        SET @Pts = CONCAT(N'[{"Reference":0,"Reading":1.0,"MeasurementId":', @DegC, N'},{"Reference":40,"Reading":41.1,"MeasurementId":', @DegC, N'}]');
+        INSERT @Saved EXEC dbo.SaveMasterSensorCorrectionsBatch @LoggedInUserEmail = @Email, @MeasurementDevicesId = @Dev,
+                                                             @OrderDetailsItemId = @Item, @Data = @Pts, @Apply = 1;
+        INSERT @Snap SELECT 25, CONCAT(CONVERT(NVARCHAR(10), CalibrationDate, 23), N' -> ', ISNULL(CONVERT(NVARCHAR(10), NextCalibration, 23), N'none')),
+               IIF(CAST(CalibrationDate AS DATE) = '2027-03-01' AND CAST(NextCalibration AS DATE) = '2028-03-01', 1, 0)
+        FROM dbo.MeasurementDeviceRanges WHERE MeasurementDevicesId = @Dev AND MeasurementId = @DegC AND IsDeleted = 0;
+    END
 END
 
 /* 13: an active record created with an old number by some other writer does not capture it */
@@ -342,7 +361,8 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (21, N'21 each certificate carries its range''s unit', N'degC set unit degC, RH set unit RH'),
              (22, N'22 a save never moves a range date backwards', N'2099-01-01'),
              (23, N'23 no next date from the item -> range keeps its interval', N'today + 1 year'),
-             (24, N'24 no next date, other range expired -> device shows none', N'device today, next none')) AS t (N, Name, Expected)
+             (24, N'24 no next date, other range expired -> device shows none', N'device today, next none'),
+             (25, N'25 one-year interval across a leap day stays one year', N'2027-03-01 -> 2028-03-01')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 
