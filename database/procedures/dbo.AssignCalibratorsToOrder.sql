@@ -1,56 +1,31 @@
 -- =============================================
 -- Proc:        dbo.AssignCalibratorsToOrder
--- Jira:        MBA-156 (parent MBA-95 "Assign calibrator to the order")
---              Supersedes the original insert-only version authored under MABA-180
---              (Eduard Kudlaiev, 17/03/2025). Kept the SAME NAME + SAME PARAMETER
---              SIGNATURE so the existing app call site keeps working unchanged:
---              src/server/api/routers/orders/orders.ts -> orders.assignCalibrators
---              EXEC dbo.AssignCalibratorsToOrder @OrderNumber, @CalibratorIDs,
---                   @StartDate, @Note, @LoggedInUserEmail, @CarId
+-- Jira:        MABA-180 (Eduard Kudlaiev, 17/03/2025): assign calibrators to an order.
+--              MBA-156: an upsert version was written here (re-activate + notify only new rows)
+--              but never deployed; STAGE still ran the MABA-180 insert-only body on 2026-12-03
+--              (modify_date 2026-08-31 09:10).
+--              MBA-1046 (CS PR #91): this version, answering MBA-156's open review question 2.
+-- Called from: app tRPC orders.assignCalibrators (src/server/api/routers/orders/orders.ts), once
+--              per car and date of the calibrators dialog, and once per date for the calibrators
+--              chosen with no car. Same name and parameters as before.
 --
--- Description: Saves ("places") one or more calibrators onto an order's work plan
---              for a given assignment date / car. MBA-156 asks for an INSERT/UPDATE
---              UPSERT (the original SP only ever inserted and silently skipped rows
---              that already existed, so a re-save could never re-activate a placement
---              that had been soft-deleted, nor refresh its audit columns).
+-- The rule (MBA-1046 decision, 2026-12-03): a calibrator row with no car means "on the order,
+-- not on a car yet". dbo.AssignCarToOrder moves it onto the first car-day, and
+-- dbo.RemoveCarAssignment puts a calibrator's last row back on no car. So:
+--   1. With no @CarId, a calibrator who already has ANY live row on the order is left alone.
+--      Matching on the date as well (MABA-180 and MBA-156 both did) inserted a second no-car row
+--      once the car had taken the first one onto its own day, and MBA-156's wildcard UPDATE would
+--      also have rewritten the calibrator's rows on cars.
+--   2. With a @CarId, the calibrator's live no-car row is moved onto that car and date instead of
+--      inserting a second row next to it; failing that, a new row is inserted unless the
+--      calibrator is already on that car (and date, when one is given).
+--   3. Only live rows count. MABA-180 also matched soft-deleted rows, so a calibrator whose
+--      car-day had been removed could never be put back on it.
+--   4. Only calibrators actually added (moved or inserted) are notified "Order ... was assigned."
+--      MABA-180 notified everyone in the list on every save (MBA-156 note 1).
 --
---              A "placement" is one row in dbo.CalibratorsToWorkPlan. Its natural key
---              is (OrderWorkPlanId, CalibratorId, AssigmentDate, CarId): the same
---              calibrator legitimately gets several rows across different days/cars
---              (the app fires this SP once per car x date), so the upsert key MUST
---              include AssigmentDate and CarId, not just the calibrator.
---
--- Upsert semantics (per staged CalibratorId, for the resolved work plan):
---   * MATCH  -> row with the same natural key already exists:
---                UPDATE it -> re-activate (IsDeleted = 0), refresh UpdateUserID /
---                UpdatedDate. No duplicate row, no duplicate notification.
---   * NO MATCH -> INSERT a new placement (CreatedDate/IsDeleted fall to their column
---                defaults getdate()/0) and queue a "NewOrderNotification".
---
---   NULL-parameter matching is preserved from the original SP: a NULL @StartDate or
---   NULL @CarId acts as a wildcard when locating an existing row.
---
--- Params:
---   @OrderNumber        NCHAR(12)      order number -> resolves OrderWorkPlanId
---   @StartDate          DATETIME2(0)   assignment date (stored as DATE); NULL allowed
---   @CalibratorIDs      NVARCHAR(300)  CSV of active user ids, e.g. N'2,6,7,8'
---   @Note               NVARCHAR(255)  optional; when non-NULL overwrites work-plan Notes
---   @CarId              INT            optional car for this placement
---   @LoggedInUserEmail  NVARCHAR(100)  actor; resolved to UpdateUserID via GetSourceFilterByEmail
---
--- Output:      No result set. Rows affected in dbo.CalibratorsToWorkPlan
---              (+ dbo.CalibratorNotifications for newly inserted placements only).
---
--- Validation:  THROWs 51000 if any listed id is missing/inactive in dbo.Users
---              (unchanged from the original).
---
--- Review notes (Ariel / Ed):
---   1. Notifications now fire ONLY for genuinely NEW placements (the INSERT's OUTPUT),
---      not on every re-save. The old SP notified every calibrator in the list on every
---      call, producing duplicate "Order X was assigned" rows. Confirm this is desired.
---   2. Natural key treated as (WorkPlan, Calibrator, AssigmentDate, CarId). If business
---      rule is "one active placement per calibrator per order regardless of date/car",
---      the key should drop AssigmentDate/CarId - please confirm before deploy.
+-- Validation:  THROWs 51000 if any listed id is missing or inactive in dbo.Users (unchanged),
+--              51001 if the order number does not exist (from MBA-156).
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCalibratorsToOrder]
     @OrderNumber        NCHAR(12),
@@ -73,10 +48,8 @@ BEGIN
         ,@SourceId       = d.SourceId
     FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) AS d;
 
-    -- Normalise the assignment date once (column stores DATE precision).
     DECLARE @AssignDate DATE = CAST(@StartDate AS DATE);
 
-    -- Stage the requested calibrator ids.
     DROP TABLE IF EXISTS #CalibratorIDs;
     CREATE TABLE #CalibratorIDs (CalibratorID INT PRIMARY KEY);
 
@@ -85,7 +58,6 @@ BEGIN
     FROM dbo.ParseCSVToTable(@CalibratorIDs)
     WHERE Value > 0;
 
-    -- Reject unknown / inactive calibrators (unchanged behaviour).
     IF EXISTS (
         SELECT 1
         FROM #CalibratorIDs AS u
@@ -103,67 +75,86 @@ BEGIN
     IF @WorkPlanId IS NULL
         THROW 51001, 'Order number was not found.', 1;
 
-    -- Optional note overwrite (unchanged behaviour).
-    UPDATE [dbo].[OrderWorkPlans]
-    SET Notes = IIF(@Note IS NULL, Notes, @Note)
-    WHERE OrderWorkPlanId = @WorkPlanId;
+    DECLARE @Added TABLE (CalibratorID INT);
 
-    BEGIN TRAN;
+    BEGIN TRY
+        BEGIN TRAN;
+        /* MBA-1046 (CS PR #91): one writer at a time per order. The calibrators dialog fires one call
+        per car and date at once (Promise.all), and AssignCarToOrder / RemoveCarAssignment /
+        AssignCalibratorsToOrder all decide "does this person already have a live row?" before they
+        write; two concurrent calls could both answer no and both insert. The lock is released at
+        COMMIT or ROLLBACK. */
+        DECLARE @OrderLock NVARCHAR(255) = CONCAT(N'MBA1046.OrderAssignment.', @WorkPlanId);
+        DECLARE @OrderLockResult INT;
+        EXEC @OrderLockResult = sys.sp_getapplock @Resource = @OrderLock, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 30000;
+        IF @OrderLockResult < 0
+            THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
 
-    -- ---- UPDATE side of the upsert -------------------------------------------
-    -- Re-activate + refresh any placement that already matches the natural key.
-    -- NULL @AssignDate / @CarId behave as wildcards, mirroring the original
-    -- NOT EXISTS dedup predicate.
-    UPDATE cwp
-    SET  cwp.IsDeleted    = 0,
-         cwp.UpdateUserID = @LoggedInUserId,
-         cwp.UpdatedDate  = GETDATE(),
-         cwp.CarId        = ISNULL(@CarId, cwp.CarId),
-         cwp.AssigmentDate= ISNULL(@AssignDate, cwp.AssigmentDate)
-    FROM dbo.CalibratorsToWorkPlan AS cwp
-    JOIN #CalibratorIDs AS c ON c.CalibratorID = cwp.CalibratorId
-    WHERE cwp.OrderWorkPlanId = @WorkPlanId
-      AND (@AssignDate IS NULL OR cwp.AssigmentDate = @AssignDate)
-      AND (@CarId      IS NULL OR cwp.CarId         = @CarId);
 
-    -- ---- INSERT side of the upsert -------------------------------------------
-    -- Insert placements that still have no matching row, capturing which
-    -- calibrators were genuinely added so only they get notified.
-    DECLARE @Inserted TABLE (CalibratorID INT);
+        UPDATE [dbo].[OrderWorkPlans]
+        SET Notes = IIF(@Note IS NULL, Notes, @Note)
+        WHERE OrderWorkPlanId = @WorkPlanId;
 
-    INSERT dbo.CalibratorsToWorkPlan
-        (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId)
-    OUTPUT inserted.CalibratorId INTO @Inserted (CalibratorID)
-    SELECT DISTINCT @WorkPlanId, c.CalibratorID, @AssignDate, @LoggedInUserId, @CarId
-    FROM #CalibratorIDs AS c
-    WHERE NOT EXISTS (
-        SELECT 1
-        FROM dbo.CalibratorsToWorkPlan AS cwp
-        WHERE cwp.OrderWorkPlanId = @WorkPlanId
-          AND cwp.CalibratorID    = c.CalibratorID
-          AND (@AssignDate IS NULL OR cwp.AssigmentDate = @AssignDate)
-          AND (@CarId      IS NULL OR cwp.CarId         = @CarId)
-    );
+        /* Rule 2: with a car, the calibrator's no-car row goes onto it (one row per person). */
+        IF @CarId IS NOT NULL
+        BEGIN
+            ;WITH nocar AS (
+                SELECT cwp.*, ROW_NUMBER() OVER (PARTITION BY cwp.CalibratorId ORDER BY cwp.CalibratorsToWorkPlanId) AS rn
+                FROM dbo.CalibratorsToWorkPlan AS cwp
+                JOIN #CalibratorIDs AS c ON c.CalibratorID = cwp.CalibratorId
+                WHERE cwp.OrderWorkPlanId = @WorkPlanId AND cwp.CarId IS NULL AND cwp.IsDeleted = 0)
+            UPDATE nocar
+            SET CarId         = @CarId,
+                AssigmentDate = ISNULL(@AssignDate, AssigmentDate),
+                UpdatedDate   = GETDATE(),
+                UpdateUserID  = @LoggedInUserId
+            OUTPUT inserted.CalibratorId INTO @Added (CalibratorID)
+            WHERE rn = 1
+              AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS x
+                              WHERE x.OrderWorkPlanId = @WorkPlanId AND x.CalibratorId = nocar.CalibratorId
+                                AND x.CarId = @CarId AND (@AssignDate IS NULL OR x.AssigmentDate = @AssignDate)
+                                AND x.IsDeleted = 0);
+        END;
 
-    -- Notify only the calibrators that received a brand-new placement.
-    INSERT INTO [dbo].[CalibratorNotifications]
-        ([CalibratorId]
-        ,[OrderWorkPlanId]
-        ,[NotificationText]
-        ,[CreatedDate]
-        ,[CreateUserId]
-        ,[IsDeleted]
-        ,[NotificationTypeId])
-    SELECT
-         i.CalibratorID
-        ,@WorkPlanId
-        ,CONCAT('Order ', @OrderNumber, ' was assigned.')
-        ,GETDATE()
-        ,ISNULL(@LoggedInUserId, 0)
-        ,0
-        ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'NewOrderNotification')
-    FROM @Inserted AS i;
+        /* Rules 1 and 3: insert only where the person has no live row that already covers this. */
+        INSERT dbo.CalibratorsToWorkPlan
+            (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId)
+        OUTPUT inserted.CalibratorId INTO @Added (CalibratorID)
+        SELECT @WorkPlanId, c.CalibratorID, @AssignDate, @LoggedInUserId, @CarId
+        FROM #CalibratorIDs AS c
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM dbo.CalibratorsToWorkPlan AS cwp
+            WHERE cwp.OrderWorkPlanId = @WorkPlanId
+              AND cwp.CalibratorID    = c.CalibratorID
+              AND cwp.IsDeleted       = 0
+              AND (@CarId IS NULL
+                   OR (cwp.CarId = @CarId AND (@AssignDate IS NULL OR cwp.AssigmentDate = @AssignDate)))
+        );
 
-    COMMIT TRAN;
+        /* Rule 4 */
+        INSERT INTO [dbo].[CalibratorNotifications]
+            ([CalibratorId]
+            ,[OrderWorkPlanId]
+            ,[NotificationText]
+            ,[CreatedDate]
+            ,[CreateUserId]
+            ,[IsDeleted]
+            ,[NotificationTypeId])
+        SELECT DISTINCT
+             a.CalibratorID
+            ,@WorkPlanId
+            ,CONCAT('Order ', @OrderNumber, ' was assigned.')
+            ,GETDATE()
+            ,ISNULL(@LoggedInUserId, 0)
+            ,0
+            ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'NewOrderNotification')
+        FROM @Added AS a;
+
+        COMMIT TRAN;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        THROW;
+    END CATCH;
 END
-GO
