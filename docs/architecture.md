@@ -104,7 +104,7 @@ ServerCore.BroadcastToWebSockets  →  הודעת LoggerData  →  לקוחות 
 
 | קובץ | מחלקה | מה בפנים |
 |------|-------|----------|
-| `VCT.json` | `VCTSettings` | `Tunnels[]` (TCP/סריאלי), `DeviceSettings[]` (סוג זיהוי, timeouts), `WebSocketListenPrefix` |
+| `VCT.json` | `VCTSettings` | `Tunnels[]` (TCP מאזין, סריאלי, ומכשיר רשת שהשרת מתחבר אליו — `TcpClientAddress`), `DeviceSettings[]` (סוג זיהוי, timeouts), `WebSocketListenPrefix` |
 | `ComServerSettings.json` | `ComServerSettings` | `Modules[]` — אילו `IBLCore` להעלות (reflection), ו-`IP2Scan` (IP→מזהה מאסטר) |
 | `HydraBL_Settings.json` | `HardwareBL_Settings` | הגדרות פר-סוג-מכשיר: ערוצים, קצב, חיישן, ו-`Masters[]` |
 
@@ -115,23 +115,47 @@ ServerCore.BroadcastToWebSockets  →  הודעת LoggerData  →  לקוחות 
 
 ## 4. הוספת מכשיר חדש — המתכון
 
-1. **זיהוי SN** — הוסף ענף ב-`HardwareDeviceHost.handlePacket` שמזהה את תשובת ה-`*IDN?`.
-2. **`IBLCore`** חדש תחת `BLCore/Electronics/` או `BLCore/Temperature/` — התאמת SN + יצירת
-   ה-BL (העתק את התבנית מ-`Agilent34401aBLCore`).
-3. **`BaseBLDevice`** חדש תחת `Device/Electronics/` או `Device/Temperature/` — הגדר את מכונת
-   המצבים ב-`OnCreateStates`. לוגיקת פענוח טהורה ב-`<דגם>Readings.cs` לצדו, כדי שתהיה ניתנת לבדיקה.
-4. **Sessions** — רק אם הפרוטוקול לא מתאים לקיימים.
-5. **הגדרות** — הוסף סוג מכשיר ל-`HardwareBL_Settings` (כולל `Masters`), ורשום את ה-BLCore
-   ב-`ComServerSettings.Modules`.
-6. **תיעוד** — צור `docs/devices/electronics/<שם>/` או `docs/devices/temperature/<שם>/` עם ה-PDF
-   והפרוטוקול (ראה `docs/devices/_template/`).
+הרשימה המלאה, עם המלכודת שבכל קובץ והסיבה לה, היא ה-skill
+`.claude/skills/bringing-up-an-instrument/SKILL.md` ("The touch-list, in order"). כאן — הסדר והקבצים.
+הדוגמה המעובדת: GW Instek DAQ-9600 — PR #76 (זיהוי, BL, הגדרות, מתקין, USB) ו-PR #87 (רשת).
+**יחידה נוספת מדגם שכבר נתמך לא דורשת קוד** — רק שלבים 6 ו-9.
+
+1. **זיהוי** — `VCT.Core/Device/HardwareDeviceHost.cs`: פונקציית `IsXxx` (יצרן **וגם** דגם, בלי תלות
+   ברישיות, בלי רווחים/מקפים/קווים תחתונים) וענף ב-`handlePacket` **מעל** הענפים הכלליים לפי יצרן
+   (`FLUKE`, `HEWLETT`, `TAU`, `TTI`, `Instek`). לעולם לא אחרי ענף ה-Datron האחרון, שתובע כל תשובה
+   שמכילה `9100`. כשיש במעבדה כמה יחידות — המספר הסידורי בתוך ה-SN (`Daq9600Sn`), אחרת שתי יחידות
+   חולקות BL אחד.
+2. **פקטות** — `HydraProtocolHelper`, רק אם צריך. ⚠️ `LogsResponse` בוחר מפענח לפי מחרוזת שהפקודה
+   **מכילה** (`MEAS`, `DATA`, `READ`...) — בחר איות פקודה בהתאם.
+3. **משפחת הגדרות** — `VCT.Common/Settings/HardwareBL_Settings.cs`: המאפיין, הבנאי,
+   `CreateDefaultSettings()`, `ResolveFamilyBySN` (מעל טוקנים רחבים יותר), `Families()`. ⚠️ תחנה
+   משודרגת שומרת את `HydraBL_Settings.json` שלה, ולכן המשפחה החדשה מגיעה אליה **ריקה** — ה-BL ממלא
+   את החסר מברירות המחדל (`Daq9600BL.FillMissingFromDefaults`).
+4. **BL core ו-BL** — `ComServerBL/BLCore/.../XxxBLCore.cs` (`DeviceIdToken`, `CreateDeviceBL` /
+   `CreateDeviceBL(sn)`), `Device/.../XxxBL.cs` (`SettingsFamily`, `RegisterActiveFamily`), פענוח טהור
+   ב-`XxxReadings.cs`, ושלוש שורות `<Compile Include>` ב-`ComServer.BL.csproj`. Sessions חדשים —
+   רק אם הפרוטוקול לא מתאים לקיימים.
+5. **מתקין** — המודול ב-`Installer/assets/Settings/ComServerSettings.json` **וגם**
+   ב-`ComServerSettings.ModulesAddedOnUpgrade` (Setup מעתיק את הקובץ `onlyifdoesntexist`, כך שתחנה
+   משודרגת לא רואה אותו); המשפחה ב-`Installer/assets/Settings/HydraBL_Settings.json`.
+6. **תעבורה** — סריאלי, GPIB ו-USB (VISA) מתגלים לבד. **רשת לא מתגלה**: tunnel ב-`VCT.json` של התחנה
+   עם `TcpClientAddress` + `TcpClientPort` (`TcpInstrumentCom`), על הפורט מתפריט המכשיר (DAQ-9600:
+   3490, לא 5025). לעולם לא פורט ה-Telnet.
+7. **לוגרים** — `ChannelCertificates` / `ChannelDisconnects` לתעודה ולניתוק פר ערוץ, והמשפחה
+   ב-`ChannelMasterFamilies`.
+8. **בדיקות ותיעוד** — בדיקות על תשובות שנלכדו מהמכשיר ב-`VCT.Core.Tests`; ו-`protocol.md` תחת
+   `docs/devices/electronics/<שם>/` או `docs/devices/temperature/<שם>/` (תבנית: `docs/devices/_template/`)
+   עם לכידה חיה וכותרת סטטוס שאומרת מה אומת ומה **לא**.
+9. **רשומות** — לפי הרשימה של MBA-1071: שורה ב-`MeasurementDevices` ב-STAGE וב-PROD עם הכתובת,
+   כתובת קבועה מהרשימה של IT, ושורה בכרטיס.
 
 > התיקיות הן **ארגוניות בלבד**: ה-namespaces נשארו `...HydraDevices.BLCore` ו-`...HydraDevices.Device`
 > בלי רמה נוספת, ולכן ה-`TypeName` שרשום ב-`ComServerSettings.Modules` לא משתנה כשמעבירים קובץ
 > בין התיקיות. הפרויקט מונה קבצים אחד-אחד (`<Compile Include>`), אז **כל העברה חייבת לעדכן
 > את `ComServer.BL.csproj`** — אחרת הקובץ פשוט לא ייכלל בבנייה.
 
-דוגמה מלאה ומאומתת מקצה לקצה: `docs/devices/temperature/Agilent-34401A/protocol.md`.
+דוגמאות מלאות ומאומתות מקצה לקצה: `docs/devices/temperature/GW-Instek-DAQ-9600/protocol.md` (לוגר,
+USB ורשת) ו-`docs/devices/temperature/Agilent-34401A/protocol.md`.
 
 ---
 
