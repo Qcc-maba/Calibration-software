@@ -40,9 +40,12 @@ SELECT TOP 1
 FROM dbo.CarsToOrder AS cto
 JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = cto.OrderWorkPlanId AND wp.IsCancelled = 0
 WHERE cto.IsDeleted = 0
+  /* The procedures match dates exactly, so a row with a time part would never be touched and
+     the injected CHECK would never fire. None exists today; keep it that way for the fixture. */
+  AND cto.AssignDate = CAST(cto.AssignDate AS DATE)
   AND EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca
               WHERE ca.OrderWorkPlanId = cto.OrderWorkPlanId AND ca.CarId = cto.CarId
-                AND CAST(ca.AssigmentDate AS DATE) = CAST(cto.AssignDate AS DATE) AND ca.IsDeleted = 0)
+                AND ca.AssigmentDate = cto.AssignDate AND ca.IsDeleted = 0)
 ORDER BY cto.AssignDate DESC;
 
 SELECT TOP 1 @Email = u.Email
@@ -57,8 +60,25 @@ BEGIN
     RETURN;
 END;
 
-/* A date the order has no car on, for the "new day" assign. */
-DECLARE @NewDate DATE = DATEADD(DAY, 400, @Date);
+/* A date the order has no live car, calibrator or equipment row on, for the "new day" assign.
+   On a date that has one, AssignCarToOrder takes its UPDATE branch or skips the calibrator
+   copy, and cases 2 and 3 would measure the wrong thing. */
+DECLARE @NewDate DATE = DATEADD(DAY, 400, @Date), @Tries INT = 0;
+WHILE @Tries < 50 AND (
+       EXISTS (SELECT 1 FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @WorkPlanId AND AssignDate = @NewDate AND IsDeleted = 0)
+    OR EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @WorkPlanId AND AssigmentDate = @NewDate AND IsDeleted = 0)
+    OR EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @WorkPlanId AND AssigmentDate = @NewDate AND IsDeleted = 0))
+BEGIN
+    SET @NewDate = DATEADD(DAY, 1, @NewDate);
+    SET @Tries += 1;
+END;
+
+IF @Tries = 50
+BEGIN
+    INSERT @Out VALUES (N'fixtures', N'a free date for the new-day cases', N'none in 50 days', N'SKIP');
+    SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
+    RETURN;
+END;
 
 DECLARE @Err NVARCHAR(400), @ErrNo INT, @CarLive INT, @CalLive INT, @Rows INT, @TranAfter INT;
 
@@ -137,5 +157,41 @@ INSERT @Out VALUES (N'3a assign on a new day succeeds with car and calibrator', 
                     IIF(@Err IS NULL AND @CarLive = 1 AND @CalLive > 0, N'PASS', N'FAIL'));
 INSERT @Out VALUES (N'3b removing that day succeeds', N'0 live car rows', CONCAT(@Rows, N' live'),
                     IIF(@Err IS NULL AND @Rows = 0, N'PASS', N'FAIL'));
+
+/* ---------------------------------------------------------------------------------------------
+   4. Removing the same day twice notifies each calibrator once, and leaves rows deleted earlier
+      untouched. Before MBA-1046 every removal re-notified calibrators removed earlier.
+   --------------------------------------------------------------------------------------------- */
+DECLARE @Before INT, @AfterFirst INT, @AfterSecond INT, @LiveCals INT, @Restamped INT;
+SET @Err = NULL;
+BEGIN TRANSACTION;
+    BEGIN TRY
+        SELECT @LiveCals = COUNT(*) FROM dbo.CalibratorsToWorkPlan
+        WHERE OrderWorkPlanId = @WorkPlanId AND CarId = @CarId AND AssigmentDate = @Date AND IsDeleted = 0;
+        SELECT @Before = COUNT(*) FROM dbo.CalibratorNotifications WHERE OrderWorkPlanId = @WorkPlanId;
+
+        EXEC dbo.RemoveCarAssignment @OrderWorkPlanId = @WorkPlanId, @AssigmentDate = @Date, @CarId = @CarId, @LoggedInUserEmail = @Email;
+        SELECT @AfterFirst = COUNT(*) FROM dbo.CalibratorNotifications WHERE OrderWorkPlanId = @WorkPlanId;
+
+        /* Mark the first removal, so the second can be seen re-stamping it. */
+        UPDATE dbo.CarsToOrder SET UpdatedDate = '2000-01-01'
+        WHERE OrderWorkPlanId = @WorkPlanId AND CarId = @CarId AND AssignDate = @Date AND IsDeleted = 1;
+
+        EXEC dbo.RemoveCarAssignment @OrderWorkPlanId = @WorkPlanId, @AssigmentDate = @Date, @CarId = @CarId, @LoggedInUserEmail = @Email;
+        SELECT @AfterSecond = COUNT(*) FROM dbo.CalibratorNotifications WHERE OrderWorkPlanId = @WorkPlanId;
+        SELECT @Restamped = COUNT(*) FROM dbo.CarsToOrder
+        WHERE OrderWorkPlanId = @WorkPlanId AND CarId = @CarId AND AssignDate = @Date AND IsDeleted = 1 AND UpdatedDate <> '2000-01-01';
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+    END CATCH;
+IF @@TRANCOUNT > 0 ROLLBACK;
+
+INSERT @Out VALUES (N'4a first removal notifies each live calibrator once', CONCAT(@LiveCals, N' new'),
+                    CONCAT(ISNULL(LEFT(@Err, 120) + N', ', N''), @AfterFirst - @Before, N' new'),
+                    IIF(@Err IS NULL AND @AfterFirst - @Before = @LiveCals, N'PASS', N'FAIL'));
+INSERT @Out VALUES (N'4b second removal sends nothing and re-stamps nothing', N'0 new, 0 re-stamped',
+                    CONCAT(@AfterSecond - @AfterFirst, N' new, ', @Restamped, N' re-stamped'),
+                    IIF(@Err IS NULL AND @AfterSecond = @AfterFirst AND @Restamped = 0, N'PASS', N'FAIL'));
 
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

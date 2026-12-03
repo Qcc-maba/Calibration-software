@@ -40,6 +40,10 @@
 --   3. On UPDATE the quarter columns are set from COALESCE(new, existing), i.e. quarters
 --      are additive/merge-only — this SP cannot CLEAR a previously-set quarter (that path
 --      is handled by dbo.RemoveCarAssignment / MBA-567). Confirm this is intended.
+--   4. The placeholder back-fill UPDATEs (CarId and AssigmentDate both NULL) touch live
+--      rows only (MBA-1046). Their IF EXISTS guard already filtered IsDeleted = 0, but the
+--      UPDATE did not, so a deleted placeholder would have been moved onto this car-day
+--      too. No such row exists on the local STAGE copy (2026-12-03); latent, not live.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @CarID INT,
@@ -139,7 +143,7 @@ BEGIN TRY
 			UPDATE [dbo].[MeasurementDevicesToOrderHeaders]
 			SET CarId = @CarID,
 				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[MeasurementDevicesToOrderHeaders]
@@ -163,7 +167,7 @@ BEGIN TRY
 			UPDATE [dbo].[CalibratorsToWorkPlan]
 			SET CarId = @CarID,
 				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[CalibratorsToWorkPlan]
