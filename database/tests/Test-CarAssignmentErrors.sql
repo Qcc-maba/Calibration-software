@@ -64,7 +64,7 @@ END;
    On a date that has one, AssignCarToOrder takes its UPDATE branch or skips the calibrator
    copy, and cases 2 and 3 would measure the wrong thing. */
 DECLARE @NewDate DATE = DATEADD(DAY, 400, @Date), @Tries INT = 0;
-WHILE @Tries < 50 AND (
+WHILE @Tries <= 50 AND (
        EXISTS (SELECT 1 FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @WorkPlanId AND AssignDate = @NewDate AND IsDeleted = 0)
     OR EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @WorkPlanId AND AssigmentDate = @NewDate AND IsDeleted = 0)
     OR EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @WorkPlanId AND AssigmentDate = @NewDate AND IsDeleted = 0))
@@ -73,7 +73,7 @@ BEGIN
     SET @Tries += 1;
 END;
 
-IF @Tries = 50
+IF @Tries > 50
 BEGIN
     INSERT @Out VALUES (N'fixtures', N'a free date for the new-day cases', N'none in 50 days', N'SKIP');
     SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
