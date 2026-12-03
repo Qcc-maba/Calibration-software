@@ -285,5 +285,10 @@ loggers with a record carried their IP on STAGE and PROD, filled by `database/da
   build it before it is made.
 - **The Hydra III has never run over the network.** `Hydra3BLCore` has only been used on a local
   connection; its first network run is still to be captured into its `protocol.md`.
+- **A direct cable (no office network) needs the PC's port configured, not the VCT.** The instrument
+  keeps its listed address; the station's Ethernet port uses Windows' **Alternate Configuration** (an
+  IT-assigned `10.3.x.x`, mask `255.255.0.0`, no gateway), so DHCP serves it in the office and the fixed
+  address takes over on the cable after about a minute. The `VCT.json` tunnel is the same in both
+  places. Details and what was tested: the DAQ-9600 `protocol.md`, "כבל ישיר למחשב".
 - **Never touch an instrument's Telnet port.** It locks after three wrong passwords. Check an
   instrument with `*IDN?` on 3490 (reply ends in `\n` only on the DAQ-9600).
