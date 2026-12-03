@@ -248,7 +248,7 @@ BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  
 # Order: database/schema/dbo.OrderDetailsItems.BillingCycles.sql, then dbo.GetOrderDetailsDevices and
 # dbo.SetReportDisplayOptions, then database/tests/Test-BillingCycles.sql. Delete this block when deployed.
 COLUMNS     | STAGE only | dbo.OrderDetailsItems.BillingCycles                 | MBA-984, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         | MBA-984 no negative count, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         | MBA-984 count between 0 and 1000, not deployed to PROD yet
 ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 @BillingCycles + @ShouldResetBillingCycles, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
