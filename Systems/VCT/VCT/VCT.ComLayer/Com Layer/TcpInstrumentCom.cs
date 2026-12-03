@@ -36,7 +36,15 @@ namespace Maba.VCT.ComLayer
         public int Port { get; private set; }
 
         /// <summary>How long a connect may take. Bounded, because the reconnect runs on the rediscovery timer.</summary>
-        public int ConnectTimeoutMs { get; set; } = 3000;
+        public int ConnectTimeoutMs { get; set; } = DefaultConnectTimeoutMs;
+
+        internal const int DefaultConnectTimeoutMs = 3000;
+
+        /// <summary>
+        /// How long one write may block. Socket.Send has no limit of its own, and an instrument that stops reading (a
+        /// zero TCP window) would hold the device tick for good; keep-alive does not fire while data is unacknowledged.
+        /// </summary>
+        internal const int SendTimeoutMs = 5000;
 
         public bool IsConnected
         {
@@ -92,12 +100,13 @@ namespace Maba.VCT.ComLayer
             if (string.IsNullOrWhiteSpace(Host)) throw new InvalidOperationException("No address configured for the TCP instrument tunnel");
             if (Port <= 0 || Port > 65535) throw new InvalidOperationException("Invalid TCP port " + Port + " for " + Host);
 
-            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true, SendTimeout = SendTimeoutMs };
+            var timeout = EffectiveConnectTimeout(ConnectTimeoutMs);
             try
             {
                 var connect = socket.BeginConnect(Host, Port, null, null);
-                if (!connect.AsyncWaitHandle.WaitOne(ConnectTimeoutMs))
-                    throw new TimeoutException(string.Format("no answer from {0} within {1} ms", Title, ConnectTimeoutMs));
+                if (!connect.AsyncWaitHandle.WaitOne(timeout))
+                    throw new TimeoutException(string.Format("no answer from {0} within {1} ms", Title, timeout));
                 socket.EndConnect(connect);
                 EnableKeepAlive(socket);
             }
@@ -208,7 +217,11 @@ namespace Maba.VCT.ComLayer
             }
 
             LastRX_Time = DateTime.UtcNow;
-            foreach (var line in _framer.Push(_rx, 0, read))
+            var dropped = _framer.DroppedLines;
+            var lines = _framer.Push(_rx, 0, read);
+            if (_framer.DroppedLines != dropped)
+                Tracer.Info("[TCP] {0}: a reply longer than {1} bytes was dropped (never handed on cut short)", Title, ScpiLineFramer.MaxLine);
+            foreach (var line in lines)
             {
                 try { DataReceived?.Invoke(this, new DataReceivedEventArgs(line, 0, line.Length)); }
                 catch (Exception ex) { Tracer.Info("[TCP] {0}: reply handler threw: {1}", Title, ex.Message); }
@@ -220,6 +233,15 @@ namespace Maba.VCT.ComLayer
         #endregion
 
         #region helpers
+
+        /// <summary>
+        /// The connect timeout actually used: a value from VCT.json of 0 or less would fail every connect (0) or wait
+        /// forever (-1) and stop the rediscovery timer with it (PR #87 review), so it falls back to the default.
+        /// </summary>
+        internal static int EffectiveConnectTimeout(int configuredMs)
+        {
+            return configuredMs > 0 ? configuredMs : DefaultConnectTimeoutMs;
+        }
 
         internal static string Endpoint(string host, int port)
         {
@@ -243,14 +265,19 @@ namespace Maba.VCT.ComLayer
 
     /// <summary>
     /// Cuts a SCPI byte stream into replies on '\n' and hands each one on ending "\r\n" (a "\r\n" already there is
-    /// kept, not doubled). A partial reply waits for the rest. Bytes past <see cref="MaxLine"/> without a '\n' are a
-    /// stream that is not SCPI, and are dropped rather than held forever.
+    /// kept, not doubled). A partial reply waits for the rest. A reply longer than <see cref="MaxLine"/> is dropped
+    /// whole when its '\n' arrives and counted in <see cref="DroppedLines"/>: handing it on cut short would let the
+    /// parser read a value short with nothing to say so (PR #87 review).
     /// </summary>
     internal sealed class ScpiLineFramer
     {
         internal const int MaxLine = 64 * 1024;
 
         private readonly System.IO.MemoryStream _pending = new System.IO.MemoryStream();
+        private bool _overflow;
+
+        /// <summary>Replies dropped for being longer than <see cref="MaxLine"/>.</summary>
+        public int DroppedLines { get; private set; }
 
         public System.Collections.Generic.List<byte[]> Push(byte[] buffer, int offset, int count)
         {
@@ -261,11 +288,18 @@ namespace Maba.VCT.ComLayer
                 if (b != 0x0A)
                 {
                     if (_pending.Length < MaxLine) _pending.WriteByte(b);
+                    else _overflow = true;
                     continue;
                 }
 
                 var body = _pending.ToArray();
                 _pending.SetLength(0);
+                if (_overflow)
+                {
+                    _overflow = false;
+                    DroppedLines++;
+                    continue;
+                }
                 int length = body.Length;
                 if (length > 0 && body[length - 1] == 0x0D) length--;
                 var line = new byte[length + 2];

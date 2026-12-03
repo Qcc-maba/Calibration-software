@@ -946,13 +946,15 @@ namespace Maba.VCT.Core
             int serialCount = 0;
             int tcpCount = 0;
 
+            // Network instrument tunnels (MBA-1058): one link per address and port, however often it is configured,
+            // all connected at once. A unit that is off or unreachable now is retried on every rediscovery pass.
+            OpenTcpInstruments(TcpTunnelsToReconnect(tunnelsToOpen, null), "STARTUP");
+
             foreach (var t in tunnelsToOpen)
             {
                 if (t.IsTcpClient())
                 {
-                    // Network instrument tunnel (MBA-1058): connect out to its SCPI socket. A unit that is off or
-                    // unreachable now is retried on every rediscovery pass.
-                    OpenTcpInstrument(t, "STARTUP");
+                    continue; // opened above
                 }
                 else if (!string.IsNullOrWhiteSpace(t.VisaResource))
                 {
@@ -1341,15 +1343,18 @@ namespace Maba.VCT.Core
 
         private DeviceSettings Lookup4Settings(string name)
         {
-            DeviceSettings value = null;
-            if (Dic_DeviceSettings.TryGetValue(name, out value))
-            {
-                if (value != null)
-                {
-                    return value;
-                }
-            }
+            return LookupSettings(Dic_DeviceSettings, name);
+        }
 
+        /// <summary>
+        /// The device settings named <paramref name="name"/>, or the defaults. A tunnel with no Name (null) gets the
+        /// defaults too: a null key used to throw ArgumentNullException out of AddDevice_Pending_ComLayer (PR #87 review).
+        /// </summary>
+        internal static DeviceSettings LookupSettings(IDictionary<string, DeviceSettings> settings, string name)
+        {
+            DeviceSettings value;
+            if (name != null && settings != null && settings.TryGetValue(name, out value) && value != null)
+                return value;
             return new DeviceSettings();
         }
 
@@ -1569,8 +1574,7 @@ namespace Maba.VCT.Core
 
             // MBA-1058: a network instrument is never discovered, only configured - so a configured one that is not
             // held (off at startup, or its link dropped and was released) is connected again here.
-            foreach (var t in TcpTunnelsToReconnect(CurrentServerSettings.Tunnels, held))
-                OpenTcpInstrument(t, "RECONNECT");
+            OpenTcpInstruments(TcpTunnelsToReconnect(CurrentServerSettings.Tunnels, held), "RECONNECT");
 
             if (!CurrentServerSettings.AutoDiscoverTransports) return;
 
@@ -1619,6 +1623,22 @@ namespace Maba.VCT.Core
             return failuresInARow == 1 || failuresInARow % 10 == 0;
         }
 
+        /// <summary>
+        /// Connects every given network instrument at the same time, so N units that are switched off cost one connect
+        /// timeout, not N of them (PR #87 review). Waits for all of them before returning.
+        /// </summary>
+        [ExcludeFromCodeCoverage]
+        private void OpenTcpInstruments(List<ComLayer.Tunnel> tunnels, string phase)
+        {
+            if (tunnels == null || tunnels.Count == 0) return;
+            if (tunnels.Count == 1)
+            {
+                OpenTcpInstrument(tunnels[0], phase);
+                return;
+            }
+            Task.WaitAll(tunnels.Select(t => Task.Run(() => OpenTcpInstrument(t, phase))).ToArray());
+        }
+
         /// <summary>Connects one network instrument and hands the link to the pending list, where identification takes over.</summary>
         [ExcludeFromCodeCoverage]
         private bool OpenTcpInstrument(ComLayer.Tunnel t, string phase)
@@ -1639,9 +1659,21 @@ namespace Maba.VCT.Core
                 return false;
             }
 
+            try
+            {
+                AddDevice_Pending_ComLayer(tcp);
+            }
+            catch (Exception ex)
+            {
+                // never leave a connected socket behind: an instrument that takes one SCPI client would stay blocked
+                tcp.Dispose();
+                Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected, but could not be added - link closed: {3}",
+                    phase, key, t.Name ?? "?", ex.Message);
+                return false;
+            }
+
             int before;
             _tcpConnectFailures.TryRemove(key, out before);
-            AddDevice_Pending_ComLayer(tcp);
             Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected{3}", phase, key, t.Name ?? "?",
                 before > 0 ? string.Format(" after {0} failed attempt(s)", before) : "");
             return true;

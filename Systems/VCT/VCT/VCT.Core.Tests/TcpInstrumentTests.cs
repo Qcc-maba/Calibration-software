@@ -55,13 +55,45 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
-        public void AStreamWithNoNewlineIsBounded()
+        public void AnOversizedReplyIsDroppedWholeNotCutShort()
         {
             var framer = new ScpiLineFramer();
             var junk = new byte[ScpiLineFramer.MaxLine * 2];
-            Assert.AreEqual(0, framer.Push(junk, 0, junk.Length).Count);
-            var line = framer.Push(new byte[] { 0x0A }, 0, 1).Single();
-            Assert.AreEqual(ScpiLineFramer.MaxLine + 2, line.Length, "kept up to the limit, then cut on the newline");
+            Assert.AreEqual(0, framer.Push(junk, 0, junk.Length).Count, "held memory stays bounded");
+            Assert.AreEqual(0, framer.Push(new byte[] { 0x0A }, 0, 1).Count, "the reply is dropped, never handed on truncated");
+            Assert.AreEqual(1, framer.DroppedLines);
+            CollectionAssert.AreEqual(new[] { Idn + "\r\n" }, Push(framer, Idn + "\n"), "the next reply is framed normally");
+        }
+
+        [TestMethod]
+        public void AReplyExactlyAtTheLimitIsKept()
+        {
+            var framer = new ScpiLineFramer();
+            var body = Enumerable.Repeat((byte)'1', ScpiLineFramer.MaxLine).Concat(new byte[] { 0x0A }).ToArray();
+            Assert.AreEqual(ScpiLineFramer.MaxLine + 2, framer.Push(body, 0, body.Length).Single().Length);
+            Assert.AreEqual(0, framer.DroppedLines);
+        }
+
+        #endregion
+
+        #region settings from VCT.json
+
+        [TestMethod]
+        public void AnOddConnectTimeoutFallsBackToTheDefault()
+        {
+            Assert.AreEqual(3000, TcpInstrumentCom.EffectiveConnectTimeout(0), "0 would fail every connect");
+            Assert.AreEqual(3000, TcpInstrumentCom.EffectiveConnectTimeout(-1), "-1 would wait forever and stop the rediscovery timer");
+            Assert.AreEqual(1500, TcpInstrumentCom.EffectiveConnectTimeout(1500));
+        }
+
+        [TestMethod]
+        public void ATunnelWithNoNameGetsTheDefaultSettings()
+        {
+            var named = new Maba.VCT.Core.DeviceSettings();
+            var settings = new Dictionary<string, Maba.VCT.Core.DeviceSettings> { ["DAQ9600_LAN"] = named };
+            Assert.IsNotNull(ServerCore.LookupSettings(settings, null), "a null Name used to throw ArgumentNullException");
+            Assert.AreSame(named, ServerCore.LookupSettings(settings, "DAQ9600_LAN"));
+            Assert.AreNotSame(named, ServerCore.LookupSettings(settings, "other"));
         }
 
         #endregion
