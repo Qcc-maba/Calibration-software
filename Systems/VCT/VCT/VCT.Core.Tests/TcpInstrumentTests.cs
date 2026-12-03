@@ -107,8 +107,18 @@ namespace Maba.VCT.Core.Tests
         {
             var t = new Tunnel { TcpClientAddress = "10.3.3.43" };
             Assert.AreEqual(5025, t.TcpClientPort);
-            Assert.IsTrue(t.IsTcpClient);
-            Assert.IsFalse(new Tunnel().IsTcpClient, "a tunnel without an address is not a network instrument tunnel");
+            Assert.IsTrue(t.IsTcpClient());
+            Assert.IsFalse(new Tunnel().IsTcpClient(), "a tunnel without an address is not a network instrument tunnel");
+        }
+
+        [TestMethod]
+        public void VctJsonGetsTheSettingsButNotTheHelper()
+        {
+            // VCTSettings writes the tunnels back to VCT.json on every load, and Newtonsoft writes every public
+            // property: the three settings belong in the file, IsTcpClient (seen there on 2026-12-03) does not.
+            var names = typeof(Tunnel).GetProperties().Select(p => p.Name).ToList();
+            CollectionAssert.IsSubsetOf(new[] { "TcpClientAddress", "TcpClientPort", "TcpConnectTimeoutMs" }, names);
+            CollectionAssert.DoesNotContain(names, "IsTcpClient");
         }
 
         #endregion

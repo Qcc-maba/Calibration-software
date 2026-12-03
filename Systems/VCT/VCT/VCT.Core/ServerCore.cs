@@ -948,7 +948,7 @@ namespace Maba.VCT.Core
 
             foreach (var t in tunnelsToOpen)
             {
-                if (t.IsTcpClient)
+                if (t.IsTcpClient())
                 {
                     // Network instrument tunnel (MBA-1058): connect out to its SCPI socket. A unit that is off or
                     // unreachable now is retried on every rediscovery pass.
@@ -1057,7 +1057,7 @@ namespace Maba.VCT.Core
             Libs.Trace.Tracer.Info($"[STARTUP] Device timer started (interval={CurrentServerSettings.ServerTimerInterval}ms)");
 
             // A network instrument tunnel needs the timer too, discovery or not: it is what reconnects a dropped link.
-            var anyTcpInstrument = CurrentServerSettings.Tunnels.Any(t => t != null && t.IsTcpClient);
+            var anyTcpInstrument = CurrentServerSettings.Tunnels.Any(t => t != null && t.IsTcpClient());
             if ((CurrentServerSettings.AutoDiscoverTransports || anyTcpInstrument) && CurrentServerSettings.RediscoverIntervalSeconds > 0)
             {
                 TimerRediscover = new Timer();
@@ -1402,7 +1402,7 @@ namespace Maba.VCT.Core
         {
             try
             {
-                if (t.IsTcpClient)
+                if (t.IsTcpClient())
                 {
                     return OpenTcpInstrument(t, phase);
                 }
@@ -1594,11 +1594,11 @@ namespace Maba.VCT.Core
         internal static List<ComLayer.Tunnel> TcpTunnelsToReconnect(IEnumerable<ComLayer.Tunnel> configured, IEnumerable<ComLayer.Tunnel> held)
         {
             var heldEndpoints = new HashSet<string>(
-                (held ?? Enumerable.Empty<ComLayer.Tunnel>()).Where(t => t != null && t.IsTcpClient).Select(TcpEndpointKey),
+                (held ?? Enumerable.Empty<ComLayer.Tunnel>()).Where(t => t != null && t.IsTcpClient()).Select(TcpEndpointKey),
                 StringComparer.OrdinalIgnoreCase);
 
             return (configured ?? Enumerable.Empty<ComLayer.Tunnel>())
-                .Where(t => t != null && t.IsTcpClient)
+                .Where(t => t != null && t.IsTcpClient())
                 .GroupBy(TcpEndpointKey, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .Where(t => !heldEndpoints.Contains(TcpEndpointKey(t)))

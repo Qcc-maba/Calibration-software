@@ -43,10 +43,13 @@ namespace Maba.VCT.ComLayer
         public int TcpClientPort { get; set; } = 5025;
         public int TcpConnectTimeoutMs { get; set; } = 3000;
 
-        /// <summary>True when this tunnel connects out to a network instrument.</summary>
-        public bool IsTcpClient
+        /// <summary>
+        /// True when this tunnel connects out to a network instrument. A method, not a property: VCTSettings saves the
+        /// tunnels back to VCT.json on every load, and a property would be written into every station's file.
+        /// </summary>
+        public bool IsTcpClient()
         {
-            get { return !string.IsNullOrWhiteSpace(TcpClientAddress); }
+            return !string.IsNullOrWhiteSpace(TcpClientAddress);
         }
 
         #endregion
