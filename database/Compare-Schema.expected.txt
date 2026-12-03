@@ -243,3 +243,12 @@ BODIES      | DIFFERS    | dbo.EditEquipmentRecord                              
 BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-1019 one call saves each range of a merged device + range dates, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetAllCalibrationDevices                         | MBA-1019 RangesJson column, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  | MBA-1019 RangesJson column (file added to the repo), not deployed to PROD yet
+
+# ---- MBA-984 billing cycles per chamber line: on STAGE 2026-12-03, not on PROD yet ----
+# Order: database/schema/dbo.OrderDetailsItems.BillingCycles.sql, then dbo.GetOrderDetailsDevices and
+# dbo.SetReportDisplayOptions, then database/tests/Test-BillingCycles.sql. Delete this block when deployed.
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.BillingCycles                 | MBA-984, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         | MBA-984 count between 0 and 1000, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 @BillingCycles + @ShouldResetBillingCycles, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
