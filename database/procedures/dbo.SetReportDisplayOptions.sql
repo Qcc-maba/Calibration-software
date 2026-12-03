@@ -15,7 +15,7 @@
     OrderDetailsItemId alone is not unique (STAGE item 112 sits on order lines 54 and 163, 16/11).
 
     @ShouldShowPercentOfSpec   1 / 0 sets it; NULL leaves the stored value as it is.
-    @BillingCycles             a number (0 or more) sets it; NULL leaves the stored value as it is.
+    @BillingCycles             a number (0 to 1000) sets it; NULL leaves the stored value as it is.
     @ShouldResetBillingCycles  1 = back to "same as the report" (stores NULL). NULL alone cannot say
                                that, because NULL already means "keep". Not together with a number.
 
@@ -57,6 +57,9 @@ BEGIN
         THROW 51000, 'Give either a billing cycle count or a reset, not both.', 1;
     IF @BillingCycles < 0
         THROW 51000, 'The billing cycles cannot be negative.', 1;
+    /* the app's MAX_BILLING_CYCLES; a typo (5000 for 50) must not become a billing number */
+    IF @BillingCycles > 1000
+        THROW 51000, 'The billing cycles cannot be more than 1000.', 1;
 
     DECLARE @UserId INT, @IsActive BIT, @UserRoleId INT;
     SELECT TOP (1) @UserId = ID, @IsActive = IsActive, @UserRoleId = UserRoleId
@@ -69,13 +72,18 @@ BEGIN
     IF ISNULL(@IsActive, 0) = 0
         THROW 51000, 'Inactive user.', 1;
 
+    /* The checks below must see the row the UPDATE writes: without the lock, a report signed (or
+       a value saved by someone else) between this read and the UPDATE would slip past them. Any
+       THROW rolls the transaction back (XACT_ABORT ON). */
+    BEGIN TRANSACTION;
+
     DECLARE @Current BIT, @CurrentBilling INT, @MainId INT, @SecondId INT, @LockedDate DATETIME2(0);
     SELECT @Current        = ShouldShowPercentOfSpec,
            @CurrentBilling = BillingCycles,
            @MainId         = MainCalibratorId,
            @SecondId       = SecondCalibratorId,
            @LockedDate     = RemarksLockedDate
-    FROM dbo.OrderDetailsItems
+    FROM dbo.OrderDetailsItems WITH (UPDLOCK, HOLDLOCK)
     WHERE OrderDetailId = @OrderDetailId
       AND OrderDetailsItemId = @OrderDetailsItemId
       AND IsDeleted = 0;
@@ -117,6 +125,8 @@ BEGIN
         WHERE OrderDetailId = @OrderDetailId
           AND OrderDetailsItemId = @OrderDetailsItemId
           AND IsDeleted = 0;
+
+    COMMIT TRANSACTION;
 
     SELECT OrderDetailId,
            OrderDetailsItemId,

@@ -15,7 +15,7 @@
 */
 SET NOCOUNT ON;
 
-DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(70), Actual NVARCHAR(200),
+DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(100), Actual NVARCHAR(200),
                     Result NVARCHAR(10));
 
 DROP TABLE IF EXISTS #R;
@@ -59,8 +59,8 @@ SELECT @V = CONCAT(TYPE_NAME(c.user_type_id), ' nullable=', c.is_nullable, ' che
 FROM sys.columns AS c
 LEFT JOIN sys.check_constraints AS cc ON cc.parent_object_id = c.object_id AND cc.parent_column_id = c.column_id
 WHERE c.object_id = OBJECT_ID('dbo.OrderDetailsItems') AND c.name = 'BillingCycles';
-INSERT @Out SELECT N'column is a nullable int, never negative', N'int nullable=1 check=([BillingCycles]>=(0))', @V,
-       CASE WHEN @V = N'int nullable=1 check=([BillingCycles]>=(0))' THEN N'PASS' ELSE N'FAIL' END;
+INSERT @Out SELECT N'column is a nullable int, 0 to 1000', N'int nullable=1 check=([BillingCycles]>=(0) AND [BillingCycles]<=(1000))', @V,
+       CASE WHEN @V = N'int nullable=1 check=([BillingCycles]>=(0) AND [BillingCycles]<=(1000))' THEN N'PASS' ELSE N'FAIL' END;
 
 INSERT @Out SELECT N'no line has a value before anyone sets one', N'0',
        (SELECT CAST(COUNT(*) AS NVARCHAR(20)) FROM dbo.OrderDetailsItems WHERE BillingCycles IS NOT NULL),
@@ -77,7 +77,10 @@ INSERT @Out SELECT N'GetOrderDetailsDevices returns it as a nullable int', N'Bil
 IF @Head IS NOT NULL AND @Item IS NOT NULL
 BEGIN
     /* ---- department head: writes, rolled back ----------------------------------------------- */
+    /* TRY/CATCH so an unexpected error (wrong deploy order, a refusal) still ends in the PASS/FAIL
+       table, with the step that failed, instead of a bare error */
     DECLARE @Updated DATETIME;
+    BEGIN TRY
     BEGIN TRANSACTION;
 
         SELECT @Updated = UpdatedDate FROM dbo.OrderDetailsItems WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
@@ -155,6 +158,14 @@ BEGIN
         DELETE #R;
 
     ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        DELETE #R;
+        INSERT @Out SELECT N'department head block ran without an error', N'no error',
+               CONCAT('after "', (SELECT TOP (1) Test FROM @Out ORDER BY Seq DESC), '": ', @Err), N'FAIL';
+    END CATCH;
 
     /* ---- super admin ------------------------------------------------------------------------- */
     IF @Admin IS NULL
@@ -244,6 +255,50 @@ BEGIN
     END CATCH;
     INSERT @Out SELECT N'a negative count is refused', N'The billing cycles cannot be negative.', @Err,
            CASE WHEN @Err = N'The billing cycles cannot be negative.' THEN N'PASS' ELSE N'FAIL' END;
+
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        INSERT #R EXEC dbo.SetReportDisplayOptions @Head, @Od, @Item, NULL, 1001;
+        ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    END CATCH;
+    INSERT @Out SELECT N'more than 1000 is refused', N'The billing cycles cannot be more than 1000.', @Err,
+           CASE WHEN @Err = N'The billing cycles cannot be more than 1000.' THEN N'PASS' ELSE N'FAIL' END;
+
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        INSERT #R EXEC dbo.SetReportDisplayOptions @Head, @Od, @Item, NULL, 1000;
+        INSERT @Out SELECT N'1000 itself is accepted', N'1000 Updated', CONCAT(BillingCycles, ' ', Outcome),
+               CASE WHEN BillingCycles = 1000 AND Outcome = N'Updated' THEN N'PASS' ELSE N'FAIL' END
+        FROM #R;
+        DELETE #R;
+        ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        DELETE #R;
+        INSERT @Out SELECT N'1000 itself is accepted', N'1000 Updated', @Err, N'FAIL';
+    END CATCH;
+
+    /* the CHECK alone, past the procedure: a direct write of 1001 is refused by the column */
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET BillingCycles = 1001 WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    END CATCH;
+    INSERT @Out SELECT N'the column itself refuses 1001', N'CHECK constraint conflict', LEFT(@Err, 120),
+           CASE WHEN @Err LIKE N'%CK_OrderDetailsItems_BillingCycles%' THEN N'PASS' ELSE N'FAIL' END;
 
     SET @Err = NULL;
     BEGIN TRY
