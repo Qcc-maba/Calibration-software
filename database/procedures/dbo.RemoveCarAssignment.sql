@@ -17,12 +17,12 @@
 --      The local STAGE copy holds 13 repeated "You've been unassigned" notifications.
 --   3. Notify whom was removed. The list was read before the transaction and could differ
 --      from the rows the UPDATE changed; it now comes from the UPDATE's OUTPUT.
+--   4. A person's last row on the order goes back on no car instead of being deleted (PR #91).
 --
 -- Side effects worth knowing (unchanged, see MBA-1046):
---   - The calibrator and equipment rows of that order, car and day are soft-deleted too.
---     dbo.AssignCarToOrder on the same car and day afterwards restores the car, but
---     restores calibrators and equipment only by copying them from another active day of
---     the same order on the same car. For a one-day order nothing is copied back.
+--   - The calibrator and equipment rows of that order, car and day leave the day too: deleted
+--     when the person or device has another live row on the order, otherwise put back on no
+--     car (change 4), where the next dbo.AssignCarToOrder adopts them.
 --   - Every calibrator removed gets a "You've been unassigned" notification, including
 --     when the app removes a day only to write it again.
 --
@@ -56,16 +56,35 @@ BEGIN
 	CalibratorId INT
 	)
 
+	/* MBA-1046 (CS PR #91): a calibrator or device whose LAST live row on the order is on this
+	   car-day is not deleted but put back on no car: removing a car takes them off that day, not
+	   off the order. dbo.AssignCarToOrder adopts a no-car row onto the next car-day, so a removal
+	   followed by a new car (app PR #235's edit) brings them back. Of several rows of one person
+	   on this car-day, only the first is kept. Every row taken off the day is notified, as before. */
+	DECLARE @Plan TABLE (Id INT PRIMARY KEY, Keep BIT);
+
 	BEGIN TRY
 		BEGIN TRANSACTION
 
-			UPDATE [dbo].[CalibratorsToWorkPlan]
-			SET IsDeleted = 1,
+			INSERT @Plan (Id, Keep)
+			SELECT ca.CalibratorsToWorkPlanId,
+			       IIF(ROW_NUMBER() OVER (PARTITION BY ca.CalibratorId ORDER BY ca.CalibratorsToWorkPlanId) = 1
+			           AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as other
+			                           WHERE other.OrderWorkPlanId = @OrderWorkPlanId AND other.CalibratorId = ca.CalibratorId
+			                             AND other.IsDeleted = 0
+			                             AND NOT (other.CarId = @CarId AND other.AssigmentDate = @AssigmentDate)), 1, 0)
+			FROM [dbo].[CalibratorsToWorkPlan] as ca
+			WHERE ca.OrderWorkPlanId = @OrderWorkPlanId AND ca.CarId = @CarId AND ca.AssigmentDate = @AssigmentDate
+				AND ca.IsDeleted = 0
+
+			UPDATE ca
+			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
+				CarId = IIF(p.Keep = 1, NULL, ca.CarId),
 			    UpdatedDate = GETDATE(),
 				UpdateUserID = @LoggedInUserId
 			OUTPUT inserted.CalibratorId INTO @Removed(CalibratorId)
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarId AND AssigmentDate = @AssigmentDate
-				AND IsDeleted = 0
+			FROM [dbo].[CalibratorsToWorkPlan] as ca
+			JOIN @Plan as p ON p.Id = ca.CalibratorsToWorkPlanId
 
 			UPDATE [dbo].[CarsToOrder]
 			SET IsDeleted = 1,
@@ -74,12 +93,26 @@ BEGIN
 			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarId AND AssignDate = @AssigmentDate
 				AND IsDeleted = 0
 
-			UPDATE [dbo].[MeasurementDevicesToOrderHeaders]
-			SET IsDeleted = 1,
+			DELETE @Plan
+
+			INSERT @Plan (Id, Keep)
+			SELECT md.MeasurementDevicesToOrderHeadersId,
+			       IIF(ROW_NUMBER() OVER (PARTITION BY md.MeasurementDeviceId ORDER BY md.MeasurementDevicesToOrderHeadersId) = 1
+			           AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as other
+			                           WHERE other.OrderWorkPlanId = @OrderWorkPlanId AND other.MeasurementDeviceId = md.MeasurementDeviceId
+			                             AND other.IsDeleted = 0
+			                             AND NOT (other.CarId = @CarId AND other.AssigmentDate = @AssigmentDate)), 1, 0)
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+			WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId = @CarId AND md.AssigmentDate = @AssigmentDate
+				AND md.IsDeleted = 0
+
+			UPDATE md
+			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
+				CarId = IIF(p.Keep = 1, NULL, md.CarId),
 				UpdatedDate = GETDATE(),
 				UpdateUserID = @LoggedInUserId
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarId AND AssigmentDate = @AssigmentDate
-				AND IsDeleted = 0
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+			JOIN @Plan as p ON p.Id = md.MeasurementDevicesToOrderHeadersId
 
 			INSERT INTO [dbo].[CalibratorNotifications]
 					([CalibratorId]

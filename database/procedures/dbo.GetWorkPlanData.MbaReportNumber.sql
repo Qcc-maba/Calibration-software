@@ -273,18 +273,20 @@ BEGIN
 			DROP TABLE IF EXISTS #FilterExternalOrdersForCalibrator
 			CREATE TABLE #FilterExternalOrdersForCalibrator
 			(
-			[OrderWorkPlanId] INT
+			[OrderWorkPlanId] INT,
+			[FirstCarDay] DATE   -- MBA-1046: the first car-day in the range that qualified the order
 			)
-			/* MBA-1046: the work diary ("כיולי חוץ" -> "יומן עבודה") is driven by the CAR day.
+			/* MBA-1046: the work diary (external calibrations -> work diary) is driven by the CAR day.
 			   An order is in the week when it has a live car day in the range and a live
 			   calibrator row (the logged-in calibrator's, or anyone's for staff) that rides that
-			   car on that day, or is not on any car yet. dbo.AssignCalibratorsToOrder writes a
+			   car on that day, or is on the order with no car yet and rides no other car that day.
+			   dbo.AssignCalibratorsToOrder writes a
 			   calibrator with the order's start date and no car, and dbo.AssignCarToOrder did
 			   not adopt such a row, so the old rule "calibrator date = car date" dropped the
 			   order whenever the two dates differed (LA26104798: calibrator 08.11, car 11.11).
 			   The old rule also counted soft-deleted calibrator rows. */
-			INSERT #FilterExternalOrdersForCalibrator([OrderWorkPlanId])
-			SELECT DISTINCT c.OrderWorkPlanId
+			INSERT #FilterExternalOrdersForCalibrator([OrderWorkPlanId], [FirstCarDay])
+			SELECT c.OrderWorkPlanId, MIN(CAST(c.AssignDate AS DATE))
 			FROM [dbo].[CarsToOrder] as c
 			WHERE c.IsDeleted = 0
 			AND c.AssignDate >= @DateFrom AND c.AssignDate <= @DateTo
@@ -293,7 +295,13 @@ BEGIN
 				WHERE cal.OrderWorkPlanId = c.OrderWorkPlanId
 				AND cal.IsDeleted = 0
 				AND (cal.CalibratorId = @LoggedInUserId OR @SourceId IS NULL)
-				AND ((cal.CarId = c.CarId AND cal.AssigmentDate = c.AssignDate) OR cal.CarId IS NULL))
+				AND ((cal.CarId = c.CarId AND cal.AssigmentDate = c.AssignDate)
+				     /* on the order with no car yet, and not riding another car that day */
+				     OR (cal.CarId IS NULL
+				         AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
+				                         WHERE busy.CalibratorId = cal.CalibratorId AND busy.AssigmentDate = c.AssignDate
+				                           AND busy.CarId IS NOT NULL AND busy.CarId <> c.CarId AND busy.IsDeleted = 0))))
+			GROUP BY c.OrderWorkPlanId
 		END
 
 	DROP TABLE IF EXISTS #AssignedCalibrators
@@ -458,12 +466,15 @@ BEGIN
 		/* MBA-1046: the work diary files an order under PlacementDate, so for a multi-day order
 		   it must be the first car day INSIDE the week, not the order's first day overall: an
 		   order running 11.11 and 18.11 was in the week of 18.11 but placed on 11.11, outside
-		   the grid. Cars still lists every car of the order, as before. */
+		   the grid. For a calibrator it is the first car-day in the week that THEY are on (the
+		   filter's FirstCarDay), not another car's day. Cars still lists every car of the order. */
 		INSERT INTO #CarsAndPlacement (OrderWorkPlanId, Cars, PlacementDate)
 		SELECT co.OrderWorkPlanId, STRING_AGG(CAST(co.CarId as NVARCHAR(MAX)),','),
-		       CONVERT(NVARCHAR(19), COALESCE(MIN(CASE WHEN co.[AssignDate] >= @DateFrom AND co.[AssignDate] <= @DateTo THEN co.AssignDate END),
+		       CONVERT(NVARCHAR(19), COALESCE(CAST(MIN(f.FirstCarDay) AS DATETIME2(0)),
+		                                      MIN(CASE WHEN co.[AssignDate] >= @DateFrom AND co.[AssignDate] <= @DateTo THEN co.AssignDate END),
 		                                      MIN(co.AssignDate)), 120)
 		FROM [dbo].[CarsToOrder] as co
+		LEFT JOIN #FilterExternalOrdersForCalibrator as f ON f.OrderWorkPlanId = co.OrderWorkPlanId
 		WHERE co.IsDeleted = 0
 		GROUP BY co.OrderWorkPlanId;
 	END

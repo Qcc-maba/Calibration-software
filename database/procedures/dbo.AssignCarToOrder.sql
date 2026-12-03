@@ -143,22 +143,40 @@ BEGIN TRY
 		   1. Adopt the rows that are on no car yet. dbo.AssignCalibratorsToOrder writes a
 		      calibrator with the order's start date and no car, so the old test "CarId and
 		      AssigmentDate both NULL" never matched one (STAGE 2026-12-03: 0 such rows, but
-		      17 calibrator and 8 equipment rows with a date and no car). A row whose person or
-		      device is already on this car-day is left alone, so nobody is listed twice.
+		      17 calibrator and 8 equipment rows with a date and no car). A no-car row means "on the
+		      order, not on a car yet" (MBA-1046 decision, CS PR #91). One row per person or device
+		      is adopted; their other no-car rows are dropped once they are on this car-day.
 		   2. If nothing is on this car-day after that, copy the set of the order's earliest
 		      day on this car, as before; failing that, the earliest day on any car. The second
 		      source is new: an order moved to a car it never used came out with no calibrator,
 		      and so was missing from the work diary. Rows on another car on the SAME day are
-		      never a source, and nobody already on another car that day is copied, because a
-		      calibrator rides one car a day. */
-		UPDATE md
+		      never a source, and no calibrator or device already on another car that day is
+		      moved or copied, because each rides one car a day. */
+		;WITH nocar AS (
+			SELECT md.*, ROW_NUMBER() OVER (PARTITION BY md.MeasurementDeviceId ORDER BY md.MeasurementDevicesToOrderHeadersId) AS rn
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+			WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0)
+		UPDATE nocar
 		SET CarId = @CarID,
 			AssigmentDate = @Date
-		FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
-		WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0
+		WHERE rn = 1
 			AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as x
 			                WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
-			                  AND x.IsDeleted = 0 AND x.MeasurementDeviceId = md.MeasurementDeviceId)
+			                  AND x.IsDeleted = 0 AND x.MeasurementDeviceId = nocar.MeasurementDeviceId)
+			AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as busy
+			                WHERE busy.MeasurementDeviceId = nocar.MeasurementDeviceId AND busy.AssigmentDate = @Date
+			                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+
+		/* A device now on this car-day needs no order-level row any more: drop its other no-car rows. */
+		UPDATE md
+		SET IsDeleted = 1,
+			UpdatedDate = GETDATE(),
+			UpdateUserID = @LoggedInUserId
+		FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+		WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0
+			AND EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as x
+			            WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			              AND x.IsDeleted = 0 AND x.MeasurementDeviceId = md.MeasurementDeviceId)
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[MeasurementDevicesToOrderHeaders]
@@ -170,26 +188,44 @@ BEGIN TRY
 
 			SELECT TOP 1 WITH TIES
 					@OrderWorkPlanId,
-					[MeasurementDeviceId],
+					src.[MeasurementDeviceId],
 					@LoggedInUserId,
 					@Date,
 					@CarID
-			FROM [dbo].[MeasurementDevicesToOrderHeaders]
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NOT NULL AND IsDeleted = 0
-				AND NOT (AssigmentDate = @Date AND CarId <> @CarID)
-			ORDER BY IIF(CarId = @CarID, 0, 1), AssigmentDate, CarId
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as src
+			WHERE src.OrderWorkPlanId = @OrderWorkPlanId AND src.CarId IS NOT NULL AND src.IsDeleted = 0
+				AND NOT (src.AssigmentDate = @Date AND src.CarId <> @CarID)
+				/* nor a device already riding another car that day, on any order */
+				AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as busy
+				                WHERE busy.MeasurementDeviceId = src.MeasurementDeviceId AND busy.AssigmentDate = @Date
+				                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+			ORDER BY IIF(src.CarId = @CarID, 0, 1), src.AssigmentDate, src.CarId
 
-		UPDATE cal
+		;WITH nocar AS (
+			SELECT cal.*, ROW_NUMBER() OVER (PARTITION BY cal.CalibratorId ORDER BY cal.CalibratorsToWorkPlanId) AS rn
+			FROM [dbo].[CalibratorsToWorkPlan] as cal
+			WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0)
+		UPDATE nocar
 		SET CarId = @CarID,
 			AssigmentDate = @Date
-		FROM [dbo].[CalibratorsToWorkPlan] as cal
-		WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0
+		WHERE rn = 1
 			AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as x
 			                WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
-			                  AND x.IsDeleted = 0 AND x.CalibratorId = cal.CalibratorId)
+			                  AND x.IsDeleted = 0 AND x.CalibratorId = nocar.CalibratorId)
 			AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
-			                WHERE busy.CalibratorId = cal.CalibratorId AND busy.AssigmentDate = @Date
+			                WHERE busy.CalibratorId = nocar.CalibratorId AND busy.AssigmentDate = @Date
 			                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+
+		/* A calibrator now on this car-day needs no order-level row any more: drop the other no-car rows. */
+		UPDATE cal
+		SET IsDeleted = 1,
+			UpdatedDate = GETDATE(),
+			UpdateUserID = @LoggedInUserId
+		FROM [dbo].[CalibratorsToWorkPlan] as cal
+		WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0
+			AND EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as x
+			            WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			              AND x.IsDeleted = 0 AND x.CalibratorId = cal.CalibratorId)
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[CalibratorsToWorkPlan]
