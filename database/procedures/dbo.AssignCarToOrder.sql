@@ -103,15 +103,6 @@ SELECT
     @part3db = MAX(CASE WHEN QuarterId = 3 THEN 1 ELSE NULL END)
 FROM #QuartersOfDay;
 
-SELECT  @part0db =  COALESCE(@part0db,AssignQuater0),
-		@part1db =  COALESCE(@part1db,AssignQuater1),
-		@part2db =  COALESCE(@part2db,AssignQuater2),
-		@part3db =  COALESCE(@part3db,AssignQuater3),
-		@exists = 1
-FROM [dbo].[CarsToOrder] as cto
-WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
-		AND cto.AssignDate = @Date AND cto.IsDeleted = 0
-
 BEGIN TRY
 	BEGIN TRAN
 		/* MBA-1046 (CS PR #91): one writer at a time per order. The calibrators dialog fires one call
@@ -124,6 +115,18 @@ BEGIN TRY
 		EXEC @OrderLockResult = sys.sp_getapplock @Resource = @OrderLock, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 30000;
 		IF @OrderLockResult < 0
 		    THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
+
+		/* Read the car-day under the lock (PR #91 re-check): read before it, two calls for a car-day
+		   that did not exist yet both saw none, and the second inserted a duplicate CarsToOrder row
+		   after waiting - e.g. a client retry overlapping an aborted call still running here. */
+		SELECT  @part0db =  COALESCE(@part0db,AssignQuater0),
+				@part1db =  COALESCE(@part1db,AssignQuater1),
+				@part2db =  COALESCE(@part2db,AssignQuater2),
+				@part3db =  COALESCE(@part3db,AssignQuater3),
+				@exists = 1
+		FROM [dbo].[CarsToOrder] as cto
+		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
+				AND cto.AssignDate = @Date AND cto.IsDeleted = 0
 
 		IF @exists IS NULL
 
