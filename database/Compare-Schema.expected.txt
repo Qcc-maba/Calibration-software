@@ -252,3 +252,11 @@ CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         |
 ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 @BillingCycles + @ShouldResetBillingCycles, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
+
+# ---- MBA-1046 car assignment writes + work diary: STAGE ahead of PROD (STATUS item 34) ----
+# CS PR #90 (on STAGE 2026-12-03): AssignCarToOrder, RemoveCarAssignment. The follow-up branch
+# MBA-1046-work-diary-missing-assignments changes AssignCarToOrder again and GetWorkPlanData, and adds
+# data/Repair-CarDaysWithoutCalibrator.sql. Delete this block in the change that deploys them to PROD.
+BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
