@@ -114,6 +114,17 @@ WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
 
 BEGIN TRY
 	BEGIN TRAN
+		/* MBA-1046 (CS PR #91): one writer at a time per order. The calibrators dialog fires one call
+		per car and date at once (Promise.all), and AssignCarToOrder / RemoveCarAssignment /
+		AssignCalibratorsToOrder all decide "does this person already have a live row?" before they
+		write; two concurrent calls could both answer no and both insert. The lock is released at
+		COMMIT or ROLLBACK. */
+		DECLARE @OrderLock NVARCHAR(255) = CONCAT(N'MBA1046.OrderAssignment.', @OrderWorkPlanId);
+		DECLARE @OrderLockResult INT;
+		EXEC @OrderLockResult = sys.sp_getapplock @Resource = @OrderLock, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 30000;
+		IF @OrderLockResult < 0
+		    THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
+
 		IF @exists IS NULL
 
 		INSERT [dbo].[CarsToOrder](CarId,OrderWorkPlanId,AssignDate,AssignQuater0,AssignQuater1,AssignQuater2,AssignQuater3,UpdateUserID)

@@ -65,6 +65,17 @@ BEGIN
 
 	BEGIN TRY
 		BEGIN TRANSACTION
+			/* MBA-1046 (CS PR #91): one writer at a time per order. The calibrators dialog fires one call
+			per car and date at once (Promise.all), and AssignCarToOrder / RemoveCarAssignment /
+			AssignCalibratorsToOrder all decide "does this person already have a live row?" before they
+			write; two concurrent calls could both answer no and both insert. The lock is released at
+			COMMIT or ROLLBACK. */
+			DECLARE @OrderLock NVARCHAR(255) = CONCAT(N'MBA1046.OrderAssignment.', @OrderWorkPlanId);
+			DECLARE @OrderLockResult INT;
+			EXEC @OrderLockResult = sys.sp_getapplock @Resource = @OrderLock, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 30000;
+			IF @OrderLockResult < 0
+			    THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
+
 
 			INSERT @Plan (Id, Keep)
 			SELECT ca.CalibratorsToWorkPlanId,
@@ -72,7 +83,7 @@ BEGIN
 			           AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as other
 			                           WHERE other.OrderWorkPlanId = @OrderWorkPlanId AND other.CalibratorId = ca.CalibratorId
 			                             AND other.IsDeleted = 0
-			                             AND NOT (other.CarId = @CarId AND other.AssigmentDate = @AssigmentDate)), 1, 0)
+			                             AND (other.CarId IS NULL OR other.CarId <> @CarId OR other.AssigmentDate <> @AssigmentDate)), 1, 0)
 			FROM [dbo].[CalibratorsToWorkPlan] as ca
 			WHERE ca.OrderWorkPlanId = @OrderWorkPlanId AND ca.CarId = @CarId AND ca.AssigmentDate = @AssigmentDate
 				AND ca.IsDeleted = 0
@@ -101,7 +112,7 @@ BEGIN
 			           AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as other
 			                           WHERE other.OrderWorkPlanId = @OrderWorkPlanId AND other.MeasurementDeviceId = md.MeasurementDeviceId
 			                             AND other.IsDeleted = 0
-			                             AND NOT (other.CarId = @CarId AND other.AssigmentDate = @AssigmentDate)), 1, 0)
+			                             AND (other.CarId IS NULL OR other.CarId <> @CarId OR other.AssigmentDate <> @AssigmentDate)), 1, 0)
 			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
 			WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId = @CarId AND md.AssigmentDate = @AssigmentDate
 				AND md.IsDeleted = 0
