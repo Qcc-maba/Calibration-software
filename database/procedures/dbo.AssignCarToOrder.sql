@@ -27,17 +27,23 @@
 --              exec dbo.AssignCarToOrder @CarID, @OrderNumber, @Date, @QuartersOfDay, @LoggedInUserEmail
 --
 -- NOTES FOR REVIEW:
---   1. The whole write is wrapped in BEGIN TRY / BEGIN CATCH with a bare ROLLBACK and an
---      EMPTY catch body. Any failure is therefore SILENTLY SWALLOWED: the transaction
---      rolls back but the caller (tRPC mutation) still sees success. Preserved as-is to
---      match the deployed behavior — reviewer should decide whether to re-THROW so the
---      app can surface save failures to the coordinator.
+--   1. Errors reach the caller (MBA-862, MBA-1046). The original CATCH rolled back and
+--      returned nothing, so a failed save came back to the app as success and the
+--      coordinator saw the assignment vanish with no error (MBA-1046). The CATCH now
+--      rolls back and re-THROWs. SET XACT_ABORT ON makes any error inside the
+--      transaction doom it, so no statement after a failed one can commit. The
+--      re-THROW was committed in August (37e87a5) but never reached STAGE: on
+--      2026-12-03 STAGE still had the silent CATCH (modify_date 2026-08-31 09:10).
 --   2. The quarter guard `SUM(QuarterId) > 6` is only a coarse sanity check (0+1+2+3 = 6),
 --      so it never rejects a legitimate full-day selection but also does not validate that
 --      values are strictly within {0,1,2,3}. Preserved from the original.
 --   3. On UPDATE the quarter columns are set from COALESCE(new, existing), i.e. quarters
 --      are additive/merge-only — this SP cannot CLEAR a previously-set quarter (that path
 --      is handled by dbo.RemoveCarAssignment / MBA-567). Confirm this is intended.
+--   4. The placeholder back-fill UPDATEs (CarId and AssigmentDate both NULL) touch live
+--      rows only (MBA-1046). Their IF EXISTS guard already filtered IsDeleted = 0, but the
+--      UPDATE did not, so a deleted placeholder would have been moved onto this car-day
+--      too. No such row exists on the local STAGE copy (2026-12-03); latent, not live.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @CarID INT,
@@ -49,6 +55,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 
 AS
 BEGIN
+SET XACT_ABORT ON;
 
 DECLARE @LoggedInUserId INT
 DECLARE @SourceId TINYINT
@@ -136,7 +143,7 @@ BEGIN TRY
 			UPDATE [dbo].[MeasurementDevicesToOrderHeaders]
 			SET CarId = @CarID,
 				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[MeasurementDevicesToOrderHeaders]
@@ -160,7 +167,7 @@ BEGIN TRY
 			UPDATE [dbo].[CalibratorsToWorkPlan]
 			SET CarId = @CarID,
 				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[CalibratorsToWorkPlan]
