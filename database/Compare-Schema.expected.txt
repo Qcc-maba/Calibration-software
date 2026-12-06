@@ -258,6 +258,7 @@ BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          |
 # MBA-1046-work-diary-missing-assignments (PR #91) changes AssignCarToOrder and RemoveCarAssignment again,
 # AssignCalibratorsToOrder and GetWorkPlanData, and adds
 # data/Repair-CarDaysWithoutCalibrator.sql. Delete this block in the change that deploys them to PROD.
+ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 new optional @ReplaceQuarters (exact time-slot set); not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
