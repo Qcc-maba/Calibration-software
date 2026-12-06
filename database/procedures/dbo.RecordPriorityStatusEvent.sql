@@ -234,9 +234,28 @@ BEGIN
                 THEN 'RepeatedWithinWindow'
         END;
 
+    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it
+       from the device's status as the summary screen set it, now: the validator moves the device on
+       later, and the sender may run minutes after. H1 / H2 repeat the conclusion of the report they
+       sign, as the workstations do. By status name: the ids differ between STAGE and PROD. */
+    DECLARE @Conclusion VARCHAR(16) = NULL;
+    IF @Reason IS NULL AND @Code IN ('GR', 'UG')
+        SELECT @Conclusion = CASE s.StatusDescriptionENG
+                                 WHEN 'TestedMetTheStandard'         THEN '99'
+                                 WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
+                                 WHEN 'CannotBeDetermined'           THEN '39'
+                             END
+        FROM dbo.OrderDetailsItems AS i
+        JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId
+        WHERE i.OrderDetailsItemId = @OrderDetailsItemId;
+    ELSE IF @Reason IS NULL AND @Code IN ('H1', 'H2')
+        SET @Conclusion = (SELECT TOP (1) Conclusion FROM dbo.PriorityStatusOutbox
+                           WHERE Doc = @Doc AND State <> 'Refused' AND StatusCode IN ('GR', 'UG')
+                           ORDER BY OutboxId DESC);
+
     INSERT INTO dbo.PriorityStatusOutbox
         (Doc, StatusCode, EventKey, State, Reason, OrderDetailsItemId, MbaReportNumber,
-         UpdateReportNumber, UserId, EventAt)
+         UpdateReportNumber, UserId, EventAt, Conclusion)
     VALUES
         (@Doc, @Code, @Key,
          CASE WHEN @Reason IS NOT NULL THEN 'Refused'
@@ -246,7 +265,7 @@ BEGIN
          END,
          @Reason, @OrderDetailsItemId, @Mba,
          NULLIF(LTRIM(RTRIM(@UpdateReportNumber)), N''), @UserId,
-         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))));
+         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))), @Conclusion);
 
     SET @OutboxId = SCOPE_IDENTITY();
 

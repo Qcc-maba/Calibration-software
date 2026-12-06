@@ -81,6 +81,15 @@ IF COL_LENGTH('dbo.PriorityStatusOutbox', 'AnsweredAt') IS NULL
     ALTER TABLE dbo.PriorityStatusOutbox ADD AnsweredAt DATETIME2(3) NULL;
 GO
 
+/* The calibration conclusion sent to Priority as MBA_STATUSNAME: a Priority customer number that
+   Priority uses as a conclusion code (99 meets the specification, 37 does not, 39 cannot be
+   determined). Taken from the device's status when GR / UG is recorded, and carried on to the H1 /
+   H2 after it, as the workstations do. NULL = none known; sent as ''. See
+   dbo.RecordPriorityStatusEvent. Values 38, 40 and 45 wait for MBA-1074. */
+IF COL_LENGTH('dbo.PriorityStatusOutbox', 'Conclusion') IS NULL
+    ALTER TABLE dbo.PriorityStatusOutbox ADD Conclusion VARCHAR(16) NULL;
+GO
+
 /* The sender's two queues: what to send, and what is waiting for Priority's answer. */
 IF NOT EXISTS (SELECT 1 FROM sys.indexes
                WHERE name = 'IX_PriorityStatusOutbox_Sending'

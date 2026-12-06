@@ -17,7 +17,8 @@
                  (received, not yet calibrated): the app may open it.
       @ItemMaba  a device whose Doc already has calibration-software steps (MABA 2000 owns it).
       @ItemNoDoc a device with no Doc yet.
-      @Item3     a third received, not yet calibrated Doc, for Send mode and the repeat window (9).
+      @Item3     a third received, not yet calibrated Doc, for Send mode and the repeat window (9),
+                 and the calibration conclusion taken from its device status (10).
 */
 SET NOCOUNT ON;
 
@@ -234,6 +235,11 @@ BEGIN
                CONCAT(State, N' ', Reason), CASE WHEN State = 'ReportOnly' THEN N'PASS' ELSE N'FAIL' END FROM #R ORDER BY Seq DESC;
     END
 
+    /* The summary screen's verdict, as the device status (by name: the ids differ between servers). */
+    UPDATE dbo.OrderDetailsItems
+    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard')
+    WHERE OrderDetailsItemId = @Item3;
+
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'AC', @EventKey = N's:ac', @UserId = @U1;
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'GR', @EventKey = N's:gr:1', @UserId = @U1;
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'CD', @EventKey = N's:gr:1', @UserId = @U1;
@@ -243,6 +249,14 @@ BEGIN
            CASE WHEN SUM(CASE WHEN State = 'Pending' THEN 1 ELSE 0 END) = 4 THEN N'PASS' ELSE N'FAIL' END
     FROM (SELECT TOP 4 State FROM #R ORDER BY Seq DESC) AS t;
 
+    /* The conclusion: GR takes it from the device status, H1 repeats it, AC and CD carry none. */
+    INSERT @Out SELECT N'10 conclusion', N'met the standard: GR 99, H1 99, AC and CD none', N'AC- GR99 CD- H199',
+           STRING_AGG(CONCAT(o.StatusCode, ISNULL(o.Conclusion, '-')), ' ') WITHIN GROUP (ORDER BY o.OutboxId),
+           CASE WHEN STRING_AGG(CONCAT(o.StatusCode, ISNULL(o.Conclusion, '-')), ' ') WITHIN GROUP (ORDER BY o.OutboxId)
+                     = 'AC- GR99 CD- H199' THEN N'PASS' ELSE N'FAIL' END
+    FROM dbo.PriorityStatusOutbox AS o
+    WHERE o.OutboxId IN (SELECT TOP 4 OutboxId FROM #R ORDER BY Seq DESC);
+
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'GR', @EventKey = N's:gr:2', @UserId = @U1;
     INSERT @Out SELECT TOP 1 N'9 send', N'the same user''s second Send at once: GR refused', N'RepeatedWithinWindow', Reason,
            CASE WHEN Reason = 'RepeatedWithinWindow' THEN N'PASS' ELSE N'FAIL' END FROM #R ORDER BY Seq DESC;
@@ -251,11 +265,43 @@ BEGIN
            CASE WHEN Reason = 'H1WithoutReport' THEN N'PASS' ELSE N'FAIL' END FROM #R ORDER BY Seq DESC;
 
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'HR', @EventKey = N's:hr:1', @UserId = @U2;
+    /* Recalibrated after the rejection: now it fails. */
+    UPDATE dbo.OrderDetailsItems
+    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedDidn''tMeetTheStandards')
+    WHERE OrderDetailsItemId = @Item3;
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'GR', @EventKey = N's:gr:3', @UserId = @U1;
     INSERT @Out SELECT N'9 send', N'rejected, then regenerated at once: a real second GR', N'2 x Pending',
            CONCAT(SUM(CASE WHEN State = 'Pending' THEN 1 ELSE 0 END), N' x Pending'),
            CASE WHEN SUM(CASE WHEN State = 'Pending' THEN 1 ELSE 0 END) = 2 THEN N'PASS' ELSE N'FAIL' END
     FROM (SELECT TOP 2 State FROM #R ORDER BY Seq DESC) AS t;
+    INSERT @Out SELECT TOP 1 N'10 conclusion', N'the new report takes the new verdict: did not meet', N'37',
+           ISNULL(o.Conclusion, N'(none)'), CASE WHEN o.Conclusion = '37' THEN N'PASS' ELSE N'FAIL' END
+    FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+
+    /* The validator moves the device on: H1 still repeats the conclusion of the report it signs. */
+    UPDATE dbo.OrderDetailsItems
+    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'AwaitingCalibration')
+    WHERE OrderDetailsItemId = @Item3;
+    INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'H1', @EventKey = N's:h1:3', @UserId = @U1;
+    INSERT @Out SELECT TOP 1 N'10 conclusion', N'H1 repeats its report''s conclusion after the status moved', N'Pending 37',
+           CONCAT(o.State, N' ', ISNULL(o.Conclusion, N'(none)')),
+           CASE WHEN o.State = 'Pending' AND o.Conclusion = '37' THEN N'PASS' ELSE N'FAIL' END
+    FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+
+    /* A refused step carries none. */
+    INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'UG', @EventKey = N's:ug:1', @UserId = @U1;
+    INSERT @Out SELECT TOP 1 N'10 conclusion', N'a refused UG carries none', N'Refused (none)',
+           CONCAT(o.State, N' ', ISNULL(o.Conclusion, N'(none)')),
+           CASE WHEN o.State = 'Refused' AND o.Conclusion IS NULL THEN N'PASS' ELSE N'FAIL' END
+    FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+
+    /* Rejected again and regenerated while the device has no verdict: the GR carries none. */
+    INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'HR', @EventKey = N's:hr:2', @UserId = @U2;
+    INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'GR', @EventKey = N's:gr:4', @UserId = @U2;
+    INSERT @Out SELECT TOP 1 N'10 conclusion', N'a GR with no verdict on the device carries none', N'Pending (none)',
+           CONCAT(o.State, N' ', ISNULL(o.Conclusion, N'(none)')),
+           CASE WHEN o.State = 'Pending' AND o.Conclusion IS NULL THEN N'PASS' ELSE N'FAIL' END
+    FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
 
     UPDATE dbo.PriorityStatusWriteMode SET Mode = 'ReportOnly' WHERE Id = 1;
 END
