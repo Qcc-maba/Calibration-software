@@ -31,8 +31,7 @@
 -- Output columns (order relied on by mapRawToCalibrator / TRawCalibrator):
 --   ID, FirstName, LastName, AvailabilityStatusId, StatusENG, StatusHEB, EventDescription,
 --   AssignedToOrderNumber, CalibratorAuthorityName, LocationArea, DepartmentName,
---   OrderDetailsMbaReportNumber, CanApproveReports (MBA-1005: Users.CanApproveReports, the
---   second-signature authorization the report screen filters its approver list by)
+--   OrderDetailsMbaReportNumber
 --
 -- REVIEW NOTE (Ariel): the app mapper reads a column named `Certification`
 --   (rawCalibratorFields.Certification), but this SP emits it as `CalibratorAuthorityName`.
@@ -66,8 +65,7 @@ IF @OrderWorkPlanId IS NOT NULL
 			NULL as CalibratorAuthorityName,
 			NULL as LocationArea,
 			NULL as DepartmentName,
-			wp.OrderDetailsMbaReportNumber,
-			u.CanApproveReports -- MBA-1005
+			wp.OrderDetailsMbaReportNumber
 		  FROM [dbo].[Users] as u
           JOIN [dbo].[CalibratorsToWorkPlan] as wp ON u.[ID] = wp.CalibratorId
 		  WHERE wp.OrderWorkPlanId = @OrderWorkPlanId
@@ -154,8 +152,7 @@ ELSE
 			MAX(can.[CalibratorAuthorityName]) as CalibratorAuthorityName,
 			u.LocationArea,
 			STRING_AGG(ud.[MainCategoryName],'', '') as DepartmentName,
-			MAX(cp.OrderDetailsMbaReportNumber) AS OrderDetailsMbaReportNumber,
-			u.CanApproveReports -- MBA-1005: second-signature authorization
+			MAX(cp.OrderDetailsMbaReportNumber) AS OrderDetailsMbaReportNumber
 		  FROM [dbo].[Users] as u
 		  JOIN [dbo].[UserRoles] as ur ON  u.UserRoleId = ur.UserRoleId AND ur.UserRoleId IN ('+@UserRoleIdFilter+')
 		  LEFT JOIN [dbo].[UsersToDepartments] as utd ON u.ID = utd.UserId
@@ -190,8 +187,7 @@ ELSE
 			u.[FirstName],
 			u.[LastName],
 			wp.[OrderNumber],
-			u.LocationArea,
-			u.CanApproveReports
+			u.LocationArea
 			'
 		  ,CASE WHEN @MainCategory IS NOT NULL THEN' AND od.[MainCategory] = '''+ @MainCategory+''' 'ELSE ' ' END
 		)
