@@ -1,7 +1,12 @@
 ﻿-- Mirrors the deployed definition, regenerated 2026-08-23 (identical on STAGE and PROD, 2026-12-06),
 -- plus MBA-1073 (cancelled service calls). Redeploy after editing.
--- Deploy dbo.PriorityCancelledServiceCalls and dbo.ReconcileCancelledServiceCalls FIRST: the items
--- MERGE below reads the table, so without it every hourly sync fails.
+-- Deploy dbo.PriorityCancelledServiceCalls, dbo.ReconcileCancelledServiceCallsLog and
+-- dbo.ReconcileCancelledServiceCalls FIRST: the MERGEs below read the table, so without it every
+-- hourly sync fails. Holds Hebrew literals: deploy with Invoke-CalibratorStageSqlFile.ps1 / the prod
+-- deploy script, or sqlcmd -f 65001, never plain sqlcmd -i.
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -91,6 +96,8 @@ SELECT DISTINCT
 		FROM [stg].[stg_Orders] as o
 	JOIN [dbo].[Source] as ss ON o.[SourceSystem] = ss.SourceName
     LEFT JOIN [dbo].[Customers] as c ON c.CustomerIdFromSource = o.CustomerSourceId AND c.SourceId = ss.SourceId AND c.IsDeleted = 0
+	/* MBA-1073: a cancelled service call does not make an order on its own (see the items MERGE). */
+	WHERE NOT EXISTS (SELECT 1 FROM [dbo].[PriorityCancelledServiceCalls] AS cx WHERE cx.Doc = o.Doc)
 	) AS source
 	ON dest.[OrderSourceId] = source.[OrderSourceId] AND dest.[SourceId] = source.[SourceId]
 WHEN NOT MATCHED BY TARGET
@@ -161,6 +168,9 @@ USING (
 	LEFT JOIN [dbo].[SecondaryCategories] as sc ON o.SecondCategorySourceId = sc.SecondaryCategoryName and sc.IsDeleted = 0
     LEFT JOIN [dbo].[Customers] as c ON c.CustomerIdFromSource = o.CustomerSourceId AND c.SourceId = s.SourceId AND c.IsDeleted = 0
 	LEFT JOIN [dbo].[CustomerSites] as cs ON c.CustomerId = cs.CustomerId AND cs.CustomerSiteCode = o.[DESTCODE] AND cs.IsDeleted = 0
+	/* MBA-1073: a cancelled service call does not make an order line on its own; when its
+	   replacement sits on another line, the cancelled call's line would stay with no device. */
+	WHERE NOT EXISTS (SELECT 1 FROM [dbo].[PriorityCancelledServiceCalls] AS cx WHERE cx.Doc = o.Doc)
 	) AS source
 	ON dest.[OrderWorkPlanId] = source.[OrderWorkPlanId] AND source.OrderDetailSourceId = dest.[OrderDetailSourceId] 
 WHEN MATCHED AND
@@ -251,12 +261,21 @@ WHEN NOT MATCHED BY TARGET
 	   replacement is matched by it instead of being duplicated.
 	   TRY/CATCH: if Priority cannot be read, the sync goes on and the filter uses the last list.
 	   The procedure opens no transaction and leaves XACT_ABORT off, so its failure cannot doom one.
+	   A failure is written to dbo.ReconcileCancelledServiceCallsLog (Error), so a link that stays
+	   down is visible; the log write itself can never stop the sync.
 	   --------------------------------------------------------------------------------------- */
 	BEGIN TRY
 		EXEC dbo.ReconcileCancelledServiceCalls @Apply = 1, @Quiet = 1;
 	END TRY
 	BEGIN CATCH
-		/* swallowed on purpose - see above */
+		BEGIN TRY
+			IF XACT_STATE() <> -1
+				INSERT INTO dbo.ReconcileCancelledServiceCallsLog (Error)
+				VALUES (LEFT(CONCAT(ERROR_NUMBER(), N': ', ERROR_MESSAGE()), 4000));
+		END TRY
+		BEGIN CATCH
+			/* the log must never be what stops the sync */
+		END CATCH
 	END CATCH
 
 MERGE INTO [dbo].[OrderDetailsItems] AS dest

@@ -266,9 +266,11 @@ BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             |
 BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 a no-car calibrator is on the order: one live row per person, notify only the added; not deployed to PROD yet
 # ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
-# PROD order: the table, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
+# PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
 # (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
 COLUMNS     | STAGE only | dbo.PriorityCancelledServiceCalls.*                 | MBA-1073 cancelled-call cache, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.PriorityCancelledServiceCalls*                | MBA-1073 cancelled-call cache, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             | MBA-1073 run log, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.ReconcileCancelledServiceCallsLog*            | MBA-1073 run log, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.ReconcileCancelledServiceCalls                  | MBA-1073, not deployed to PROD yet
 BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1073 skips cancelled calls + calls the reconcile; deploy after the table and procedure
