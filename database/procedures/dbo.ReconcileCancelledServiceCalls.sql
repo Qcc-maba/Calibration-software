@@ -293,7 +293,9 @@ BEGIN
             THEN IIF(st.HasAppWork = 1, 'Review-AppWork', 'Retire-Imported')
         WHEN (SELECT COUNT(*) FROM #Stale AS s2 WHERE s2.NewDoc = st.NewDoc) > 1
             THEN 'Review-Ambiguous'
-        WHEN NOT (st.SERN = st.NewSern)                       /* also when either is NULL */
+        /* Spelled out: NOT (a = b) is UNKNOWN, not TRUE, when either side is NULL. A row with no
+           SERN can only get here through the MABA-number match, and must not be repointed blind. */
+        WHEN st.SERN IS NULL OR st.NewSern IS NULL OR st.SERN <> st.NewSern
             THEN 'Review-OtherDevice'
         WHEN EXISTS (SELECT 1 FROM stg.stg_Orders AS o
                      WHERE o.Doc = st.NewDoc AND o.OrderDetailId <> ISNULL(st.OrderDetailSourceId, -1))

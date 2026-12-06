@@ -23,6 +23,8 @@
      11. Review-OtherLine: same device, the replacement on another order line -> untouched.
      12. Review-Outbox: would be repointed, but the row has a dbo.PriorityStatusOutbox row (keyed by
          Doc, MBA-911) -> untouched.
+     13. Review-OtherDevice with a NULL SERN on the row, matched by MABA number -> untouched (a
+         NULL must not slip through the device check).
 
     The test rows use Docs from 990000001 up, far above any real Priority DOC (2.55M, 2026-12-06),
     on existing order lines taken from the data. The seeded run takes locks on the cancelled-call
@@ -51,7 +53,7 @@ DECLARE @CacheBefore INT = (SELECT COUNT(*) FROM dbo.PriorityCancelledServiceCal
 
 BEGIN TRAN;
 
-DECLARE @A INT, @Bd INT, @C INT, @CRepl INT, @D INT, @E INT, @F INT, @G INT, @H INT;
+DECLARE @A INT, @Bd INT, @C INT, @CRepl INT, @D INT, @E INT, @F INT, @G INT, @H INT, @I INT;
 
 /* A: cancelled, replacement by MABA number on no order line (ORDI 0), not imported */
 INSERT dbo.OrderDetailsItems (OrderDetailId, Doc, DOC_N, SERN, MbaReportNumber)
@@ -98,20 +100,26 @@ SET @H = SCOPE_IDENTITY();
 INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt)
 VALUES (@B + 9, 'AC', N'MBA-1073 test', 'ReportOnly', @H, SYSUTCDATETIME());
 
+/* I: cancelled, no SERN on the row, replacement by MABA number on no order line */
+INSERT dbo.OrderDetailsItems (OrderDetailId, Doc, DOC_N, SERN, MbaReportNumber)
+VALUES (@Od, @B + 10, @B + 510, NULL, N'9990010/1');
+SET @I = SCOPE_IDENTITY();
+
 /* Twin of A: same OrderDetailsItemId, another order line, a live Doc */
 SET IDENTITY_INSERT dbo.OrderDetailsItems ON;
 INSERT dbo.OrderDetailsItems (OrderDetailsItemId, OrderDetailId, Doc, DOC_N, SERN, MbaReportNumber)
 VALUES (@A, @Od2, @B + 6, @B + 506, 96, N'9990006/1');
 SET IDENTITY_INSERT dbo.OrderDetailsItems OFF;
 
-INSERT #SeedCancelled (Doc) VALUES (@B + 1), (@B + 2), (@B + 3), (@B + 4), (@B + 5), (@B + 7), (@B + 8), (@B + 9);
+INSERT #SeedCancelled (Doc) VALUES (@B + 1), (@B + 2), (@B + 3), (@B + 4), (@B + 5), (@B + 7), (@B + 8), (@B + 9), (@B + 10);
 INSERT #SeedLiveCalls (Doc, SERN, DOC_N, MBANUM, ORDI) VALUES
     (@B + 101, 91, @B + 601, N'9990001/1', 0),           /* A: same MABA number, no order line      */
     (@B + 102, 92, @B + 502, N'9990002/1', @OdOrdi),     /* B: same device + order doc, same line   */
     (@B + 103, 93, @B + 503, N'9990003/1', @OdOrdi),     /* C: already a row                        */
     (@B + 107, 77, @B + 607, N'9990007/1', 0),           /* F: same MABA number, another device     */
     (@B + 108, 98, @B + 608, N'9990008/1', 999999999),   /* G: same device, another order line      */
-    (@B + 109, 99, @B + 509, N'9990009/1', @OdOrdi);     /* H: clean, but the row has an outbox row */
+    (@B + 109, 99, @B + 509, N'9990009/1', @OdOrdi),     /* H: clean, but the row has an outbox row */
+    (@B + 110, 100, @B + 610, N'9990010/1', 0);          /* I: row has no SERN to compare with      */
 
 BEGIN TRY
     EXEC dbo.ReconcileCancelledServiceCalls @Apply = 1, @Quiet = 1, @UseSeededPriority = 1;
@@ -162,8 +170,8 @@ FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @CRepl;
 DECLARE @Seeded INT = (SELECT COUNT(*) FROM dbo.PriorityCancelledServiceCalls c JOIN #SeedCancelled s ON s.Doc = c.Doc);
 DECLARE @CacheAfter INT = (SELECT COUNT(*) FROM dbo.PriorityCancelledServiceCalls);
 INSERT @R VALUES (7, N'cancelled-call list: seeded added, real rows kept',
-    IIF(@Seeded = 8 AND @CacheAfter = @CacheBefore + 8, 'PASS', 'FAIL'),
-    CONCAT(N'seeded present ', @Seeded, N'/8, rows ', @CacheBefore, N' -> ', @CacheAfter));
+    IIF(@Seeded = 9 AND @CacheAfter = @CacheBefore + 9, 'PASS', 'FAIL'),
+    CONCAT(N'seeded present ', @Seeded, N'/9, rows ', @CacheBefore, N' -> ', @CacheAfter));
 
 /* 9 */
 INSERT @R SELECT 9, N'same item id on another order line untouched',
@@ -189,20 +197,26 @@ INSERT @R SELECT 12, N'row with an outbox row not repointed',
     CONCAT(N'Doc ', Doc, N', deleted ', IsDeleted)
 FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @H;
 
+/* 13 */
+INSERT @R SELECT 13, N'row with no SERN not repointed by MABA number',
+    IIF(Doc = @B + 10 AND SERN IS NULL AND IsDeleted = 0, 'PASS', 'FAIL'),
+    CONCAT(N'Doc ', Doc, N', SERN ', ISNULL(CAST(SERN AS NVARCHAR(12)), N'NULL'), N', deleted ', IsDeleted)
+FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @I;
+
 /* 8: a dry run must change nothing */
 DECLARE @Before NVARCHAR(MAX) = (SELECT STRING_AGG(CONCAT(OrderDetailsItemId, ':', Doc, ':', IsDeleted, ':', IsCancelled), ',') WITHIN GROUP (ORDER BY OrderDetailId, OrderDetailsItemId)
                                  FROM dbo.OrderDetailsItems WHERE Doc > @B);
 BEGIN TRY
     /* INSERT ... EXEC cannot take the procedure's two result sets, so the check is the state: no
-       row changed, and only the four Review rows (E, F, G, H) are still active on a cancelled call. */
+       row changed, and only the five Review rows (E, F, G, H, I) are still active on a cancelled call. */
     EXEC dbo.ReconcileCancelledServiceCalls @Apply = 0, @Quiet = 1, @UseSeededPriority = 1;
     DECLARE @After NVARCHAR(MAX) = (SELECT STRING_AGG(CONCAT(OrderDetailsItemId, ':', Doc, ':', IsDeleted, ':', IsCancelled), ',') WITHIN GROUP (ORDER BY OrderDetailId, OrderDetailsItemId)
                                     FROM dbo.OrderDetailsItems WHERE Doc > @B);
     DECLARE @StillOnCancelled INT = (SELECT COUNT(*) FROM dbo.OrderDetailsItems i
                                      JOIN #SeedCancelled c ON c.Doc = i.Doc WHERE i.IsDeleted = 0);
     INSERT @R VALUES (8, N'dry run after apply changes nothing',
-        IIF(@Before = @After AND @StillOnCancelled = 4, 'PASS', 'FAIL'),
-        CONCAT(N'unchanged ', IIF(@Before = @After, N'yes', N'no'), N', active rows on a cancelled call ', @StillOnCancelled, N' (expected 4: the Review rows)'));
+        IIF(@Before = @After AND @StillOnCancelled = 5, 'PASS', 'FAIL'),
+        CONCAT(N'unchanged ', IIF(@Before = @After, N'yes', N'no'), N', active rows on a cancelled call ', @StillOnCancelled, N' (expected 5: the Review rows)'));
 END TRY
 BEGIN CATCH
     INSERT @R VALUES (8, N'dry run after apply changes nothing', 'FAIL', CONCAT(ERROR_NUMBER(), N': ', ERROR_MESSAGE()));
