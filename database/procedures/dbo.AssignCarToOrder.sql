@@ -44,8 +44,10 @@
 --      every such edit and risked the day if the second call failed.
 --      MBA-1046 (Dako, Jira 38627): @ReplaceQuarters = 1 makes @QuartersOfDay the car-day's
 --      exact set - slots not passed are cleared - so a same-car, same-day edit is one call.
---      An empty set is refused then (51000): removing the day is RemoveCarAssignment's job.
---      Optional and last, so existing callers keep the merge.
+--      An empty set, or a slot outside 0..3, is refused then (51000): removing the day is
+--      RemoveCarAssignment's job. Optional and last, so existing callers keep the merge.
+--      A slot change is silent in both modes: nobody on the car-day is notified (adding
+--      slots never notified either). Announcing changed hours would be a new notification.
 --   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
 --      adopted whatever their date (they carry the order's start date, never NULL), and a
 --      car-day with nobody on it copies from the order's earliest day on any car when this car
@@ -84,8 +86,14 @@ SELECT Value FROM dbo.ParseCSVToTable(@QuartersOfDay)
 if (SELECT SUM(QuarterId) FROM #QuartersOfDay) > 6
 THROW 51000, 'Incorrect values passed for quaters.', 1;
 
-IF @ReplaceQuarters = 1 AND NOT EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId BETWEEN 0 AND 3)
+/* Replace mode clears every slot not named, so a bad list must not get through: '' parses as one
+   row read as slot 0, and a value outside 0..3 (e.g. '1,5') passes the SUM guard above. */
+IF @ReplaceQuarters = 1 AND (NULLIF(LTRIM(RTRIM(@QuartersOfDay)), N'') IS NULL
+                             OR NOT EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId BETWEEN 0 AND 3))
 THROW 51000, 'At least one time slot is required when replacing the time slots.', 1;
+
+IF @ReplaceQuarters = 1 AND EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId IS NULL OR QuarterId NOT BETWEEN 0 AND 3)
+THROW 51000, 'Time slots must be 0 to 3 when replacing the time slots.', 1;
 
 DECLARE @OrderWorkPlanId INT
 SELECT @OrderWorkPlanId =  o.OrderWorkPlanId FROM [dbo].[OrderWorkPlans] as o

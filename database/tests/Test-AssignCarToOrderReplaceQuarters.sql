@@ -68,11 +68,14 @@ BEGIN TRY
     EXEC sys.sp_executesql @SlotsOf, N'@s NVARCHAR(10) OUTPUT, @w INT, @c INT, @d DATE', @s = @Slots OUTPUT, @w = @Wp, @c = @Car, @d = @Day;
     INSERT @Out VALUES (N'2 replace drops the slots not passed', N'1,3', @Slots, IIF(@Slots = N'1,3', N'PASS', N'FAIL'));
 
-    /* 3. ...in one call: one live car row, calibrators untouched, nobody notified. */
+    /* 3. ...in one call: one live car row, calibrators untouched. The notification count only
+          guards against AssignCarToOrder starting to notify (it never has); the end of the false
+          "You've been unassigned" comes from the app no longer calling RemoveCarAssignment, which
+          is tested in the app repo, not here. */
     DECLARE @Rows INT = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND CarId = @Car AND AssignDate = @Day AND IsDeleted = 0);
     DECLARE @Cals2 INT = (SELECT COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0);
     DECLARE @Notes2 INT = (SELECT COUNT(*) FROM dbo.CalibratorNotifications WHERE OrderWorkPlanId = @Wp);
-    INSERT @Out VALUES (N'3 replace keeps the row, the calibrators, and sends nothing', N'1 row, 0 calibrator change, 0 notifications',
+    INSERT @Out VALUES (N'3 replace keeps the row and the calibrators (and does not start notifying)', N'1 row, 0 calibrator change, 0 notifications',
         CONCAT(@Rows, N' row, ', @Cals2 - @Cals, N' calibrator change, ', @Notes2 - @Notes, N' notifications'),
         IIF(@Rows = 1 AND @Cals2 = @Cals AND @Notes2 = @Notes, N'PASS', N'FAIL'));
 
@@ -101,5 +104,26 @@ IF @@TRANCOUNT > 0 ROLLBACK;
 INSERT @Out VALUES (N'5 replace with no slot is refused', N'51000 At least one time slot...',
     CONCAT(ISNULL(CAST(@ErrNo AS NVARCHAR(10)), N'no error'), N' ', LEFT(@Err, 60)),
     IIF(@ErrNo = 51000 AND @Err LIKE N'At least one time slot%', N'PASS', N'FAIL'));
+
+/* 6, 7. Replace with '' (parses as slot 0) or a slot outside 0..3 is refused. */
+DECLARE @Bad TABLE (Seq INT IDENTITY, List NVARCHAR(10), Label NVARCHAR(60));
+INSERT @Bad (List, Label) VALUES (N'', N'6 replace with an empty string is refused'), (N'1,5', N'7 replace with a slot outside 0..3 is refused');
+DECLARE @i INT = 1, @List NVARCHAR(10), @Label NVARCHAR(60);
+WHILE @i <= 2
+BEGIN
+    SELECT @List = List, @Label = Label FROM @Bad WHERE Seq = @i;
+    SET @Err = NULL; SET @ErrNo = NULL;
+    BEGIN TRANSACTION;
+        BEGIN TRY
+            EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @Day, @QuartersOfDay = @List, @LoggedInUserEmail = @Email, @ReplaceQuarters = 1;
+        END TRY
+        BEGIN CATCH
+            SET @Err = ERROR_MESSAGE(); SET @ErrNo = ERROR_NUMBER();
+        END CATCH;
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out VALUES (@Label, N'51000', CONCAT(ISNULL(CAST(@ErrNo AS NVARCHAR(10)), N'no error'), N' ', LEFT(@Err, 60)),
+        IIF(@ErrNo = 51000, N'PASS', N'FAIL'));
+    SET @i += 1;
+END;
 
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
