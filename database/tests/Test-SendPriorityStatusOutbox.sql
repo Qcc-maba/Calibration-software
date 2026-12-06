@@ -165,6 +165,14 @@ BEGIN TRY
         (CALIBLOAD, MBANUM, DOC, MBA_STATUSNAME, USERLOGIN, STATCODE, CDATE, UDATE, FDATE, LSTATCODE, COMPUTER_NAME)
     SELECT o.OutboxId, 'x', o.Doc, '', '', 'AC', 1, 1, 0, '', @Computer
     FROM dbo.PriorityStatusOutbox AS o WHERE o.Doc = @DocB;
+    /* ... and Priority's jobs already loaded that AC into its log: it is the app's own, not MABA 2000's. */
+    INSERT INTO amaba.dbo.MBA_CALIBSTATSLOG (CALIBSTATSLOG, DOC, KLINE, CALIBSTATUSES, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM)
+    SELECT (SELECT ISNULL(MAX(CALIBSTATSLOG), 0) + 1 FROM amaba.dbo.MBA_CALIBSTATSLOG),
+           @DocB, 99997, s.CALIBSTATUSES, 1, 1, N'', ''
+    FROM amaba.dbo.MBA_CALIBSTATUSES AS s WHERE s.STATCODE = 'AC';
+
+    /* A's CD was recorded with a blank MABA number; the device row has one now. */
+    UPDATE dbo.PriorityStatusOutbox SET MbaReportNumber = N'' WHERE Doc = @DocA AND StatusCode = 'CD';
 
     /* C: MABA 2000 starts on it after the app recorded its AC. */
     INSERT INTO amaba.dbo.MBA_CALIBSTATSLOG (CALIBSTATSLOG, DOC, KLINE, CALIBSTATUSES, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM)
@@ -230,7 +238,7 @@ BEGIN TRY
                N'PASS', N'FAIL')
     FROM dbo.PriorityStatusOutbox WHERE Doc = @DocE;
 
-    INSERT @Out SELECT N'4 already', N'B: marked Sent, not written a second time', N'1 row, Sent',
+    INSERT @Out SELECT N'4 already', N'B, AC already in Priority''s log: Sent, not refused, not rewritten', N'1 row, Sent',
            CONCAT((SELECT COUNT(*) FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT WHERE COMPUTER_NAME = @Computer AND DOC = @DocB), N' row, ', MAX(State)),
            IIF((SELECT COUNT(*) FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT WHERE COMPUTER_NAME = @Computer AND DOC = @DocB) = 1
                AND MAX(State) = 'Sent', N'PASS', N'FAIL')
@@ -274,6 +282,8 @@ BEGIN TRY
 
     /* The loader logs why it refused the H1, keyed by the priority_kyul load id. */
     INSERT INTO amaba.dbo.MBA_CALIBLOADLOG (FKLINE, EXTKEY, MBANUM, FDATE, ERRDES)
+    /* Priority reverses the whole message but keeps Latin runs in order, so a Latin-only reason is
+       stored as it reads. The Hebrew case was checked on priority-test's own log. */
     SELECT 1, k.CALIBLOAD, k.MBANUM, 0, 'test reason' FROM priority_kyul.dbo.MBA_CALIBLOAD AS k
     WHERE k.DOC = @DocA AND k.STATCODE = 'H1';
 
@@ -335,6 +345,16 @@ BEGIN TRY
            IIF(MAX(State) = 'Loaded' AND MAX(SendError) IS NULL, N'PASS', N'FAIL')
     FROM dbo.PriorityStatusOutbox WHERE Doc = @DocA AND StatusCode = 'H1';
 
+    /* ---- 8. a batch too big for OPENQUERY's 8 KB ----------------------------------------------------- */
+    BEGIN TRY
+        EXEC dbo.SendPriorityStatusOutbox @Apply = 0, @BatchSize = 201, @ShowRows = 0;
+        INSERT @Out VALUES (N'8 errors', N'a batch over 200 is refused', N'error 51031', N'no error', N'FAIL');
+    END TRY
+    BEGIN CATCH
+        INSERT @Out VALUES (N'8 errors', N'a batch over 200 is refused', N'error 51031',
+                            CONCAT(N'error ', ERROR_NUMBER()), IIF(ERROR_NUMBER() = 51031, N'PASS', N'FAIL'));
+    END CATCH
+
     /* ---- 8. never inside a transaction ------------------------------------------------------------ */
     BEGIN TRY
         BEGIN TRAN;
@@ -371,6 +391,7 @@ WHERE k.KLINE IN (SELECT KLINE FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT
                   WHERE COMPUTER_NAME = @Computer AND DOC IN (@DocA, @DocB, @DocC, @DocD, @DocE));
 DELETE FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT WHERE COMPUTER_NAME = @Computer AND DOC IN (@DocA, @DocB, @DocC, @DocD, @DocE);
 DELETE FROM amaba.dbo.MBA_CALIBSTATSLOG WHERE DOC = @DocC AND KLINE = 99999;
+DELETE FROM amaba.dbo.MBA_CALIBSTATSLOG WHERE DOC = @DocB AND KLINE = 99997;
 DELETE FROM dbo.PriorityStatusOutbox WHERE Doc IN (@DocA, @DocB, @DocC, @DocD, @DocE);
 UPDATE dbo.PriorityStatusWriteMode SET Mode = @ModeBefore WHERE Id = 1;
 EXEC sys.sp_executesql @FnOriginal;

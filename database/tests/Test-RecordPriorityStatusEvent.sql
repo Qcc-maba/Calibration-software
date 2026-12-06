@@ -278,15 +278,21 @@ BEGIN
            ISNULL(o.Conclusion, N'(none)'), CASE WHEN o.Conclusion = '37' THEN N'PASS' ELSE N'FAIL' END
     FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
 
-    /* The validator moves the device on: H1 still repeats the conclusion of the report it signs. */
+    /* The validator moves the device on: H1 still repeats the conclusion of the report it signs.
+       Meanwhile sending is paused (ReportOnly): a calibration already being sent keeps its steps. */
     UPDATE dbo.OrderDetailsItems
     SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'AwaitingCalibration')
     WHERE OrderDetailsItemId = @Item3;
+    UPDATE dbo.PriorityStatusWriteMode SET Mode = 'ReportOnly' WHERE Id = 1;
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'H1', @EventKey = N's:h1:3', @UserId = @U1;
     INSERT @Out SELECT TOP 1 N'10 conclusion', N'H1 repeats its report''s conclusion after the status moved', N'Pending 37',
            CONCAT(o.State, N' ', ISNULL(o.Conclusion, N'(none)')),
            CASE WHEN o.State = 'Pending' AND o.Conclusion = '37' THEN N'PASS' ELSE N'FAIL' END
     FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+    INSERT @Out SELECT TOP 1 N'9 send', N'sending paused (ReportOnly): its steps still wait for the sender', N'Pending',
+           o.State, CASE WHEN o.State = 'Pending' THEN N'PASS' ELSE N'FAIL' END
+    FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+    UPDATE dbo.PriorityStatusWriteMode SET Mode = 'Send' WHERE Id = 1;
 
     /* A refused step carries none. */
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'UG', @EventKey = N's:ug:1', @UserId = @U1;
@@ -295,9 +301,16 @@ BEGIN
            CASE WHEN o.State = 'Refused' AND o.Conclusion IS NULL THEN N'PASS' ELSE N'FAIL' END
     FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
 
-    /* Rejected again and regenerated while the device has no verdict: the GR carries none. */
+    /* Rejected again and regenerated while the device has no verdict: the GR carries none. And
+       Priority rejected the AC on its first try (it retries for 72 hours): the steps still wait. */
+    UPDATE dbo.PriorityStatusOutbox SET State = 'Rejected'
+    WHERE Doc = (SELECT Doc FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @Item3 AND IsDeleted = 0) AND StatusCode = 'AC';
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'HR', @EventKey = N's:hr:2', @UserId = @U2;
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'GR', @EventKey = N's:gr:4', @UserId = @U2;
+    /* (This HR repeats s:hr:1 inside two minutes with only GR / H1 between: RepeatedWithinWindow.) */
+    INSERT @Out SELECT TOP 1 N'9 send', N'AC rejected by Priority for now: a new GR still waits', N'Pending',
+           State, CASE WHEN State = 'Pending' THEN N'PASS' ELSE N'FAIL' END
+    FROM #R ORDER BY Seq DESC;
     INSERT @Out SELECT TOP 1 N'10 conclusion', N'a GR with no verdict on the device carries none', N'Pending (none)',
            CONCAT(o.State, N' ', ISNULL(o.Conclusion, N'(none)')),
            CASE WHEN o.State = 'Pending' AND o.Conclusion IS NULL THEN N'PASS' ELSE N'FAIL' END

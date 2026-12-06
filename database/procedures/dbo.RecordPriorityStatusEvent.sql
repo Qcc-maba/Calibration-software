@@ -9,12 +9,17 @@
 
     Nothing is sent to Priority here. dbo.SendPriorityStatusOutbox sends what this procedure accepted.
 
-    What an accepted event becomes depends on dbo.PriorityStatusWriteMode:
-        ReportOnly  State 'ReportOnly': recorded and checked, never sent.
-        Send        State 'Pending', for the sender - but only when the calibration's own AC was
-                    accepted in Send mode too (or this IS the AC). A calibration opened while the mode
-                    was still ReportOnly stays 'ReportOnly' to the end: Priority never got its AC, so
-                    sending its later steps would give Priority half a calibration.
+    What an accepted event becomes is decided per calibration, by its AC:
+        AC          'Pending' when the mode is Send, else 'ReportOnly'.
+        any other   'Pending' when the calibration's AC is being sent (Pending, Sent, Loaded, or
+                    Rejected - Priority retries a rejection for 72 hours), whatever the mode is now;
+                    else 'ReportOnly'. A calibration opened while the mode was ReportOnly stays
+                    'ReportOnly' to the end: Priority never got its AC. And one already being sent
+                    keeps all its steps while the mode is switched to ReportOnly and back: the
+                    sender only sends in Send mode, so they wait instead of leaving Priority an H2
+                    without its H1.
+        Off         is the kill switch: nothing is recorded at all, so a calibration that goes on
+                    during Off has gaps in Priority. Use ReportOnly to pause sending.
 
     A rule refusal is NOT an error. The app's action (signing, generating a report) must never fail
     because Priority reporting refused it; the refusal is recorded with its reason and returned. Only
@@ -245,9 +250,10 @@ BEGIN
                                  WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
                                  WHEN 'CannotBeDetermined'           THEN '39'
                              END
-        FROM dbo.OrderDetailsItems AS i
-        JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId
-        WHERE i.OrderDetailsItemId = @OrderDetailsItemId;
+        FROM (SELECT TOP (1) d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
+              WHERE d.OrderDetailsItemId = @OrderDetailsItemId AND d.Doc = @Doc AND d.IsDeleted = 0
+              ORDER BY d.OrderDetailId) AS i   /* the id alone is not unique (database/CLAUDE.md) */
+        JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
     ELSE IF @Reason IS NULL AND @Code IN ('H1', 'H2')
         SET @Conclusion = (SELECT TOP (1) Conclusion FROM dbo.PriorityStatusOutbox
                            WHERE Doc = @Doc AND State <> 'Refused' AND StatusCode IN ('GR', 'UG')
@@ -259,8 +265,8 @@ BEGIN
     VALUES
         (@Doc, @Code, @Key,
          CASE WHEN @Reason IS NOT NULL THEN 'Refused'
-              WHEN @Mode = 'Send' AND (@Code = 'AC' OR @AcState IN ('Pending', 'Sent', 'Loaded'))
-                  THEN 'Pending'
+              WHEN @Code = 'AC' AND @Mode = 'Send' THEN 'Pending'
+              WHEN @Code <> 'AC' AND @AcState IN ('Pending', 'Sent', 'Loaded', 'Rejected') THEN 'Pending'
               ELSE 'ReportOnly'
          END,
          @Reason, @OrderDetailsItemId, @Mba,

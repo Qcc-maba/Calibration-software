@@ -58,6 +58,12 @@
         MEMO, PARTMODEL, MNFCTRNAME, MNFCTRCODE   left to the table's defaults. MEMO does not travel
                        on to Priority; the other three are filled by the lab for some rows only.
 
+    WHICH NAME FOR PRIORITY'S TABLES. Every read is an OPENQUERY and the one write an INSERT, both
+    built dynamically with the link from dbo.GetPriorityLinkedServer, as database/CLAUDE.md allows
+    "where the SQL is already dynamic". No prio.* synonym: the INSERT goes to priority_kyul, which
+    dbo.SetPriorityLinkedServer's synonym list (amaba only) does not cover, and its values must go
+    as NVARCHAR parameters so the link converts the Hebrew name to the remote code page.
+
     NEVER INSIDE A TRANSACTION. Each INSERT into Priority commits on its own (as the workstations'
     do), so a failure leaves the rows before it sent. A surrounding transaction would make every
     INSERT a distributed transaction, which the link does not support; the procedure refuses.
@@ -85,8 +91,10 @@ BEGIN
 
     IF @@TRANCOUNT > 0
         THROW 51030, N'dbo.SendPriorityStatusOutbox must not run inside a transaction: every write to Priority commits on its own.', 1;
-    IF @BatchSize IS NULL OR @BatchSize < 1 OR @BatchSize > 2000
-        THROW 51031, N'@BatchSize must be between 1 and 2000.', 1;
+    /* The batch's ids and MABA numbers are spliced into OPENQUERY text, which is capped at 8 KB:
+       200 MABA numbers (quoted twice, up to ~25 characters each) stay well under it. */
+    IF @BatchSize IS NULL OR @BatchSize < 1 OR @BatchSize > 200
+        THROW 51031, N'@BatchSize must be between 1 and 200 (the OPENQUERY text is capped at 8 KB).', 1;
 
     DECLARE @Mode VARCHAR(12) = (SELECT Mode FROM dbo.PriorityStatusWriteMode WHERE Id = 1);
 
@@ -129,7 +137,7 @@ BEGIN
             SET @List = STUFF((SELECT N',' + CAST(OutboxId AS NVARCHAR(12)) FROM #Ids
                                WHERE Batch = @Batch ORDER BY OutboxId FOR XML PATH('')), 1, 1, N'');
             /* The loader writes why it refused a row to amaba.dbo.MBA_CALIBLOADLOG (EXTKEY = the
-               priority_kyul load id), in Priority's visual order. */
+               priority_kyul load id), in visual order; turned readable when it is stored below. */
             SET @Remote = N'SELECT i.CALIBLOAD, i.KLINE, k.CALIBLOAD AS LOADID, a.LSTATCODE, '
                         + N'CASE WHEN a.LSTATCODE = ''30'' THEN (SELECT TOP (1) CAST(g.ERRDES AS NVARCHAR(400)) '
                         + N'FROM amaba.dbo.MBA_CALIBLOADLOG AS g WHERE g.EXTKEY = k.CALIBLOAD ORDER BY g.FKLINE DESC) END AS ERRDES '
@@ -171,7 +179,11 @@ BEGIN
                                          WHEN a.Answer = o.State THEN o.AnsweredAt
                                          ELSE SYSUTCDATETIME() END,
                 SendError         = CASE WHEN a.Answer = 'Rejected'
-                                         THEN LEFT(N'RejectedByPriority: ' + ISNULL(a.ErrDes, N'(no reason logged)'), 400)
+                                         /* The loader stores its message wholly reversed except the
+                                            Latin / digit runs (".תכרעמב םייק אל FX ..."): reverse it
+                                            all, then put those runs back (checked on priority-test). */
+                                         THEN LEFT(N'RejectedByPriority: '
+                                                   + ISNULL(dbo.fnUnreverseVisualText(REVERSE(a.ErrDes)), N'(no reason logged)'), 400)
                                          WHEN a.Answer = 'Loaded' THEN NULL
                                          ELSE o.SendError END
             FROM dbo.PriorityStatusOutbox AS o
@@ -197,31 +209,45 @@ BEGIN
             Detail       NVARCHAR(400) NULL
         );
 
+        /* Held: a Doc with a row Priority rejected waits for a person, so its rows stay out of the
+           batch. Rows that could not go before (SendError set: an error, a wait, a failed write)
+           come after fresh ones, so stuck rows never fill the batch and stop all sending. The batch
+           is then sent in OutboxId order (#Cand.Seq), and a row whose Doc has an earlier Pending
+           row outside the batch waits (below). */
+        DECLARE @Held INT = (SELECT COUNT(*) FROM dbo.PriorityStatusOutbox AS o
+                             WHERE o.State = 'Pending'
+                               AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected'));
+
         IF @Mode = 'Send'
             INSERT INTO #Cand (OutboxId, Doc, StatusCode, MbaNum, UpdNum, UserName, CDate, NextCal, Conclusion)
-            SELECT TOP (@BatchSize)
-                   o.OutboxId, o.Doc, o.StatusCode,
-                   NULLIF(LTRIM(RTRIM(COALESCE(o.MbaReportNumber, i.MbaReportNumber))), N''),
-                   o.UpdateReportNumber,
-                   LEFT(LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))), 20),
-                   DATEDIFF(MINUTE, @Epoch, o.EventAt),
-                   CASE o.StatusCode
-                       WHEN 'AC' THEN DATEDIFF(MINUTE, @Epoch, o.EventAt) + 732 * 1440
-                       WHEN 'GR' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
-                       WHEN 'CD' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
-                       ELSE 0
-                   END,
-                   ISNULL(o.Conclusion, '')
-            FROM dbo.PriorityStatusOutbox AS o
-            LEFT JOIN dbo.OrderDetailsItems AS i ON i.OrderDetailsItemId = o.OrderDetailsItemId
-            LEFT JOIN dbo.Users AS u ON u.ID = o.UserId
-            WHERE o.State = 'Pending'
-            ORDER BY o.OutboxId;
-
-        /* Held: a Doc with a row Priority rejected waits for a person. */
-        UPDATE c SET Action_ = 'Held', Detail = N'HeldAfterRejection: Priority rejected an earlier step of this calibration.'
-        FROM #Cand AS c
-        WHERE EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS o WHERE o.Doc = c.Doc AND o.State = 'Rejected');
+            SELECT x.OutboxId, x.Doc, x.StatusCode, x.MbaNum, x.UpdNum, x.UserName, x.CDate, x.NextCal, x.Conclusion
+            FROM (
+                SELECT TOP (@BatchSize)
+                       o.OutboxId, o.Doc, o.StatusCode,
+                       /* a blank number on the outbox row must not hide the one the device row has now */
+                       COALESCE(NULLIF(LTRIM(RTRIM(o.MbaReportNumber)), N''), NULLIF(LTRIM(RTRIM(i.MbaReportNumber)), N'')) AS MbaNum,
+                       o.UpdateReportNumber AS UpdNum,
+                       LEFT(LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))), 20) AS UserName,
+                       DATEDIFF(MINUTE, @Epoch, o.EventAt) AS CDate,
+                       CASE o.StatusCode
+                           WHEN 'AC' THEN DATEDIFF(MINUTE, @Epoch, o.EventAt) + 732 * 1440
+                           WHEN 'GR' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
+                           WHEN 'CD' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
+                           ELSE 0
+                       END AS NextCal,
+                       ISNULL(o.Conclusion, '') AS Conclusion
+                FROM dbo.PriorityStatusOutbox AS o
+                /* One device row: OrderDetailsItemId alone is not unique (database/CLAUDE.md). */
+                OUTER APPLY (SELECT TOP (1) d.MbaReportNumber, d.NextCalibrationDate
+                             FROM dbo.OrderDetailsItems AS d
+                             WHERE d.OrderDetailsItemId = o.OrderDetailsItemId AND d.Doc = o.Doc AND d.IsDeleted = 0
+                             ORDER BY d.OrderDetailId) AS i
+                LEFT JOIN dbo.Users AS u ON u.ID = o.UserId
+                WHERE o.State = 'Pending'
+                  AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected')
+                ORDER BY CASE WHEN o.SendError IS NULL THEN 0 ELSE 1 END, o.OutboxId
+            ) AS x
+            ORDER BY x.OutboxId;
 
         /* What cannot be written as it is. */
         UPDATE #Cand SET Action_ = 'Error',
@@ -230,7 +256,23 @@ BEGIN
                              WHEN LEN(UpdNum) > 6 THEN N'UpdateNumberTooLong: UPDATEMABANUM takes 6 characters.' END
         WHERE Action_ IS NULL AND (MbaNum IS NULL OR LEN(MbaNum) > 20 OR LEN(UpdNum) > 6);
 
-        /* Ownership, read live for every Doc whose AC is about to go out. */
+        /* Already on the Priority server: a run that wrote it but could not mark it. Checked BEFORE
+           ownership: Priority's jobs move such an AC into its log within minutes, and the ownership
+           check would then take the app's own AC for MABA 2000's. */
+        CREATE TABLE #There (OutboxId INT NOT NULL PRIMARY KEY);
+        SET @List = STUFF((SELECT N',' + CAST(OutboxId AS NVARCHAR(12)) FROM #Cand
+                           WHERE Action_ IS NULL ORDER BY OutboxId FOR XML PATH('')), 1, 1, N'');
+        IF @List IS NOT NULL
+        BEGIN
+            SET @Remote = N'SELECT DISTINCT CALIBLOAD FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT '
+                        + N'WHERE COMPUTER_NAME = ''' + @Computer + N''' AND CALIBLOAD IN (' + @List + N')';
+            SET @Sql = N'INSERT INTO #There (OutboxId) SELECT CALIBLOAD FROM OPENQUERY(' + @Link + N', '''
+                     + REPLACE(@Remote, N'''', N'''''') + N''')';
+            EXEC sys.sp_executesql @Sql;
+        END
+        UPDATE c SET Action_ = 'AlreadyThere' FROM #Cand AS c JOIN #There AS t ON t.OutboxId = c.OutboxId;
+
+        /* Ownership, read live for every Doc whose AC is about to go out (not one already there). */
         CREATE TABLE #Live (Doc INT NOT NULL, StatusCode NVARCHAR(10) NULL);
         SET @List = STUFF((SELECT DISTINCT N',' + CAST(Doc AS NVARCHAR(12)) FROM #Cand
                            WHERE StatusCode = 'AC' AND Action_ IS NULL FOR XML PATH('')), 1, 1, N'');
@@ -280,26 +322,16 @@ BEGIN
         FROM #Cand AS c JOIN #Taken AS t ON t.Doc = c.Doc
         WHERE c.Action_ IS NULL OR c.Action_ = 'Error';
 
-        /* Already on the Priority server: a run that wrote it but could not mark it. */
-        CREATE TABLE #There (OutboxId INT NOT NULL PRIMARY KEY);
-        SET @List = STUFF((SELECT N',' + CAST(OutboxId AS NVARCHAR(12)) FROM #Cand
-                           WHERE Action_ IS NULL ORDER BY OutboxId FOR XML PATH('')), 1, 1, N'');
-        IF @List IS NOT NULL
-        BEGIN
-            SET @Remote = N'SELECT DISTINCT CALIBLOAD FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT '
-                        + N'WHERE COMPUTER_NAME = ''' + @Computer + N''' AND CALIBLOAD IN (' + @List + N')';
-            SET @Sql = N'INSERT INTO #There (OutboxId) SELECT CALIBLOAD FROM OPENQUERY(' + @Link + N', '''
-                     + REPLACE(@Remote, N'''', N'''''') + N''')';
-            EXEC sys.sp_executesql @Sql;
-        END
-        UPDATE c SET Action_ = 'AlreadyThere' FROM #Cand AS c JOIN #There AS t ON t.OutboxId = c.OutboxId;
-
-        /* In order, per Doc: a Doc stops at its first row that cannot go. */
+        /* In order, per Doc: a Doc stops at its first row that cannot go - one in this batch that
+           cannot be written, or an earlier Pending row the batch left out. */
         UPDATE c SET Action_ = 'Waits', Detail = N'WaitsForEarlierStep: an earlier step of this calibration has not been sent.'
         FROM #Cand AS c
         WHERE c.Action_ IS NULL
-          AND EXISTS (SELECT 1 FROM #Cand AS e
-                      WHERE e.Doc = c.Doc AND e.Seq < c.Seq AND e.Action_ IN ('Held', 'Error'));
+          AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS p
+                      WHERE p.Doc = c.Doc AND p.State = 'Pending' AND p.OutboxId < c.OutboxId
+                        AND NOT EXISTS (SELECT 1 FROM #Cand AS e
+                                        WHERE e.OutboxId = p.OutboxId
+                                          AND (e.Action_ IS NULL OR e.Action_ = 'AlreadyThere')));
 
         UPDATE #Cand SET Action_ = 'Send' WHERE Action_ IS NULL;
 
@@ -318,7 +350,14 @@ BEGIN
 
             UPDATE o SET SendError = c.Detail
             FROM dbo.PriorityStatusOutbox AS o JOIN #Cand AS c ON c.OutboxId = o.OutboxId
-            WHERE c.Action_ IN ('Held', 'Error', 'Waits') AND o.State = 'Pending';
+            WHERE c.Action_ IN ('Error', 'Waits') AND o.State = 'Pending';
+
+            /* Held rows are not in the batch; say why on them once. */
+            UPDATE o SET SendError = N'HeldAfterRejection: Priority rejected an earlier step of this calibration.'
+            FROM dbo.PriorityStatusOutbox AS o
+            WHERE o.State = 'Pending'
+              AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected')
+              AND ISNULL(o.SendError, N'') NOT LIKE N'HeldAfterRejection%';
 
             DECLARE @Seq INT = 0, @OutboxId INT, @Doc INT, @Code CHAR(2), @MbaNum NVARCHAR(100),
                     @UpdNum NVARCHAR(16), @User NVARCHAR(20), @CDate INT, @NextCal INT, @StatusName VARCHAR(16),
@@ -380,7 +419,7 @@ BEGIN
         SELECT Outcome          = CASE WHEN @Apply = 1 THEN 'Applied' ELSE 'DryRun' END,
                Mode             = @Mode,
                Computer         = @Computer,
-               SentAwaiting     = (SELECT COUNT(*) FROM #Ids),
+               SentAwaiting     = (SELECT COUNT(*) FROM #Ids WHERE WasState = 'Sent'),
                NowLoaded        = @NowLoaded,
                NowRejected      = @NowRejected,
                SentNotFound     = @SentMissing,
@@ -390,7 +429,7 @@ BEGIN
                Failed           = @Failed,
                AlreadyThere     = (SELECT COUNT(*) FROM #Cand WHERE Action_ = 'AlreadyThere'),
                RefusedMABA2000  = (SELECT COUNT(*) FROM #Cand WHERE Action_ = 'Refuse'),
-               HeldOrError      = (SELECT COUNT(*) FROM #Cand WHERE Action_ IN ('Held', 'Error', 'Waits'));
+               HeldOrError      = @Held + (SELECT COUNT(*) FROM #Cand WHERE Action_ IN ('Error', 'Waits'));
 
         IF @ShowRows = 1
             SELECT TOP (50) OutboxId, Doc, StatusCode, Action_, MbaNum, UserName, CDate, NextCal, Detail
