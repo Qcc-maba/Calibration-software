@@ -42,6 +42,26 @@ Priority through `[31.168.173.93]`. Which one a database uses is the row in
 The resolver refuses rather than guessing: no row (51020), or a server wrong for the database
 (51021, `dbo.fnPriorityLinkRefusal`, the only module that may contain the production address).
 
+## Cancelled Priority service calls (MBA-1073)
+
+- When Priority cancels a service call it opens a replacement and moves the MABA number to it; the
+  cancelled call keeps **no** `MBANUM`. Find a row's replacement by our own `MbaReportNumber`, else
+  by the same `SERN` + `DOC_N`. Never by the cancelled DOC.
+- `dbo.ReconcileCancelledServiceCalls` (hourly, from `stg.MergeOrdersData`) repoints a device row to
+  its replacement or retires it. **`IsCancelled = 1` on `OrderDetailsItems` means "retired because
+  Priority cancelled the call"** and always comes with `IsDeleted = 1`, so a user's delete
+  (`IsCancelled = 0`) stays distinguishable. A row someone worked on is never retired, only reported.
+- **A replacement is often NOT the same device on the same order line** (PROD 2026-12-06: of 24,
+  7 were; 8 had no line, 6 sat on another order, 3 were another device with the same MABA number).
+  A row is repointed only to the same `SERN` on its own line or on none; everything else is a
+  `Review-*` row, listed per applied run in `dbo.ReconcileCancelledServiceCallsLog`.
+- The hourly items MERGE resets `UpdateUserID` and `ActualCalibrationDate` on every matched row, so
+  neither proves a person touched a row. Calibrators, statuses and child rows do.
+- `stg.MergeOrdersData` skips DOCs listed in `dbo.PriorityCancelledServiceCalls`; deploy the table
+  before the procedure, or every sync fails.
+- **`OrderDetailsItemId` alone is not unique** (an identity, but STAGE has one id on two rows). Key
+  writes on `(OrderDetailId, OrderDetailsItemId)`, the table's primary key.
+
 ## The wizard's "already assigned" error is a business rule
 
 `dbo.AssignMeasurmentDeviceToOrderDetailsItems` throws `51000, 'Sensor with specified channel(s)
