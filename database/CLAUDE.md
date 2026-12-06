@@ -58,8 +58,9 @@ The resolver refuses rather than guessing: no row (51020), or a server wrong for
 - **The hourly items MERGE must not write columns the app or another job owns.** Until 2026-12-06
   its change test was always true (it compared `UpdatedDate` with `GETDATE()`), so it rewrote every
   in-window row hourly and fed NULL into `ActualCalibrationDate` (saved by the wizard) and
-  `CustomerReceivingDate` (filled by the 02:00 `RefreshPackingDataFromPriority`). Both columns are
-  now insert-only there. Rows older than that fix may have lost those values.
+  `CustomerReceivingDate` (filled by the 02:00 `RefreshPackingDataFromPriority`), and it reset
+  `UpdateUserID` to 0 on every real change. All three are now insert-only there; `UpdatedDate` is
+  still set on a real change. Rows older than that fix may have lost those values.
 - `stg.MergeOrdersData` skips DOCs listed in `dbo.PriorityCancelledServiceCalls`; deploy the table
   before the procedure, or every sync fails.
 - **`OrderDetailsItemId` alone is not unique** (an identity, but STAGE has one id on two rows). Key

@@ -48,10 +48,11 @@
     dbo.ReconcileCancelledServiceCallsLog.ReviewRows.
 
     App work = calibrators, statuses, IsChecked, IsManuallyAdded, ActualCalibrationDate,
-    UpdateUserID and the child tables below. Until the stg.MergeOrdersData fix of 2026-12-06 the
-    hourly items MERGE reset UpdateUserID and ActualCalibrationDate on every in-window row, so on
-    older rows their absence proves nothing; the other signals were never touched by the sync.
-    UpdateUserID is still set to 0 when Priority really changes a row.
+    UpdateUserID and the child tables below. The sync never wrote the others. It reset
+    UpdateUserID and ActualCalibrationDate on every in-window row until the stg.MergeOrdersData
+    fix of 2026-12-06 (MBA-1073 part 2), after which it never writes either on an existing row.
+    So a value present proves work on any row; a 0/NULL proves nothing on a row that was in the
+    sync window before that fix.
 
     The replacement key: MABA number first (what Priority's loader uses, DOCUPD); else the newest
     live call on the same device (SERN) with the same order document (DOC_N). Live MBANUM is unique

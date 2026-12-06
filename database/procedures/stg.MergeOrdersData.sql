@@ -338,6 +338,8 @@ USING (
 		-- (dbo.AssignProductIdentificationData) and the receiving date the 02:00
 		-- dbo.RefreshPackingDataFromPriority job fills in (PROD: 0 of 200 in-window rows had either,
 		-- against 10,954 of 10,969 out of window with a receiving date). New rows still start NULL.
+		-- UpdateUserID is insert-only for the same reason: it is the app's "who edited this row",
+		-- and the sync set it to 0 on every real Priority change. UpdatedDate is still set then.
 		   COALESCE(dest.[SerialNumber],'') <> COALESCE(source.[SerialNumber],'')
 		OR COALESCE(dest.[ManufacturerNumber],'') <> COALESCE(source.[ManufacturerNumber],'')
 		OR COALESCE(dest.[DeviceModel],'') <> COALESCE(source.[DeviceModel],'')
@@ -360,7 +362,6 @@ USING (
 			,dest.[DeviceModel] = source.[DeviceModel]
 			,dest.[MbaReportNumber] = source.[MbaReportNumber]
 			,dest.[UpdatedDate] = source.[UpdatedDate]
-			,dest.[UpdateUserID] = source.[UpdateUserID]
 			,dest.[ProductLocation] = source.[ProductLocation]
 			,dest.[Doc] = source.[Doc]
 			,dest.[NextCalibrationDate] = source.[NextCalibrationDate]
