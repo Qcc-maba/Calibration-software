@@ -7,7 +7,8 @@ GO
 /*
     dbo.GetCalibrationCycleMarkers                                                         MBA-983
     ---------------------------------------------------------------------------------------------
-    Every live marker on the live cycles of one order line, in cycle order and then line-1 order.
+    Every live marker on the live cycles of one order line, in cycle order, then line-1 order, then
+    the order they were saved in.
     Written by dbo.SaveCalibrationCycleMarkers; see dbo.CalibrationCycleMarkers for what is stored.
 
     The times come back as text, 'yyyy-mm-ddThh:mi:ss.mmm' with no time zone (style 126), on
@@ -45,6 +46,8 @@ BEGIN
     WHERE m.OrderDetailsItemId = @OrderDetailsItemId
       AND m.IsDeleted = 0
       AND c.IsDeleted = 0
-    ORDER BY m.CalibrationCycleStartDate, m.Time1;
+    /* the marker id breaks ties: several markers may share a Time1 (38499), and the app keys a
+       cycle's markers in this order */
+    ORDER BY m.CalibrationCycleStartDate, m.Time1, m.CalibrationCycleMarkerId;
 END;
 GO

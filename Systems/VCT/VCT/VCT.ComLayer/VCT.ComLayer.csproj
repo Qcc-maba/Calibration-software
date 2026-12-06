@@ -62,6 +62,7 @@
     <Compile Include="Com Layer\GpibCom.cs" />
     <Compile Include="Com Layer\SerialCom.cs" />
     <Compile Include="Com Layer\SocketCom.cs" />
+    <Compile Include="Com Layer\TcpInstrumentCom.cs" />
     <Compile Include="Com Layer\VisaCom.cs" />
     <Compile Include="Com Layer\WebSocketCom.cs" />
     <Compile Include="IComLayer.cs" />

@@ -6,6 +6,10 @@
 
     Judged by the reader, as the temperature save is (Test-SaveMasterSensorCorrectionsBatch.sql):
     after a save, dbo.fnHumidityAfterCorrection must remove the deviation the calibrator entered.
+    MBA-950 schema change: the procedures write and read dbo.DeviceCorrectionSets /
+    dbo.DeviceCorrectionPoints; versions are reported relative to the device's highest before the
+    test (they are numbered across the device now).
+
     Points at 23 °C: reference 10 read 10.4, reference 50 read 50.0, reference 90 read 89.2,
     so deviations +0.4 / 0.0 / -0.8 and, read at a reference, the corrected value is that reference
     plus or minus the slope x deviation approximation (MBA-816) - exact at 50, where it is flat.
@@ -32,11 +36,18 @@ SELECT TOP (1) @D = md.ID, @Maba = LTRIM(RTRIM(md.MabaID))
 FROM dbo.MeasurementDevices AS md
 WHERE md.IsDeleted = 0
   AND NULLIF(LTRIM(RTRIM(md.MabaID)), N'') IS NOT NULL
-  AND EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS c WHERE c.MeasurementDevicesId = md.ID AND c.IsDeleted = 0)
-  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections AS h WHERE h.MeasurementDevicesId = md.ID)
+  AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS c
+              WHERE c.MeasurementDevicesId = md.ID AND c.IsDeleted = 0 AND c.CorrectionMethodId = 1)
+  AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS h
+                  WHERE h.MeasurementDevicesId = md.ID AND h.CorrectionMethodId = 2)
   AND (SELECT COUNT(*) FROM dbo.MeasurementDevices AS o
        WHERE LTRIM(RTRIM(o.MabaID)) = LTRIM(RTRIM(md.MabaID)) AND o.IsDeleted = 0) = 1
 ORDER BY md.ID;
+
+/* MBA-950: versions are numbered across the device now; the test reports them relative to the
+   device's highest version before it starts, so 1, 2, 3 still mean the first, second, third save */
+DECLARE @Top INT = (SELECT ISNULL(MAX(CorVersion), 0) FROM dbo.DeviceCorrectionSets
+                    WHERE MeasurementDevicesId = @D AND IsDeleted = 0);
 
 DECLARE @V1 NVARCHAR(MAX) = N'[{"Temperature":23,"Reference":50,"Reading":50.0},
                                {"Temperature":23,"Reference":10,"Reading":10.4},
@@ -52,7 +63,8 @@ CREATE TABLE #G (MeasurementDevicesId INT, MabaID NVARCHAR(50), NewestVersion IN
 
 DECLARE @Snap TABLE (Step INT, Outcomes NVARCHAR(100), Versions NVARCHAR(100), Devs NVARCHAR(200), Stored INT,
                      Corrected DECIMAL(18,6), TempRows INT, Err NVARCHAR(400));
-DECLARE @TempRowsBefore INT = (SELECT COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D);
+DECLARE @TempRowsBefore INT = (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 1);
 DECLARE @Err NVARCHAR(400);
 
 BEGIN TRAN;
@@ -60,15 +72,17 @@ BEGIN TRAN;
 /* 1 dry run */
 INSERT #R EXEC dbo.SaveMasterHumidityCorrectionPoints @LoggedInUserEmail = @Email, @MabaID = @Maba, @Data = @V1;
 INSERT @Snap (Step, Outcomes, Stored)
-SELECT 1, STRING_AGG(Outcome, N','), (SELECT COUNT(*) FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D) FROM #R;
+SELECT 1, STRING_AGG(Outcome, N','), (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 2) FROM #R;
 DELETE #R;
 
 /* 2 apply */
 INSERT #R EXEC dbo.SaveMasterHumidityCorrectionPoints @LoggedInUserEmail = @Email, @MabaID = @Maba, @Data = @V1, @Apply = 1;
 INSERT @Snap (Step, Outcomes, Versions, Devs, Stored, Corrected)
-SELECT 2, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion AS NVARCHAR(10)), N','),
+SELECT 2, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion - @Top AS NVARCHAR(10)), N','),
        STRING_AGG(CAST(Deviation AS NVARCHAR(30)), N',') WITHIN GROUP (ORDER BY ReferenceHumidity),
-       (SELECT COUNT(*) FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D),
+       (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 2),
        (SELECT CorrectedExact FROM dbo.fnHumidityAfterCorrection(@D, 23, 50))
 FROM #R;
 DELETE #R;
@@ -76,32 +90,36 @@ DELETE #R;
 /* 3 again */
 INSERT #R EXEC dbo.SaveMasterHumidityCorrectionPoints @LoggedInUserEmail = @Email, @MeasurementDevicesId = @D, @Data = @V1, @Apply = 1;
 INSERT @Snap (Step, Outcomes, Versions, Stored)
-SELECT 3, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion AS NVARCHAR(10)), N','),
-       (SELECT COUNT(*) FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D) FROM #R;
+SELECT 3, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion - @Top AS NVARCHAR(10)), N','),
+       (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 2) FROM #R;
 DELETE #R;
 
 /* 8 same points, corrected note */
 INSERT #R EXEC dbo.SaveMasterHumidityCorrectionPoints @LoggedInUserEmail = @Email, @MeasurementDevicesId = @D, @Data = @V1,
      @Note = N'certificate 950-B', @Apply = 1;
 INSERT @Snap (Step, Outcomes, Versions, Stored)
-SELECT 8, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion AS NVARCHAR(10)), N','),
-       (SELECT COUNT(*) FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D) FROM #R;
+SELECT 8, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion - @Top AS NVARCHAR(10)), N','),
+       (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 2) FROM #R;
 DELETE #R;
 
 /* 4 changed */
 INSERT #R EXEC dbo.SaveMasterHumidityCorrectionPoints @LoggedInUserEmail = @Email, @MeasurementDevicesId = @D, @Data = @V2, @Apply = 1;
 INSERT @Snap (Step, Outcomes, Versions, Stored, Corrected, TempRows)
-SELECT 4, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion AS NVARCHAR(10)), N','),
-       (SELECT COUNT(*) FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D),
+SELECT 4, STRING_AGG(Outcome, N','), STRING_AGG(CAST(CorVersion - @Top AS NVARCHAR(10)), N','),
+       (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 2),
        (SELECT CorrectedExact FROM dbo.fnHumidityAfterCorrection(@D, 23, 30)),
-       (SELECT COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D)
+       (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId
+                                         WHERE s.MeasurementDevicesId = @D AND s.CorrectionMethodId = 1)
 FROM #R;
 DELETE #R;
 
 /* 7 reader */
 INSERT #G EXEC dbo.GetMasterHumidityCorrectionPoints @MabaID = @Maba;
 INSERT @Snap (Step, Versions, Stored)
-SELECT 7, STRING_AGG(CAST(CorVersion AS NVARCHAR(10)), N','), COUNT(*) FROM #G;
+SELECT 7, STRING_AGG(CAST(CorVersion - @Top AS NVARCHAR(10)), N','), COUNT(*) FROM #G;
 
 ROLLBACK;
 
@@ -160,7 +178,7 @@ INSERT @Out SELECT N'5 the temperature certificate is untouched', CAST(@TempRows
 INSERT @Out SELECT N'7 the reader returns the newest version', N'3 (1 row)', CONCAT(Versions, N' (', Stored, N' row)'),
        IIF(Versions = N'3' AND Stored = 1, N'PASS', N'FAIL') FROM @Snap WHERE Step = 7;
 INSERT @Out SELECT N'rolled back', N'0', CAST(COUNT(*) AS NVARCHAR(10)), IIF(COUNT(*) = 0, N'PASS', N'FAIL')
-FROM dbo.MeasurementDevicesHumidityCorrections WHERE MeasurementDevicesId = @D;
+FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @D AND CorrectionMethodId = 2;
 
 IF @D IS NULL
     INSERT @Out VALUES (N'fixture: a master with a temperature certificate', N'one', N'none', N'FAIL');

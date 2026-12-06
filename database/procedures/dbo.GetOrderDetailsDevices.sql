@@ -6,6 +6,7 @@
 -- MBA-1004: returns ShouldShowPercentOfSpec (STAGE 2026-11-16; checked identical to STAGE before it).
 -- MBA-800: returns SecondaryMeasurementUnitId, SecondaryMeasurementUnit (ShortNameEn, e.g. %RH) and
 -- SecondaryMeasurementValueList (checked identical to STAGE before it, 2026-11-19).
+-- MBA-984: returns BillingCycles (checked identical to STAGE before it, 2026-12-03).
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -218,6 +219,9 @@ odi.ShouldShowGraphV,
 -- Written by dbo.SetReportDisplayOptions; 0 = unchecked. ISNULL because odi is LEFT JOINed: an
 -- empty slot with no item row still reads as unchecked, never NULL.
 ISNULL(odi.ShouldShowPercentOfSpec, CAST(0 AS BIT)) AS ShouldShowPercentOfSpec,
+-- MBA-984: the chamber line's billing cycle count, set by a department head through
+-- dbo.SetReportDisplayOptions. NULL = same as the report's own cycle count (the app shows that).
+odi.BillingCycles,
 odi.ShouldShowCertificateIcon,
 odi.RequiredProbability,
 odi.ReportLanguage,

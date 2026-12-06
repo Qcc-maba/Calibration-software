@@ -17,7 +17,9 @@ DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(70), 
                     Result NVARCHAR(10));
 
 DROP TABLE IF EXISTS #R;
-CREATE TABLE #R (OrderDetailId INT, OrderDetailsItemId INT, ShouldShowPercentOfSpec BIT, Outcome NVARCHAR(10));
+CREATE TABLE #R (OrderDetailId INT, OrderDetailsItemId INT, ShouldShowPercentOfSpec BIT,
+                 BillingCycles INT,   /* MBA-984; its own tests are in Test-BillingCycles.sql */
+                 Outcome NVARCHAR(10));
 
 DECLARE @Email NVARCHAR(255), @UserId INT;
 SELECT TOP (1) @Email = u.Email, @UserId = u.ID

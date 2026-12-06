@@ -55,22 +55,16 @@ END;
 
 DECLARE @Results TABLE (Step NVARCHAR(100), Result NVARCHAR(10), Detail NVARCHAR(200));
 
-/* 0. What fnMasterValueAfterCorrection uses: the master's newest CorVersion among rows with an
-      equation. It must hold a °C curve and no %RH curve, or steps 1-3 test nothing. */
-WITH Ranked AS
-(
-    SELECT c.MeasurementId, Rnk = RANK() OVER (ORDER BY c.CorVersion DESC)
-    FROM dbo.MeasurementDevicesCorrections AS c
-    WHERE c.MeasurementDevicesId = @MasterId AND ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL
-)
+/* 0. MBA-950: the master's live certificates (dbo.DeviceCorrectionSets). It must hold a °C
+      certificate and no %RH one, or steps 1-3 test nothing. */
 INSERT INTO @Results
-SELECT N'0. master 31-77 (newest version) is temperature-only',
+SELECT N'0. master 31-77 (live certificates) is temperature-only',
        IIF(SUM(CASE WHEN LTRIM(RTRIM(m.NameEn)) = N'%RH' THEN 1 ELSE 0 END) = 0
            AND SUM(CASE WHEN LTRIM(RTRIM(m.NameEn)) = N'°C' THEN 1 ELSE 0 END) > 0, N'PASS', N'FAIL'),
-       CONCAT(COUNT(*), N' curve segments in the newest version')
-FROM Ranked AS r
-JOIN dbo.Measurements AS m ON m.ID = r.MeasurementId
-WHERE r.Rnk = 1;
+       CONCAT(COUNT(*), N' live certificates')
+FROM dbo.DeviceCorrectionSets AS s
+JOIN dbo.Measurements AS m ON m.ID = s.MeasurementId
+WHERE s.MeasurementDevicesId = @MasterId AND s.IsDeleted = 0;
 
 /* The procedure's result set, as a table to capture it into (its columns, as SQL describes them). */
 CREATE TABLE #Result (Placeholder BIT NULL);

@@ -57,8 +57,7 @@ SELECT TOP (1) @HMaster = md.ID, @HMaba = LTRIM(RTRIM(md.MabaID))
 FROM dbo.MeasurementDevices AS md
 WHERE md.IsDeleted = 0
   AND NULLIF(LTRIM(RTRIM(md.MabaID)), N'') IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS c WHERE c.MeasurementDevicesId = md.ID)
-  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesHumidityCorrections AS h WHERE h.MeasurementDevicesId = md.ID)
+  AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS c WHERE c.MeasurementDevicesId = md.ID)
   AND (SELECT COUNT(*) FROM dbo.MeasurementDevices AS o
        WHERE LTRIM(RTRIM(o.MabaID)) = LTRIM(RTRIM(md.MabaID)) AND o.IsDeleted = 0) = 1
 ORDER BY md.ID;
@@ -122,8 +121,17 @@ DECLARE @CapturedSame TABLE (Seq INT IDENTITY, Exact DECIMAL(38,10), Src NVARCHA
 
 BEGIN TRAN;
 
-INSERT dbo.MeasurementDevicesHumidityCorrections (MeasurementDevicesId, CorVersion, Temperature, ReferenceHumidity, ReadingHumidity, Deviation)
-VALUES (@HMaster, 1, 15, 20, 20.5, 0.5), (@HMaster, 1, 35, 20, 21.0, 1.0), (@HMaster, 1, 25, 80, 79.0, -1.0);
+/* MBA-950: a humidity points certificate in the generic tables */
+DECLARE @HSet TABLE (Id INT);
+INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, ConditionMeasurementId, CorrectionMethodId, CorVersion, SourceSystem)
+OUTPUT inserted.DeviceCorrectionSetId INTO @HSet
+SELECT @HMaster,
+       (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID),
+       (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID),
+       2, 1, N'Manual';
+INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, ConditionValue, Reference, Reading)
+SELECT s.Id, v.T, v.H, v.R FROM @HSet AS s
+CROSS JOIN (VALUES (15, 20, 20.5), (35, 20, 21.0), (25, 80, 79.0)) AS v (T, H, R);
 
 EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
 
