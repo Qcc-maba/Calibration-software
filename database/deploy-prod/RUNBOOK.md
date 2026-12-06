@@ -488,17 +488,13 @@ before (4 of 6 failing) and after (6 of 6 passing), was run on a fresh local cop
 
 ---
 
-# Step 12 - MBA-1060 procedures without the bundle's comment line (MBA-1064)
+# Bundles: keep every CREATE batch exactly the procedure file (MBA-1064)
 
 Step 11's file put a `/* ==== <name> ==== */` separator line in the same batch as each `CREATE OR ALTER`.
 SQL Server stores the whole batch as the procedure's text, so on PROD the four procedures carry that
-extra line, and `Compare-Schema.ps1` (which compares bodies, comments included) reports them as
-DIFFERS although the code equals STAGE.
+extra line, and `Compare-Schema.ps1` (which compares bodies, comments included) reported them as
+DIFFERS although the code equalled STAGE. No fix file: the four have since changed on STAGE (MBA-950,
+MBA-1019), and the line goes away when those deploy from `database/procedures/`.
 
-| File | What to expect |
-|---|---|
-| `12-MBA-1064-MBA1060-procedures-no-comment.sql` | Re-creates the same four procedures from `database/procedures/`, each separator now a `PRINT` batch of its own. Last result: 4 rows, all `MATCHES STAGE` and `OK`, and `HEBREW OK` on `stg.MergeMeasurementDevicesCorrection`. No behaviour change. Then `Compare-Schema.ps1 -FailOnUnexpected`. |
-
-**Next bundle: keep every CREATE batch exactly the procedure file.** A comment, a banner or a blank
-`PRINT` between `GO` and `CREATE` becomes part of the procedure on that server only. Put separators in
-their own batch, as file 12 does.
+A comment, a banner or a `PRINT` between `GO` and `CREATE` becomes part of the procedure on that server
+only. In the next bundle, put separators in a batch of their own (`PRINT N'dbo.X'; GO`).
