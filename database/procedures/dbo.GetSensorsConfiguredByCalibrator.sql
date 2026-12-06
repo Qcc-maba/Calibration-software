@@ -76,6 +76,8 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
                 ELSE IIF(ltc.WorkRangeMax2 > ltc.WorkRangeMax, ltc.WorkRangeMax2, ltc.WorkRangeMax)
            END AS WorkRangeMaxOverall,
            IIF(ltc.WorkRangeMin2 IS NOT NULL, CAST(1 AS BIT), CAST(0 AS BIT)) AS HasSecondRange,
+           -- MBA-843: the resolution chosen in the logger dialog (NULL = the sensor's default)
+           srl.DecimalPlaces,
            -- MBA-902: numeric order, not join order
            STRING_AGG(csr.ChannelNumber,',') WITHIN GROUP (ORDER BY csr.ChannelNumber) as ChannelList
     FROM dbo.MeasurementDevices as ltc
@@ -105,7 +107,8 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
     ltc.WorkRangeMin2,
     ltc.WorkRangeMax2,
     ltc.WorkRangeUnitId2,
-    u2.ShortNameEn
+    u2.ShortNameEn,
+    srl.DecimalPlaces
     -- MBA-902: stable order, so the list does not reshuffle between calls
     ORDER BY
         TRY_CAST(LEFT(ltc.MabaID, CHARINDEX('-', ltc.MabaID + '-') - 1) AS INT),

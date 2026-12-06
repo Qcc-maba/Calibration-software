@@ -35,6 +35,11 @@
     Also: errors now reach the caller. The CATCH used to SELECT ERROR_MESSAGE() and roll back, which
     the app ignored, so a failed save reported success. And an e-mail that resolves to no user is
     refused instead of saving a relation that belongs to nobody (and so shows to everybody).
+
+    MBA-843 (2026-12-06): @DecimalPlaces, the resolution the calibrator chose for this sensor in the
+    logger dialog (display only - readings are saved unrounded). Stored on the live relation. NULL
+    leaves the saved choice as it is, so callers that do not send it change nothing. Refused with
+    51004 when it is above the sensor's HighestDecimalPlaces (kyulan HighestPrecision), when known.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -46,7 +51,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @SensorMeasurementDeviceId INT,
 @UnitId INT NULL,
 @WorkRangeUnitId INT NULL,
-@ChannelNumbers NVARCHAR(MAX)
+@ChannelNumbers NVARCHAR(MAX),
+@DecimalPlaces TINYINT = NULL
 
 AS
 BEGIN
@@ -78,6 +84,15 @@ JOIN dbo.MeasurementDevicesMainClasses as mc ON md.MainClassId = mc.Id
 WHERE mc.NameEnglish = 'Sensor' AND md.ID = @SensorMeasurementDeviceId AND md.IsDeleted = 0
 )
 THROW 51000, 'Incorrect @SensorMeasurementDeviceId passed. Device is not sensor or inactive.', 1;
+
+/* MBA-843: never more decimal places than the sensor supports. */
+IF @DecimalPlaces IS NOT NULL
+   AND (@DecimalPlaces > 9
+        OR EXISTS (SELECT 1 FROM dbo.MeasurementDevices
+                   WHERE ID = @SensorMeasurementDeviceId
+                     AND HighestDecimalPlaces IS NOT NULL
+                     AND @DecimalPlaces > HighestDecimalPlaces))
+THROW 51004, 'Incorrect @DecimalPlaces passed. It is above the sensor''s highest resolution.', 1;
 
 DROP TABLE IF EXISTS #Channels
 
@@ -157,6 +172,15 @@ BEGIN TRY
 	                 AND [IsDeleted] = 0
 	                 AND UpdateUserID = @LoggedInUserId)
 		THROW 51003, 'The sensor-logger relation was saved but is not owned by the caller.', 1;
+
+	/* MBA-843: the chosen resolution, on this sensor's live relation only. */
+	IF @DecimalPlaces IS NOT NULL
+		UPDATE [dbo].[SensorToLoggerRelation]
+		SET DecimalPlaces = @DecimalPlaces, UpdatedDate = GETDATE()
+		WHERE [SensorMeasurementDeviceId] = @SensorMeasurementDeviceId
+		  AND [LoggerMeasurementDeviceId] = @LoggerMeasurementDeviceId
+		  AND [IsDeleted] = 0
+		  AND (DecimalPlaces IS NULL OR DecimalPlaces <> @DecimalPlaces)
 
 --Insert new data
 	INSERT [dbo].[ChannelsToSensorRelation]([SensorMeasurementDeviceId],[LoggerMeasurementDeviceId],[ChannelNumber])
