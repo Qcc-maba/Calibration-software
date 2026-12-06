@@ -79,6 +79,11 @@ BEGIN TRY
         CONCAT(@Rows, N' row, ', @Cals2 - @Cals, N' calibrator change, ', @Notes2 - @Notes, N' notifications'),
         IIF(@Rows = 1 AND @Cals2 = @Cals AND @Notes2 = @Notes, N'PASS', N'FAIL'));
 
+    /* 10. Spaces in the list are fine. */
+    EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @Day, @QuartersOfDay = N'0, 2', @LoggedInUserEmail = @Email, @ReplaceQuarters = 1;
+    EXEC sys.sp_executesql @SlotsOf, N'@s NVARCHAR(10) OUTPUT, @w INT, @c INT, @d DATE', @s = @Slots OUTPUT, @w = @Wp, @c = @Car, @d = @Day;
+    INSERT @Out VALUES (N'10 replace accepts spaces in the list (''0, 2'')', N'0,2', @Slots, IIF(@Slots = N'0,2', N'PASS', N'FAIL'));
+
     /* 4. Replace on a car-day that does not exist yet writes exactly that set. */
     EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @NewDay, @QuartersOfDay = N'2', @LoggedInUserEmail = @Email, @ReplaceQuarters = 1;
     EXEC sys.sp_executesql @SlotsOf, N'@s NVARCHAR(10) OUTPUT, @w INT, @c INT, @d DATE', @s = @Slots OUTPUT, @w = @Wp, @c = @Car, @d = @NewDay;
@@ -105,11 +110,12 @@ INSERT @Out VALUES (N'5 replace with no slot is refused', N'51000 At least one t
     CONCAT(ISNULL(CAST(@ErrNo AS NVARCHAR(10)), N'no error'), N' ', LEFT(@Err, 60)),
     IIF(@ErrNo = 51000 AND @Err LIKE N'At least one time slot%', N'PASS', N'FAIL'));
 
-/* 6, 7. Replace with '' (parses as slot 0) or a slot outside 0..3 is refused. */
+/* 6-9. Replace with '' or an empty piece (each parses as slot 0), or a slot outside 0..3, is refused. */
 DECLARE @Bad TABLE (Seq INT IDENTITY, List NVARCHAR(10), Label NVARCHAR(60));
-INSERT @Bad (List, Label) VALUES (N'', N'6 replace with an empty string is refused'), (N'1,5', N'7 replace with a slot outside 0..3 is refused');
+INSERT @Bad (List, Label) VALUES (N'', N'6 replace with an empty string is refused'), (N'1,5', N'7 replace with a slot outside 0..3 is refused'),
+    (N'1,,3', N'8 replace with an empty piece is refused'), (N'1,3,', N'9 replace with a trailing comma is refused');
 DECLARE @i INT = 1, @List NVARCHAR(10), @Label NVARCHAR(60);
-WHILE @i <= 2
+WHILE @i <= 4
 BEGIN
     SELECT @List = List, @Label = Label FROM @Bad WHERE Seq = @i;
     SET @Err = NULL; SET @ErrNo = NULL;

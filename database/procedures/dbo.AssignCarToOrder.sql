@@ -36,7 +36,8 @@
 --      2026-12-03 STAGE still had the silent CATCH (modify_date 2026-08-31 09:10).
 --   2. The quarter guard `SUM(QuarterId) > 6` is only a coarse sanity check (0+1+2+3 = 6),
 --      so it never rejects a legitimate full-day selection but also does not validate that
---      values are strictly within {0,1,2,3}. Preserved from the original.
+--      values are strictly within {0,1,2,3}. Preserved from the original for the default mode;
+--      @ReplaceQuarters = 1 validates the list strictly (note 3).
 --   3. Time slots. By default (@ReplaceQuarters = 0) an existing car-day keeps its slots and
 --      gains the ones passed: COALESCE(new, existing), so a slot can never be cleared. To
 --      drop one, the edit dialogs removed the whole day (dbo.RemoveCarAssignment) and wrote
@@ -92,7 +93,13 @@ IF @ReplaceQuarters = 1 AND (NULLIF(LTRIM(RTRIM(@QuartersOfDay)), N'') IS NULL
                              OR NOT EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId BETWEEN 0 AND 3))
 THROW 51000, 'At least one time slot is required when replacing the time slots.', 1;
 
-IF @ReplaceQuarters = 1 AND EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId IS NULL OR QuarterId NOT BETWEEN 0 AND 3)
+/* Checked on the raw list as well: dbo.ParseCSVToTable returns an empty piece for '1,,3', '1,3,'
+   or ',1', and an empty piece becomes slot 0. Spaces are allowed; anything else but 0-3 and
+   single commas between them is refused. */
+DECLARE @SlotList NVARCHAR(10) = REPLACE(@QuartersOfDay, N' ', N'')
+IF @ReplaceQuarters = 1 AND (EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId IS NULL OR QuarterId NOT BETWEEN 0 AND 3)
+                             OR @SlotList LIKE N'%[^0-3,]%' OR @SlotList LIKE N'%,,%'
+                             OR @SlotList LIKE N',%' OR @SlotList LIKE N'%,')
 THROW 51000, 'Time slots must be 0 to 3 when replacing the time slots.', 1;
 
 DECLARE @OrderWorkPlanId INT
