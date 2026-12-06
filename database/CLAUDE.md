@@ -42,6 +42,30 @@ Priority through `[31.168.173.93]`. Which one a database uses is the row in
 The resolver refuses rather than guessing: no row (51020), or a server wrong for the database
 (51021, `dbo.fnPriorityLinkRefusal`, the only module that may contain the production address).
 
+## Cancelled Priority service calls (MBA-1073)
+
+- When Priority cancels a service call it opens a replacement and moves the MABA number to it; the
+  cancelled call keeps **no** `MBANUM`. Find a row's replacement by our own `MbaReportNumber`, else
+  by the same `SERN` + `DOC_N`. Never by the cancelled DOC.
+- `dbo.ReconcileCancelledServiceCalls` (hourly, from `stg.MergeOrdersData`) repoints a device row to
+  its replacement or retires it. **`IsCancelled = 1` on `OrderDetailsItems` means "retired because
+  Priority cancelled the call"** and always comes with `IsDeleted = 1`, so a user's delete
+  (`IsCancelled = 0`) stays distinguishable. A row someone worked on is never retired, only reported.
+- **A replacement is often NOT the same device on the same order line** (PROD 2026-12-06: of 24,
+  7 were; 8 had no line, 6 sat on another order, 3 were another device with the same MABA number).
+  A row is repointed only to the same `SERN` on its own line or on none; everything else is a
+  `Review-*` row, listed per applied run in `dbo.ReconcileCancelledServiceCallsLog`.
+- **The hourly items MERGE must not write columns the app or another job owns.** Until 2026-12-06
+  its change test was always true (it compared `UpdatedDate` with `GETDATE()`), so it rewrote every
+  in-window row hourly and fed NULL into `ActualCalibrationDate` (saved by the wizard) and
+  `CustomerReceivingDate` (filled by the 02:00 `RefreshPackingDataFromPriority`), and it reset
+  `UpdateUserID` to 0 on every real change. All three are now insert-only there; `UpdatedDate` is
+  still set on a real change. Rows older than that fix may have lost those values.
+- `stg.MergeOrdersData` skips DOCs listed in `dbo.PriorityCancelledServiceCalls`; deploy the table
+  before the procedure, or every sync fails.
+- **`OrderDetailsItemId` alone is not unique** (an identity, but STAGE has one id on two rows). Key
+  writes on `(OrderDetailId, OrderDetailsItemId)`, the table's primary key.
+
 ## The wizard's "already assigned" error is a business rule
 
 `dbo.AssignMeasurmentDeviceToOrderDetailsItems` throws `51000, 'Sensor with specified channel(s)
@@ -56,18 +80,54 @@ procedure, read the exception, `rollback()`. Only a faithful payload reproduces 
 "succeeds" and proves nothing. This is what produced the real text behind two "Internal server
 error"s in one afternoon.
 
-## Master compensation: two certificate shapes (MBA-950)
+## Master compensation: one set of tables for every certificate (MBA-950)
 
-- **Temperature** certificates are one-axis RANGES in `dbo.MeasurementDevicesCorrections`
-  (`Value1..Value2`, one equation per range), read by `dbo.fnMasterValueAfterCorrection`.
-- **Humidity** certificates are POINTS (temperature, reference %RH, deviation) in
-  `dbo.MeasurementDevicesHumidityCorrections`, read by `dbo.fnHumidityAfterCorrection`: triangle
-  interpolation at the master's *compensated* temperature (Nofar, 38472). Written only by
-  `dbo.SaveMasterHumidityCorrectionPoints`. Never put points in the range table, or ranges in the
-  points table: each function reads its table only one way.
-- An RH row's temperature input is the other row of its `PairId`, compensated against that row's own
-  master. Old one-axis `%RH` curves still answer when a master has no points.
+- Every certificate is a row in `dbo.DeviceCorrectionSets` (device, quantity, `CorVersion`,
+  `CorrectionMethodId`) with its POINTS in `dbo.DeviceCorrectionPoints` (`Reference`, `Reading`;
+  `Deviation` is computed). `dbo.CorrectionMethods`: 1 = one-axis interpolation, 2 = two-axis
+  (`ConditionMeasurementId` / `ConditionValue`, e.g. humidity over temperature).
+- `dbo.fnDeviceCorrection` is the only place compensation is computed;
+  `dbo.fnCurrentDeviceCorrectionSet` is the only definition of "current" (highest live `CorVersion`
+  of that quantity). `fnMasterValueAfterCorrection` and `fnHumidityAfterCorrection` are wrappers kept
+  for their callers.
+- `CorVersion` is numbered across the device (MABA 2000 does the same), but each quantity has its own
+  current certificate: saving one quantity never hides another. No carry-forward copies.
+- Humidity: triangle interpolation at the master's *compensated* temperature (Nofar, 38472). An RH
+  row's temperature input is the other row of its `PairId`, compensated against that row's own master.
+- MABA 2000 certificates arrive hourly through `stg.MergeMeasurementDevicesCorrection`, which writes
+  the new tables and still archives into the old `dbo.MeasurementDevicesCorrections`: the SSIS
+  package reads `MAX(CreatedDate)` from that table as its hourly watermark, so it must keep
+  receiving rows (or be replaced by a same-name view). `dbo.GetMeasurementDevicesCorrections` (the station) returns the current
+  one-axis certificate as range rows, the same shape as before.
+- The old tables `dbo.MeasurementDevicesCorrections` and `dbo.MeasurementDevicesHumidityCorrections`
+  are no longer read. Migration: `database/data/Migrate-DeviceCorrections.sql`; proof:
+  `database/diagnostics/Compare-DeviceCorrection-Legacy.sql`.
 - `THROW` returns an **empty message** when its text contains `%`. Write "percent RH".
 - `dbo.GetMasterValuesAfterCorrection` gives the sensors table the same numbers before a save.
   The browser must not compute compensation itself.
+
+## One record per temperature/humidity device (MBA-1019)
+
+- A device that measures several quantities is ONE record with one row per range in
+  `dbo.MeasurementDeviceRanges` (quantity, limits, unit, resolution, dates; no calibration date =
+  "Not calibrated"). 30-1000-1 / 30-1000-2 became 30-1000. A device with no range rows keeps its
+  single range on `dbo.MeasurementDevices`; `dbo.fnMeasurementDeviceRanges` reads both shapes.
+- The device record is derived from its ranges: CalibrationDate = latest, NextCalibration =
+  furthest (Nofar, 38566); slot 1 = Temperature, slot 2 = Humidity (MBA-902's WorkRange*2);
+  MeasurementId = °C, so the station, which asks for certificates by number only, keeps getting the
+  temperature curve. Whoever writes a range writes these in the same transaction.
+- **Turn a MABA number into a device only through `dbo.fnDeviceForMabaId`.** MABA 2000 (kyulan)
+  and station settings still use the old numbers. It answers the merged device whose range came
+  from that number (`LegacyMabaID`) with that range's quantity, else the active device with exactly
+  that number. The old number wins: it is retired, so a record created with it anyway must not
+  capture certificates. No suffix is parsed: 30-700-2 was °C.
+  Users: the hourly sync, the station's certificate read (`GetMeasurementDevicesCorrections`),
+  `ImportMissingDevicesFromKyulan` and create/edit device (51071 for an old number). The one-off
+  kyulan imports `ImportInstrumentWorkRangeFromKyulan`, `ImportMeasurementDeviceClassFromKyulan`
+  and `BackfillSensorWorkRangeFromText` still match `MabaID` directly, so they skip merged devices
+  (and count them as unknown). Before running one again, route it through the function and have
+  it write the device's ranges, not only its columns.
+- Merge script: `database/data/Merge-SuffixedMeasurementDevices.sql`. 30- by pattern; 21- / 31-
+  only by the explicit list Nofar reviewed (some are separate probes: 21-712). Tests:
+  `database/tests/Test-MergedDeviceOldNumbers.sql`.
 

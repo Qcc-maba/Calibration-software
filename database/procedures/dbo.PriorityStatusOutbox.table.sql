@@ -25,8 +25,9 @@
         ReportOnly : accepted while dbo.PriorityStatusWriteMode was 'ReportOnly'. NEVER sent, even
                      after sending is switched on: the dry-run log stays a dry-run log.
         Refused    : failed a rule; Reason says which.
-    Phase 3 adds the sending states (Pending, Sent, Loaded, Rejected). A row Priority rejects is never
-    retried automatically: a rejection means Priority refused the content, so a retry fails again, and
+    Phase 3 adds the sending states (Pending, Sent, Loaded, Rejected) and their columns, in
+    database/schema/dbo.PriorityStatusOutbox.Sending.sql: run it after this file. A row Priority
+    rejects is never retried automatically: a rejection means Priority refused the content, so a retry fails again, and
     a row that was in fact loaded would become a duplicate. A person decides.
 */
 /*

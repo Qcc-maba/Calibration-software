@@ -56,6 +56,9 @@ namespace Maba.VCT.Core
         private Timer TimerRediscover = null;
         private int _rediscoverRunning;
 
+        /// <summary>MBA-1058: failed connects in a row per network instrument tunnel, so a unit switched off logs once, not every pass.</summary>
+        private readonly ConcurrentDictionary<string, int> _tcpConnectFailures = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
         private MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.HardwareDeviceHost>> DeviceHost_Slim = new MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.HardwareDeviceHost>>(new ConcurrentDictionary<string, Device.HardwareDeviceHost>());
         private MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.WebSocketDeviceHost>> WSDeviceHost_Slim = new MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.WebSocketDeviceHost>>(new ConcurrentDictionary<string, Device.WebSocketDeviceHost>());
         private MyReaderWriterLockSlim<List<Device.DeviceHostPending>> DeviceHost_Pending_Slim = new MyReaderWriterLockSlim<List<Device.DeviceHostPending>>(new List<Device.DeviceHostPending>());
@@ -943,9 +946,17 @@ namespace Maba.VCT.Core
             int serialCount = 0;
             int tcpCount = 0;
 
+            // Network instrument tunnels (MBA-1058): one link per address and port, however often it is configured,
+            // all connected at once. A unit that is off or unreachable now is retried on every rediscovery pass.
+            OpenTcpInstruments(TcpTunnelsToReconnect(tunnelsToOpen, null), "STARTUP");
+
             foreach (var t in tunnelsToOpen)
             {
-                if (!string.IsNullOrWhiteSpace(t.VisaResource))
+                if (t.IsTcpClient())
+                {
+                    continue; // opened above
+                }
+                else if (!string.IsNullOrWhiteSpace(t.VisaResource))
                 {
                     // VISA tunnel: open a VisaCom on the configured resource (needs a VISA runtime).
                     Libs.Trace.Tracer.Info($"[STARTUP] Opening VISA resource {t.VisaResource}...");
@@ -1047,7 +1058,9 @@ namespace Maba.VCT.Core
             TimerManager_DeviceHost.Start();
             Libs.Trace.Tracer.Info($"[STARTUP] Device timer started (interval={CurrentServerSettings.ServerTimerInterval}ms)");
 
-            if (CurrentServerSettings.AutoDiscoverTransports && CurrentServerSettings.RediscoverIntervalSeconds > 0)
+            // A network instrument tunnel needs the timer too, discovery or not: it is what reconnects a dropped link.
+            var anyTcpInstrument = CurrentServerSettings.Tunnels.Any(t => t != null && t.IsTcpClient());
+            if ((CurrentServerSettings.AutoDiscoverTransports || anyTcpInstrument) && CurrentServerSettings.RediscoverIntervalSeconds > 0)
             {
                 TimerRediscover = new Timer();
                 TimerRediscover.Interval = CurrentServerSettings.RediscoverIntervalSeconds * 1000;
@@ -1330,15 +1343,18 @@ namespace Maba.VCT.Core
 
         private DeviceSettings Lookup4Settings(string name)
         {
-            DeviceSettings value = null;
-            if (Dic_DeviceSettings.TryGetValue(name, out value))
-            {
-                if (value != null)
-                {
-                    return value;
-                }
-            }
+            return LookupSettings(Dic_DeviceSettings, name);
+        }
 
+        /// <summary>
+        /// The device settings named <paramref name="name"/>, or the defaults. A tunnel with no Name (null) gets the
+        /// defaults too: a null key used to throw ArgumentNullException out of AddDevice_Pending_ComLayer (PR #87 review).
+        /// </summary>
+        internal static DeviceSettings LookupSettings(IDictionary<string, DeviceSettings> settings, string name)
+        {
+            DeviceSettings value;
+            if (name != null && settings != null && settings.TryGetValue(name, out value) && value != null)
+                return value;
             return new DeviceSettings();
         }
 
@@ -1391,7 +1407,11 @@ namespace Maba.VCT.Core
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(t.VisaResource))
+                if (t.IsTcpClient())
+                {
+                    return OpenTcpInstrument(t, phase);
+                }
+                else if (!string.IsNullOrWhiteSpace(t.VisaResource))
                 {
                     var visa = new ComLayer.VisaCom(t.VisaResource, t) { TimeoutMs = t.VisaTimeoutMs };
                     AddDevice_Pending_ComLayer(visa);
@@ -1552,6 +1572,12 @@ namespace Maba.VCT.Core
         {
             var held = CurrentlyHeldTransports();
 
+            // MBA-1058: a network instrument is never discovered, only configured - so a configured one that is not
+            // held (off at startup, or its link dropped and was released) is connected again here.
+            OpenTcpInstruments(TcpTunnelsToReconnect(CurrentServerSettings.Tunnels, held), "RECONNECT");
+
+            if (!CurrentServerSettings.AutoDiscoverTransports) return;
+
             // The configured tunnels stay claimed too, or a static tunnel that is merely closed at
             // this instant would be rediscovered and opened a second time.
             var claimed = new List<ComLayer.Tunnel>(CurrentServerSettings.Tunnels);
@@ -1562,6 +1588,95 @@ namespace Maba.VCT.Core
 
             Libs.Trace.Tracer.Info("[REDISCOVER] {0} new transport(s) appeared since startup.", found.Count);
             foreach (var t in found) OpenDiscoveredTunnel(t, "REDISCOVER");
+        }
+
+        /// <summary>
+        /// MBA-1058: the configured network instrument tunnels with no link held to their address and port - the ones
+        /// the next rediscovery pass connects. A link is held from the moment it opens (pending, not yet identified)
+        /// until it is released as dead, so a unit is never dialled twice.
+        /// </summary>
+        internal static List<ComLayer.Tunnel> TcpTunnelsToReconnect(IEnumerable<ComLayer.Tunnel> configured, IEnumerable<ComLayer.Tunnel> held)
+        {
+            var heldEndpoints = new HashSet<string>(
+                (held ?? Enumerable.Empty<ComLayer.Tunnel>()).Where(t => t != null && t.IsTcpClient()).Select(TcpEndpointKey),
+                StringComparer.OrdinalIgnoreCase);
+
+            return (configured ?? Enumerable.Empty<ComLayer.Tunnel>())
+                .Where(t => t != null && t.IsTcpClient())
+                .GroupBy(TcpEndpointKey, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .Where(t => !heldEndpoints.Contains(TcpEndpointKey(t)))
+                .ToList();
+        }
+
+        internal static string TcpEndpointKey(ComLayer.Tunnel t)
+        {
+            return t.TcpClientAddress.Trim() + ":" + t.TcpClientPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// MBA-1058: whether a failed connect is logged. The first failure and every 10th after it: with a 30 s pass, a
+        /// unit left switched off writes one line every five minutes instead of 120 an hour.
+        /// </summary>
+        internal static bool LogTcpConnectFailure(int failuresInARow)
+        {
+            return failuresInARow == 1 || failuresInARow % 10 == 0;
+        }
+
+        /// <summary>
+        /// Connects every given network instrument at the same time, so N units that are switched off cost one connect
+        /// timeout, not N of them (PR #87 review). Waits for all of them before returning.
+        /// </summary>
+        [ExcludeFromCodeCoverage]
+        private void OpenTcpInstruments(List<ComLayer.Tunnel> tunnels, string phase)
+        {
+            if (tunnels == null || tunnels.Count == 0) return;
+            if (tunnels.Count == 1)
+            {
+                OpenTcpInstrument(tunnels[0], phase);
+                return;
+            }
+            Task.WaitAll(tunnels.Select(t => Task.Run(() => OpenTcpInstrument(t, phase))).ToArray());
+        }
+
+        /// <summary>Connects one network instrument and hands the link to the pending list, where identification takes over.</summary>
+        [ExcludeFromCodeCoverage]
+        private bool OpenTcpInstrument(ComLayer.Tunnel t, string phase)
+        {
+            var key = TcpEndpointKey(t);
+            var tcp = new ComLayer.TcpInstrumentCom(t.TcpClientAddress, t.TcpClientPort, t) { ConnectTimeoutMs = t.TcpConnectTimeoutMs };
+            try
+            {
+                tcp.Open();
+            }
+            catch (Exception ex)
+            {
+                tcp.Dispose();
+                var failures = _tcpConnectFailures.AddOrUpdate(key, 1, (_, n) => n + 1);
+                if (LogTcpConnectFailure(failures))
+                    Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) not reachable ({3} in a row): {4} - retrying every {5} s",
+                        phase, key, t.Name ?? "?", failures, ex.Message, CurrentServerSettings.RediscoverIntervalSeconds);
+                return false;
+            }
+
+            try
+            {
+                AddDevice_Pending_ComLayer(tcp);
+            }
+            catch (Exception ex)
+            {
+                // never leave a connected socket behind: an instrument that takes one SCPI client would stay blocked
+                tcp.Dispose();
+                Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected, but could not be added - link closed: {3}",
+                    phase, key, t.Name ?? "?", ex.Message);
+                return false;
+            }
+
+            int before;
+            _tcpConnectFailures.TryRemove(key, out before);
+            Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected{3}", phase, key, t.Name ?? "?",
+                before > 0 ? string.Format(" after {0} failed attempt(s)", before) : "");
+            return true;
         }
 
         [ExcludeFromCodeCoverage]

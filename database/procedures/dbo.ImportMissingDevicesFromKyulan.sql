@@ -94,8 +94,9 @@ BEGIN
     LEFT JOIN dbo.MeasurementDeviceUnits AS u
            ON u.MeasurementDeviceUnitSourceId = k.WorkRangeUnit
           AND u.IsDeleted = 0
-    WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices AS m
-                      WHERE m.MabaID = k.MabaID AND m.IsDeleted = 0)
+    /* MBA-1019: a number that resolves - an active device, or an old number of a merged device
+       (kyulan still lists 30-1000-1 / 30-1000-2) - is not missing. */
+    WHERE NOT EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(k.MabaID))
       AND (k.MainClass IS NULL
            OR EXISTS (SELECT 1 FROM dbo.MeasurementDevicesMainClasses AS c WHERE c.Id = k.MainClass))
       AND (@OnlyInCalibrationDate = 0 OR k.NextCalibration > GETDATE());

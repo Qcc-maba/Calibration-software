@@ -62,3 +62,80 @@ CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusWriteMode (?mode?='send' or ?
 # PROD has the phase 1-2 versions of the same two CHECKs; they are replaced when phase 3 deploys.
 CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusOutbox (?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
 CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusWriteMode (?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
+
+# ---- MBA-950 generic correction tables: on STAGE 2026-12-02, not on PROD yet ----
+# (The earlier MBA-950 block - humidity points, PR #73 - reached PROD on 2026-11-29 and is replaced by
+# this one.) Every certificate in DeviceCorrectionSets/Points; the old functions are wrappers over
+# fnDeviceCorrection. Delete this block in the change that deploys it to PROD, in the order given in
+# database/data/Migrate-DeviceCorrections.sql (tables and functions, the merge, the migration, then the
+# rest).
+COLUMNS     | STAGE only | dbo.CorrectionMethods.*                              | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionSets.*                           | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionPoints.*                         | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CorrectionMethods*                             | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionSets*                          | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionPoints*                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnCurrentDeviceCorrectionSet                     | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection                               | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection1D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection2D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnParseCorrectionEquation                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection (multi-statement -> inline), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnMasterValueAfterCorrection                     | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-950 has-correction checks read the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-950 same as the singular procedure, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-950 has-correction check reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterHumidityCorrectionPoints                | MBA-950 reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-950 station read, same shape, from the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-950 also writes the new tables, not deployed to PROD yet
+
+# ---- MBA-1019 one record per temperature/humidity device: on STAGE, not on PROD yet ----
+# Needs the MBA-950 block above on PROD first. Order: the table, the two functions, the five
+# procedures, then database/data/Merge-SuffixedMeasurementDevices.sql (dry run, then @Apply = 1).
+# Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.MeasurementDeviceRanges.*                        | MBA-1019 ranges of merged devices, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurementDeviceRanges*                       | MBA-1019 ranges of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceForMabaId                                | MBA-1019 resolves old numbers of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnMeasurementDeviceRanges                        | MBA-1019 ranges of any device, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ImportMissingDevicesFromKyulan                   | MBA-1019 skips old numbers of merged devices, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateEquipmentRecord                            | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.EditEquipmentRecord                              | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-1019 one call saves each range of a merged device + range dates, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetAllCalibrationDevices                         | MBA-1019 RangesJson column, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  | MBA-1019 RangesJson column (file added to the repo), not deployed to PROD yet
+
+# ---- MBA-984 billing cycles per chamber line: on STAGE 2026-12-03, not on PROD yet ----
+# Order: database/schema/dbo.OrderDetailsItems.BillingCycles.sql, then dbo.GetOrderDetailsDevices and
+# dbo.SetReportDisplayOptions, then database/tests/Test-BillingCycles.sql. Delete this block when deployed.
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.BillingCycles                 | MBA-984, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         | MBA-984 count between 0 and 1000, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 @BillingCycles + @ShouldResetBillingCycles, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
+
+# ---- MBA-1046 car assignment writes + work diary: STAGE ahead of PROD (STATUS item 34) ----
+# CS PR #90 (on STAGE 2026-12-03): AssignCarToOrder, RemoveCarAssignment. The follow-up branch
+# MBA-1046-work-diary-missing-assignments (PR #91) changes AssignCarToOrder and RemoveCarAssignment again,
+# AssignCalibratorsToOrder and GetWorkPlanData, and adds
+# data/Repair-CarDaysWithoutCalibrator.sql. CS PR #92 (MBA-1046-absolute-time-slots) adds the optional
+# @ReplaceQuarters to AssignCarToOrder (the ROUTINES entry). Delete this block in the change that deploys
+# all three PRs to PROD; if #92 goes later, keep the ROUTINES line until it does.
+ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 new optional @ReplaceQuarters (exact time-slot set); not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 a no-car calibrator is on the order: one live row per person, notify only the added; not deployed to PROD yet
+# ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
+# PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
+# (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
+COLUMNS     | STAGE only | dbo.PriorityCancelledServiceCalls.*                 | MBA-1073 cancelled-call cache, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.PriorityCancelledServiceCalls*                | MBA-1073 cancelled-call cache, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             | MBA-1073 run log, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.ReconcileCancelledServiceCallsLog*            | MBA-1073 run log, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.ReconcileCancelledServiceCalls                  | MBA-1073, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1073 skips cancelled calls + calls the reconcile; deploy after the table and procedure

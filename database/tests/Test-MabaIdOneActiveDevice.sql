@@ -116,10 +116,12 @@ DECLARE @CMaba NVARCHAR(50) =
     SELECT TOP (1) d.MabaID
     FROM dbo.MeasurementDevices AS d
     WHERE d.IsDeleted = 1
-      AND EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections c WHERE c.MeasurementDevicesId = d.ID AND c.IsDeleted = 0)
+      AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets c
+                  WHERE c.MeasurementDevicesId = d.ID AND c.IsDeleted = 0 AND c.CorrectionMethodId = 1)
       /* the active copy has a certificate too, so 0 rows would really be a failure */
       AND EXISTS (SELECT 1 FROM dbo.MeasurementDevices a
-                  JOIN dbo.MeasurementDevicesCorrections ac ON ac.MeasurementDevicesId = a.ID AND ac.IsDeleted = 0
+                  JOIN dbo.DeviceCorrectionSets ac ON ac.MeasurementDevicesId = a.ID AND ac.IsDeleted = 0
+                                                  AND ac.CorrectionMethodId = 1
                   WHERE a.MabaID = d.MabaID AND a.IsDeleted = 0)
     ORDER BY d.ID
 );

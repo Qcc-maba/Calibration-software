@@ -7,7 +7,19 @@
     and the update-report family (UC, UD, UM, UF, UG). It checks the step, records it in
     dbo.PriorityStatusOutbox, and returns one row saying what happened.
 
-    Nothing is sent to Priority here, in any mode. Sending is phase 3.
+    Nothing is sent to Priority here. dbo.SendPriorityStatusOutbox sends what this procedure accepted.
+
+    What an accepted event becomes is decided per calibration, by its AC:
+        AC          'Pending' when the mode is Send, else 'ReportOnly'.
+        any other   'Pending' when the calibration's AC is being sent (Pending, Sent, Loaded, or
+                    Rejected - Priority retries a rejection for 72 hours), whatever the mode is now;
+                    else 'ReportOnly'. A calibration opened while the mode was ReportOnly stays
+                    'ReportOnly' to the end: Priority never got its AC. And one already being sent
+                    keeps all its steps while the mode is switched to ReportOnly and back: the
+                    sender only sends in Send mode, so they wait instead of leaving Priority an H2
+                    without its H1.
+        Off         is the kill switch: nothing is recorded at all, so a calibration that goes on
+                    during Off has gaps in Priority. Use ReportOnly to pause sending.
 
     A rule refusal is NOT an error. The app's action (signing, generating a report) must never fail
     because Priority reporting refused it; the refusal is recorded with its reason and returned. Only
@@ -45,6 +57,12 @@
     HRWithoutH1         a rejection is of a first-signed report.
     AlreadyOnHold / NotOnHold   DC/DM cannot follow DC/DM; FC must follow DC/DM. Same for UD/UM -> UF.
     UGWithoutUC         an update report is generated only after one was opened.
+    RepeatedWithinWindow  checked last: the same code for the same Doc by the same user, accepted
+                        less than two minutes ago under another EventKey, with nothing in between but
+                        the steps one Send produces (GR, CD, H1, H2). The app gives every Send its own
+                        key, so a double Send would otherwise reach Priority as two reports. A
+                        rejection, hold or update-report step in between makes it a real second action.
+                        AC and CD are once-only anyway.
 
     Concurrency: calls are serialised per Doc with an application lock, so two signatures arriving
     together are checked one after the other against the same history. If the lock cannot be had
@@ -141,6 +159,11 @@ BEGIN
                                            WHERE Doc = @Doc AND StatusCode = 'AC' AND State <> 'Refused')
                               THEN 1 ELSE 0 END;
 
+    /* The state of the app's own AC for this Doc: decides whether later steps are sent at all. */
+    DECLARE @AcState VARCHAR(12) = (SELECT TOP (1) State FROM dbo.PriorityStatusOutbox
+                                    WHERE Doc = @Doc AND StatusCode = 'AC' AND State <> 'Refused'
+                                    ORDER BY OutboxId);
+
     DECLARE @LastReport CHAR(2) = (SELECT TOP (1) StatusCode FROM dbo.PriorityStatusOutbox
                                    WHERE Doc = @Doc AND State <> 'Refused'
                                      AND StatusCode IN ('GR', 'UG', 'H1', 'H2', 'HR')
@@ -200,17 +223,55 @@ BEGIN
             WHEN @Code = 'UG' AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox
                                               WHERE Doc = @Doc AND StatusCode = 'UC' AND State <> 'Refused')
                 THEN 'UGWithoutUC'
+            /* Last, so a specific reason wins. RecordedAt, not @EventAt: the window is about when
+               the calls arrived, and @EventAt comes from the caller. A repeat counts only when the
+               Doc saw nothing since but the steps one Send produces (GR, CD, H1, H2): a rejection,
+               a hold or an update-report step in between makes it a real second action. */
+            WHEN @Code NOT IN ('AC', 'CD')
+                 AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS r
+                             WHERE r.Doc = @Doc AND r.StatusCode = @Code AND r.State <> 'Refused'
+                               AND ISNULL(r.UserId, -1) = ISNULL(@UserId, -1)
+                               AND r.RecordedAt > DATEADD(SECOND, -120, SYSUTCDATETIME())
+                               AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS b
+                                               WHERE b.Doc = @Doc AND b.OutboxId > r.OutboxId
+                                                 AND b.State <> 'Refused'
+                                                 AND b.StatusCode NOT IN ('GR', 'CD', 'H1', 'H2')))
+                THEN 'RepeatedWithinWindow'
         END;
+
+    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it
+       from the device's status as the summary screen set it, now: the validator moves the device on
+       later, and the sender may run minutes after. H1 / H2 repeat the conclusion of the report they
+       sign, as the workstations do. By status name: the ids differ between STAGE and PROD. */
+    DECLARE @Conclusion VARCHAR(16) = NULL;
+    IF @Reason IS NULL AND @Code IN ('GR', 'UG')
+        SELECT @Conclusion = CASE s.StatusDescriptionENG
+                                 WHEN 'TestedMetTheStandard'         THEN '99'
+                                 WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
+                                 WHEN 'CannotBeDetermined'           THEN '39'
+                             END
+        FROM (SELECT TOP (1) d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
+              WHERE d.OrderDetailsItemId = @OrderDetailsItemId AND d.Doc = @Doc AND d.IsDeleted = 0
+              ORDER BY d.OrderDetailId) AS i   /* the id alone is not unique (database/CLAUDE.md) */
+        JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
+    ELSE IF @Reason IS NULL AND @Code IN ('H1', 'H2')
+        SET @Conclusion = (SELECT TOP (1) Conclusion FROM dbo.PriorityStatusOutbox
+                           WHERE Doc = @Doc AND State <> 'Refused' AND StatusCode IN ('GR', 'UG')
+                           ORDER BY OutboxId DESC);
 
     INSERT INTO dbo.PriorityStatusOutbox
         (Doc, StatusCode, EventKey, State, Reason, OrderDetailsItemId, MbaReportNumber,
-         UpdateReportNumber, UserId, EventAt)
+         UpdateReportNumber, UserId, EventAt, Conclusion)
     VALUES
         (@Doc, @Code, @Key,
-         CASE WHEN @Reason IS NULL THEN 'ReportOnly' ELSE 'Refused' END,
+         CASE WHEN @Reason IS NOT NULL THEN 'Refused'
+              WHEN @Code = 'AC' AND @Mode = 'Send' THEN 'Pending'
+              WHEN @Code <> 'AC' AND @AcState IN ('Pending', 'Sent', 'Loaded', 'Rejected') THEN 'Pending'
+              ELSE 'ReportOnly'
+         END,
          @Reason, @OrderDetailsItemId, @Mba,
          NULLIF(LTRIM(RTRIM(@UpdateReportNumber)), N''), @UserId,
-         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))));
+         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))), @Conclusion);
 
     SET @OutboxId = SCOPE_IDENTITY();
 
