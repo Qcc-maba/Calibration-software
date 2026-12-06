@@ -1,4 +1,7 @@
-﻿-- Mirrors the deployed definition, regenerated 2026-08-23. Not the source — redeploy after editing.
+﻿-- Mirrors the deployed definition, regenerated 2026-08-23 (identical on STAGE and PROD, 2026-12-06),
+-- plus MBA-1073 (cancelled service calls). Redeploy after editing.
+-- Deploy dbo.PriorityCancelledServiceCalls and dbo.ReconcileCancelledServiceCalls FIRST: the items
+-- MERGE below reads the table, so without it every hourly sync fails.
 
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -6,7 +9,7 @@
 -- Description:	Merge orders data from amaba
 -- JiraLink: 
 -- =============================================
-CREATE   PROCEDURE [stg].[MergeOrdersData]
+CREATE OR ALTER PROCEDURE [stg].[MergeOrdersData]
 AS
 BEGIN
 
@@ -241,6 +244,21 @@ WHEN NOT MATCHED BY TARGET
 			,source.[PackageLocation]
 			);
 
+	/* ---------------------------------------------------------------------------------------
+	   MBA-1073: move device rows off cancelled Priority service calls, and refresh the list of
+	   cancelled calls the MERGE below filters on. Runs AFTER the OrderDetails MERGE (a replacement
+	   may sit on a line created just above) and BEFORE the items MERGE, so a row repointed to its
+	   replacement is matched by it instead of being duplicated.
+	   TRY/CATCH: if Priority cannot be read, the sync goes on and the filter uses the last list.
+	   The procedure opens no transaction and leaves XACT_ABORT off, so its failure cannot doom one.
+	   --------------------------------------------------------------------------------------- */
+	BEGIN TRY
+		EXEC dbo.ReconcileCancelledServiceCalls @Apply = 1, @Quiet = 1;
+	END TRY
+	BEGIN CATCH
+		/* swallowed on purpose - see above */
+	END CATCH
+
 MERGE INTO [dbo].[OrderDetailsItems] AS dest
 USING (
 	SELECT DISTINCT
@@ -282,6 +300,9 @@ USING (
 	--LEFT JOIN #OrderStatus AS os ON o.CurrentCalibrationStatus = os.Code AND os.StatusType = N'ReportStatus'
 	--LEFT JOIN #OrderStatus AS os2 ON o.CurrentCalibrationStatus = os2.Code AND os2.StatusType = N'CalibrationStatuses'
 	WHERE o.OrderDetailId IS NOT NULL AND o.Doc IS NOT NULL
+	  /* MBA-1073: the source view does not filter cancelled service calls; importing one listed
+	     the device twice (14 on PROD, 2026-12-06) or kept a row on the dead call. */
+	  AND NOT EXISTS (SELECT 1 FROM [dbo].[PriorityCancelledServiceCalls] AS cx WHERE cx.Doc = o.Doc)
 	) AS source
 	ON dest.OrderDetailId = source.OrderDetailId AND source.[Doc] = dest.[Doc]
   WHEN MATCHED
