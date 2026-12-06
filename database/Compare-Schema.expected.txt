@@ -47,21 +47,22 @@ ROUTINES    | PROD only  | dbo.usp_SyncHealthCheck                             |
 # Listed by name, not with * patterns (MBA-1064), so a partial phase-3 deploy - for example one missing
 # the outbox's filtered index, which the sender's idempotency depends on - still shows as unexpected.
 # -like treats [ ] as a character class, so the [state] / [mode] brackets in the keys are written as ?.
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.AnsweredAt                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityInitKline          | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityLoadId             | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendAttempts               | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendError                  | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SentAt                     | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RecordPriorityStatusEvent                       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-CONSTRAINTS | STAGE only | DEFAULT dbo.PriorityStatusOutbox.SendAttempts       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-CONSTRAINTS | STAGE only | INDEX dbo.PriorityStatusOutbox (State,OutboxId) include (Doc,StatusCode) where (?state? in ('pending', 'sent')) | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusOutbox (?state?='rejected' or ?state?='loaded' or ?state?='sent' or ?state?='pending' or ?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusWriteMode (?mode?='send' or ?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.AnsweredAt                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.Conclusion                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityInitKline          | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityLoadId             | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendAttempts               | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendError                  | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SentAt                     | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RecordPriorityStatusEvent                       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | DEFAULT dbo.PriorityStatusOutbox.SendAttempts       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | INDEX dbo.PriorityStatusOutbox (State,OutboxId) include (Doc,StatusCode) where (?state? in ('pending', 'sent')) | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusOutbox (?state?='rejected' or ?state?='loaded' or ?state?='sent' or ?state?='pending' or ?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusWriteMode (?mode?='send' or ?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
 # PROD has the phase 1-2 versions of the same two CHECKs; they are replaced when phase 3 deploys.
-CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusOutbox (?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
-CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusWriteMode (?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, branch MBA-911-priority-sender not merged, not deployed to PROD yet
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusOutbox (?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusWriteMode (?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
 
 # ---- MBA-950 generic correction tables: on STAGE 2026-12-02, not on PROD yet ----
 # (The earlier MBA-950 block - humidity points, PR #73 - reached PROD on 2026-11-29 and is replaced by
