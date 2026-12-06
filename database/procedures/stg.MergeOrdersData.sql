@@ -330,17 +330,21 @@ USING (
 		-- at the END of the list, and dest.[Doc] = source.[Doc] is gone because the MERGE ON
 		-- clause already requires it — as a predicate it was always TRUE and on its own forced
 		-- an UPDATE of every matched row on every run.
+		-- MBA-1073 (2026-12-06): the same was still true through two more terms. UpdatedDate was
+		-- compared with source GETDATE() and UpdateUserID with 0 - outputs, not inputs - so every
+		-- matched row was rewritten every hour (PROD: all 200 in-window rows within 2 hours). Gone.
+		-- ActualCalibrationDate and CustomerReceivingDate are gone from the test and the SET too:
+		-- the source feeds NULL for both, so each run wiped the calibration date the wizard saves
+		-- (dbo.AssignProductIdentificationData) and the receiving date the 02:00
+		-- dbo.RefreshPackingDataFromPriority job fills in (PROD: 0 of 200 in-window rows had either,
+		-- against 10,954 of 10,969 out of window with a receiving date). New rows still start NULL.
 		   COALESCE(dest.[SerialNumber],'') <> COALESCE(source.[SerialNumber],'')
 		OR COALESCE(dest.[ManufacturerNumber],'') <> COALESCE(source.[ManufacturerNumber],'')
 		OR COALESCE(dest.[DeviceModel],'') <> COALESCE(source.[DeviceModel],'')
 		OR COALESCE(dest.[MbaReportNumber],'') <> COALESCE(source.[MbaReportNumber],'')
-		OR COALESCE(dest.[UpdatedDate],'1900-01-01') <> source.[UpdatedDate]
-		OR COALESCE(dest.[UpdateUserID],0) <> source.[UpdateUserID]
 		OR COALESCE(dest.[ProductLocation],'') <> COALESCE(source.[ProductLocation],'')
 		OR COALESCE(dest.[NextCalibrationDate],'1900-01-01') <> COALESCE(source.[NextCalibrationDate],'1900-01-01')
 		OR COALESCE(dest.[AdditionalDeviceNumber],'') <> COALESCE(source.[AdditionalDeviceNumber],'')
-		OR COALESCE(dest.[ActualCalibrationDate],'1900-01-01') <> COALESCE(source.[ActualCalibrationDate],'1900-01-01')
-		OR COALESCE(dest.CustomerReceivingDate,'1900-01-01') <> COALESCE(source.CustomerReceivingDate,'1900-01-01')
 		OR COALESCE(dest.[ShippingDoc],'') <> COALESCE(source.[ShippingDoc],'')
 		OR COALESCE(dest.[ShippingAddress],'') <> COALESCE(source.[ShippingAddress],'')
 		OR COALESCE(dest.[DOC_N],0) <> COALESCE(source.[DOC_N],0)
@@ -361,10 +365,8 @@ USING (
 			,dest.[Doc] = source.[Doc]
 			,dest.[NextCalibrationDate] = source.[NextCalibrationDate]
 			,dest.[AdditionalDeviceNumber] = source.[AdditionalDeviceNumber]
-			,dest.[ActualCalibrationDate] = source.[ActualCalibrationDate]
 			--,dest.[CalibrationReportStatusId] = IIF(dest.[UpdateUserID] = 0,source.[CalibrationReportStatusId],dest.[CalibrationReportStatusId])
 		   -- ,dest.[CalibrationStatusId] = IIF(dest.[UpdateUserID] = 0 and source.CalibrationStatusId > 0,source.CalibrationStatusId,dest.CalibrationStatusId) -- Calibration status can not be delivered, but on source report and calibration statuses same column 
-		    ,dest.[CustomerReceivingDate] = source.[CustomerReceivingDate]
 		    ,dest.[ShippingDoc] = source.[ShippingDoc]
 		    ,dest.[ShippingAddress] = source.[ShippingAddress]
 			,dest.[DOC_N] = source.[DOC_N]

@@ -47,10 +47,11 @@
     Wait and Review rows are never written; applied runs list them in
     dbo.ReconcileCancelledServiceCallsLog.ReviewRows.
 
-    App work = signals the hourly sync does NOT overwrite: calibrators, statuses, IsChecked,
-    IsManuallyAdded and the child tables below. UpdateUserID and ActualCalibrationDate are checked
-    too, but the items MERGE in stg.MergeOrdersData resets both on every matched row every hour (a
-    pre-existing always-true change test), so they cannot be relied on.
+    App work = calibrators, statuses, IsChecked, IsManuallyAdded, ActualCalibrationDate,
+    UpdateUserID and the child tables below. Until the stg.MergeOrdersData fix of 2026-12-06 the
+    hourly items MERGE reset UpdateUserID and ActualCalibrationDate on every in-window row, so on
+    older rows their absence proves nothing; the other signals were never touched by the sync.
+    UpdateUserID is still set to 0 when Priority really changes a row.
 
     The replacement key: MABA number first (what Priority's loader uses, DOCUPD); else the newest
     live call on the same device (SERN) with the same order document (DOC_N). Live MBANUM is unique
@@ -165,8 +166,8 @@ BEGIN
            /* App work = anything a person (or the app on their behalf) attached to the row.
               Not counted: dbo.CalibrationReportFile (ReportArchiveSync, by MABA number - it gives a
               duplicate its own copy) and accessory rows the Priority sync wrote (UpdateUserID = 0;
-              all 6,075 on PROD, 2026-12-06). UpdateUserID and ActualCalibrationDate are reset by
-              the hourly items MERGE, so they only help between syncs - see the header. */
+              all 6,075 on PROD, 2026-12-06). UpdateUserID and ActualCalibrationDate: see the
+              header. */
            CASE WHEN ISNULL(i.UpdateUserID, 0) <> 0
                   OR i.MainCalibratorId IS NOT NULL OR i.SecondCalibratorId IS NOT NULL
                   OR i.CalibrationStatusId IS NOT NULL OR i.CalibrationReportStatusId IS NOT NULL
