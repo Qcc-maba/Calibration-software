@@ -24,7 +24,11 @@
       means someone used the table since it was measured: stop and find out, do not drop.
   A table that is already gone is reported and skipped, so a second run is a no-op.
 
-  @Apply = 0 (default) reports the plan and drops nothing. @Apply = 1 drops, in one transaction.
+  "Referenced" means a foreign key, a trigger, a synonym, or a module dependency - resolved, or by name
+  when SQL Server left it unresolved. Dynamic SQL cannot be seen by any catalog check.
+
+  @Apply = 0 (default) reports the plan and drops nothing. @Apply = 1 counts, checks and drops inside one
+  transaction, holding an exclusive lock on each table from its count to its DROP.
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -48,6 +52,10 @@ INSERT INTO @Plan (TableName, ExpectedRows) VALUES
     (N'Backup_OrderDetailsItems_Calibrator_20260906',     19);
 
 -- Exact row counts (COUNT(*), not sys.partitions) through dynamic SQL, one table at a time.
+-- With @Apply = 1 the transaction opens here and each count takes TABLOCKX + HOLDLOCK, so no row can be
+-- written between the count and the DROP (PR #97 review): what is counted is exactly what is dropped.
+IF @Apply = 1 BEGIN TRANSACTION;
+
 DECLARE @Name SYSNAME, @Sql NVARCHAR(MAX), @Rows BIGINT;
 DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT TableName FROM @Plan;
 OPEN c;
@@ -56,7 +64,8 @@ WHILE @@FETCH_STATUS = 0
 BEGIN
     IF OBJECT_ID(N'dbo.' + QUOTENAME(@Name), N'U') IS NOT NULL
     BEGIN
-        SET @Sql = N'SELECT @r = COUNT_BIG(*) FROM dbo.' + QUOTENAME(@Name) + N';';
+        SET @Sql = N'SELECT @r = COUNT_BIG(*) FROM dbo.' + QUOTENAME(@Name)
+                 + CASE WHEN @Apply = 1 THEN N' WITH (TABLOCKX, HOLDLOCK)' ELSE N'' END + N';';
         EXEC sys.sp_executesql @Sql, N'@r BIGINT OUTPUT', @r = @Rows OUTPUT;
         UPDATE @Plan SET ActualRows = @Rows WHERE TableName = @Name;
     END
@@ -80,6 +89,13 @@ CROSS APPLY (SELECT TOP 1 what FROM (
         UNION ALL
         SELECT N'a module' FROM sys.sql_expression_dependencies d
          WHERE d.referenced_id = OBJECT_ID(N'dbo.' + QUOTENAME(p.TableName))
+            -- referenced_id is NULL for a schema-unqualified or caller-dependent reference: match the name too.
+            OR (d.referenced_entity_name COLLATE DATABASE_DEFAULT = p.TableName
+                AND ISNULL(d.referenced_schema_name, N'dbo') = N'dbo'
+                AND d.referenced_database_name IS NULL)
+        UNION ALL
+        SELECT N'a synonym' FROM sys.synonyms s
+         WHERE OBJECT_ID(s.base_object_name) = OBJECT_ID(N'dbo.' + QUOTENAME(p.TableName))
         UNION ALL
         SELECT N'a trigger' FROM sys.triggers t
          WHERE t.parent_id = OBJECT_ID(N'dbo.' + QUOTENAME(p.TableName))) x) ref
@@ -87,13 +103,14 @@ WHERE p.ActualRows IS NOT NULL;
 
 IF EXISTS (SELECT 1 FROM @Plan WHERE Action LIKE N'REFUSE%')
 BEGIN
+    IF @@TRANCOUNT > 0 ROLLBACK;
     SELECT TableName, ExpectedRows, ActualRows, Action FROM @Plan ORDER BY TableName;
     THROW 51065, 'MBA-1064: a table failed its check (see the plan rows). Nothing was dropped.', 1;
 END
 
 IF @Apply = 1
 BEGIN
-    BEGIN TRANSACTION;
+    -- The transaction (and the table locks) opened before the counts.
     DECLARE d CURSOR LOCAL FAST_FORWARD FOR SELECT TableName FROM @Plan WHERE Action = N'drop';
     OPEN d;
     FETCH NEXT FROM d INTO @Name;
