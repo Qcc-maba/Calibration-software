@@ -51,6 +51,10 @@ BEGIN
         RangeMax                   NUMERIC(18, 6) NULL,
         UnitId                     INT            NULL,
         Resolution                 NUMERIC(18, 6) NULL,
+        /* MBA-843: decimal places, from kyulan DefaultPrecision / HighestPrecision
+           (database/schema/dbo.MeasurementDevices.DecimalPlaces.sql adds them to existing tables) */
+        DefaultDecimalPlaces       TINYINT        NULL,
+        HighestDecimalPlaces       TINYINT        NULL,
         AllowMinOutOfRange         BIT            NULL,
         AllowMaxOutOfRange         BIT            NULL,
         CalibrationDate            DATETIME2      NULL,
@@ -76,7 +80,12 @@ BEGIN
         CONSTRAINT FK_MeasurementDeviceRanges_User
             FOREIGN KEY (UpdateUserID) REFERENCES dbo.Users (ID),
         CONSTRAINT CK_MeasurementDeviceRanges_Range
-            CHECK (RangeMin IS NULL OR RangeMax IS NULL OR RangeMin <= RangeMax)
+            CHECK (RangeMin IS NULL OR RangeMax IS NULL OR RangeMin <= RangeMax),
+        CONSTRAINT CK_MeasurementDeviceRanges_DecimalPlaces
+            CHECK (    (DefaultDecimalPlaces IS NULL OR DefaultDecimalPlaces <= 9)
+                   AND (HighestDecimalPlaces IS NULL OR HighestDecimalPlaces <= 9)
+                   AND (DefaultDecimalPlaces IS NULL OR HighestDecimalPlaces IS NULL
+                        OR DefaultDecimalPlaces <= HighestDecimalPlaces))
     );
 
     /* one live range per device and quantity */

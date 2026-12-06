@@ -72,6 +72,10 @@ BEGIN
 		  ,d.[MainCategoryName] as DepartmentName
 		  ,md.[IP]
 		  ,COALESCE(md.Resolution,60) as Resolution
+		  /* MBA-843: supported resolution in decimal places (kyulan DefaultPrecision / HighestPrecision);
+		     NULL = unknown. Not the Resolution column above, which is something else. */
+		  ,md.DefaultDecimalPlaces
+		  ,md.HighestDecimalPlaces
 		  /* MBA-902: a logger''s channel count is ConnectionPoints; Channels is a sensor column */
 		  ,COALESCE(md.ConnectionPoints, md.Channels) as ChannelsNumber
 		  ,md.ConnectionPoints
@@ -83,7 +87,8 @@ BEGIN
 		  /* MBA-1019: the ranges of a merged temperature/humidity device (NULL for any other device,
 		     whose single range is the columns above); Temperature first */
 		  ,(SELECT r.MeasurementId, r.RangeMin, r.RangeMax, r.UnitId, un.ShortNameEn AS UnitName, r.Resolution,
-		           r.AllowMinOutOfRange, r.AllowMaxOutOfRange, r.CalibrationDate, r.NextCalibration, r.LegacyMabaID
+		           r.AllowMinOutOfRange, r.AllowMaxOutOfRange, r.CalibrationDate, r.NextCalibration, r.LegacyMabaID,
+		           r.DefaultDecimalPlaces, r.HighestDecimalPlaces
 		    FROM dbo.MeasurementDeviceRanges AS r
 		    LEFT JOIN dbo.MeasurementDeviceUnits AS un ON un.MeasurementDeviceUnitId = r.UnitId
 		    WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0
