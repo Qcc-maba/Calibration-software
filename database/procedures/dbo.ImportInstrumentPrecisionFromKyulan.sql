@@ -13,22 +13,29 @@
                    21-420-2 became device 21-420 with two ranges). The values go on THAT range,
                    because kyulan keeps precision per record and the two differ (1/2 vs 1/3).
                    571 devices.
-      2. Device  - an active device with exactly that number, which has no ranges of its own.
-                   Same lookup order as dbo.fnDeviceForMabaId: an old number wins.
+      2. Device  - the device dbo.fnDeviceForMabaId answers for the number, when it has no ranges
+                   of its own (a number that is a range's old number was taken by rule 1).
       3. Slash   - kyulan writes 21-712-5 where this database has 21-712/5. Only when no device or
                    range already answers to the exact number. 23 devices.
     Most of the remaining ~1,290 devices have no class and no source (0199, virtual-3525) and are
     not kyulan instruments at all; ~215 more are newer than the kyulan copy STAGE reads.
 
-    A merged device's own row then takes the Temperature range's values, else its only range's -
-    the derivation dbo.MeasurementDeviceRanges documents for WorkRangeMin/Max - so readers that
-    look at the device row alone still get a value.
+    A merged device's own row then takes its default from the Temperature range, else its only
+    range - the derivation dbo.MeasurementDeviceRanges documents for WorkRangeMin/Max - and its
+    highest from the highest of all its ranges. The logger dialog offers one resolution per sensor
+    and dbo.AssignMeasurmentDevicesToCalibrator checks it against the device row, so 21-420
+    (degC 1/2, RH 1/3) must allow 3 for its RH channel.
+
+    Needs MBA-1019's dbo.MeasurementDeviceRanges and dbo.fnDeviceForMabaId: deploy after them
+    (PROD had neither on 2026-12-06).
 
     WHAT IT WRITES. kyulan is the source of these two values, so a value that differs is
     overwritten (the calibrator's per-calibration choice is made in the logger definition, not
     stored here). A NULL in kyulan never erases a value here. A record whose values are outside
     0..9, or whose default exceeds its highest, is reported and skipped (one record says 18/18).
-    Duplicate kyulan numbers: the active record wins, then the newest.
+    Duplicate kyulan numbers: the active record wins, then the newest - even when the winner has
+    no precision (then nothing is written for the number; a removed record's values never stand
+    in for it).
 
     Idempotent: a second run reports zero changes.
 
@@ -72,20 +79,20 @@ BEGIN
         EXEC dbo.BuildPriorityOpenQuery @OpenQuery = @Oq OUTPUT, @RemoteQuery = N'
             SELECT MabaID, DefaultPrecision, HighestPrecision, Removed, Added
             FROM kyulan.dbo.tblInstr
-            WHERE MabaID IS NOT NULL
-              AND (DefaultPrecision IS NOT NULL OR HighestPrecision IS NOT NULL)';
+            WHERE MabaID IS NOT NULL';
         SET @Sql = N'SELECT LTRIM(RTRIM(MabaID)), DefaultPrecision, HighestPrecision, Removed, Added FROM ' + @Oq;
         INSERT INTO #K (MabaID, DefaultPrecision, HighestPrecision, Removed, Added)
         EXEC sys.sp_executesql @Sql;
     END;
 
-    /* One record per number: the active one, then the newest. */
+    /* One record per number: the active one, then the newest. Ranked BEFORE dropping records
+       without precision, so a removed record never stands in for an active one that has none. */
     ;WITH Ranked AS
     (
         SELECT *, rn = ROW_NUMBER() OVER (PARTITION BY MabaID
                                           ORDER BY IIF(Removed IS NULL, 0, 1), Added DESC)
         FROM #K
-        WHERE MabaID IS NOT NULL AND (DefaultPrecision IS NOT NULL OR HighestPrecision IS NOT NULL)
+        WHERE MabaID IS NOT NULL
     )
     SELECT MabaID, DefaultPrecision, HighestPrecision,
            IsValid = CAST(IIF(    (DefaultPrecision IS NULL OR DefaultPrecision BETWEEN 0 AND 9)
@@ -93,7 +100,8 @@ BEGIN
                               AND (DefaultPrecision IS NULL OR HighestPrecision IS NULL
                                    OR DefaultPrecision <= HighestPrecision), 1, 0) AS BIT)
     INTO #Src
-    FROM Ranked WHERE rn = 1;
+    FROM Ranked
+    WHERE rn = 1 AND (DefaultPrecision IS NOT NULL OR HighestPrecision IS NOT NULL);
 
     /* Every (target, kyulan record) pair a rule finds; Pri orders the rules. */
     CREATE TABLE #Match
@@ -120,7 +128,8 @@ BEGIN
     INSERT INTO #Match
     SELECT 'Device', md.ID, md.ID, s.MabaID, 'Exact', 2, s.DefaultPrecision, s.HighestPrecision
     FROM #Src AS s
-    JOIN dbo.MeasurementDevices AS md ON md.MabaID = s.MabaID AND md.IsDeleted = 0
+    CROSS APPLY dbo.fnDeviceForMabaId(s.MabaID) AS f
+    JOIN dbo.MeasurementDevices AS md ON md.ID = f.MeasurementDevicesId
     WHERE s.IsValid = 1
       AND NOT EXISTS (SELECT 1 FROM #Match AS m WHERE m.MabaID = s.MabaID)
       AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
@@ -160,7 +169,8 @@ BEGIN
     DELETE FROM #RangeChange
     WHERE EXISTS (SELECT NewDefault, NewHighest INTERSECT SELECT OldDefault, OldHighest);
 
-    /* A merged device's row: the Temperature range, else its only range (after the change). */
+    /* A merged device's row (after the change): the default of the Temperature range, else of its
+       only range; the highest of all its ranges, so every range's own limit can be chosen. */
     DECLARE @DegC INT = (SELECT TOP (1) ID FROM dbo.Measurements
                          WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID);
 
@@ -170,6 +180,8 @@ BEGIN
                DefaultDP = COALESCE(c.NewDefault, r.DefaultDecimalPlaces),
                HighestDP = COALESCE(c.NewHighest, r.HighestDecimalPlaces),
                RangeCount = COUNT(*) OVER (PARTITION BY r.MeasurementDevicesId),
+               TopHighestDP = MAX(COALESCE(c.NewHighest, r.HighestDecimalPlaces))
+                              OVER (PARTITION BY r.MeasurementDevicesId),
                rn = ROW_NUMBER() OVER (PARTITION BY r.MeasurementDevicesId
                                        ORDER BY IIF(r.MeasurementId = @DegC, 0, 1), r.MeasurementDeviceRangeId)
         FROM dbo.MeasurementDeviceRanges AS r
@@ -177,12 +189,12 @@ BEGIN
         LEFT JOIN #RangeChange AS c ON c.TargetId = r.MeasurementDeviceRangeId
         WHERE r.IsDeleted = 0
     )
-    SELECT ra.MeasurementDevicesId AS DeviceId, ra.DefaultDP, ra.HighestDP
+    SELECT ra.MeasurementDevicesId AS DeviceId, ra.DefaultDP, HighestDP = ra.TopHighestDP
     INTO #MergedDevice
     FROM RangeAfter AS ra
     WHERE ra.rn = 1
       AND (ra.RangeCount = 1 OR ra.MeasurementId = @DegC)
-      AND (ra.DefaultDP IS NOT NULL OR ra.HighestDP IS NOT NULL);
+      AND (ra.DefaultDP IS NOT NULL OR ra.TopHighestDP IS NOT NULL);
 
     /* The device-row changes: matched directly, or derived from a merged device's ranges. */
     SELECT md.ID AS DeviceId, md.MabaID AS DeviceMabaID, x.SourceMabaID, x.MatchRule,

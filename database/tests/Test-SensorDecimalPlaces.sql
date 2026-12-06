@@ -18,6 +18,7 @@
       4  a save with 4 (> highest) is refused with 51004 and stores nothing
       5  with no highest known, 6 is accepted
       6  10 is refused with 51004 whatever the sensor says
+      7  a saved 3 reads back as 2 once the sensor's highest drops to 2
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -106,9 +107,10 @@ BEGIN TRY
 END TRY
 BEGIN CATCH
     SET @Err = ERROR_NUMBER();
+    -- read inside the (doomed) transaction, before the rollback hides whatever was written
+    SELECT @Rows = COUNT(*) FROM dbo.SensorToLoggerRelation WHERE LoggerMeasurementDeviceId = @L;
 END CATCH;
 IF @@TRANCOUNT > 0 ROLLBACK;
-SELECT @Rows = COUNT(*) FROM dbo.SensorToLoggerRelation WHERE LoggerMeasurementDeviceId = @L;
 INSERT @Out SELECT N'4 save 4 (> highest 3) -> refused, nothing stored', N'51004, 0 rows', CONCAT(@Err, N', ', @Rows, N' rows'),
        IIF(@Err = 51004 AND @Rows = 0, N'PASS', N'FAIL');
 
@@ -138,5 +140,19 @@ BEGIN CATCH
 END CATCH;
 IF @@TRANCOUNT > 0 ROLLBACK;
 INSERT @Out SELECT N'6 save 10 -> refused', N'51004', CONCAT(@Err, N''), IIF(@Err = 51004, N'PASS', N'FAIL');
+
+/* 7 */
+SET @Read = NULL;
+DELETE #Read;
+BEGIN TRAN;
+UPDATE dbo.MeasurementDevices SET HighestDecimalPlaces = 3, DefaultDecimalPlaces = 1 WHERE ID = @S;
+EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @U, @LoggerMeasurementDeviceId = @L, @FlowRate = N'Slow',
+     @Interval = 30, @CommunicationProtocol = N'USB', @CommunicationDetails = N'COM9', @SensorMeasurementDeviceId = @S,
+     @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'1', @DecimalPlaces = 3;
+UPDATE dbo.MeasurementDevices SET HighestDecimalPlaces = 2 WHERE ID = @S;
+INSERT #Read EXEC dbo.GetSensorsConfiguredByCalibrator @LoggedInUserEmail = @U, @LoggerMeasurementDeviceId = @L;
+SELECT @Read = DecimalPlaces FROM #Read WHERE SensorMeasurementDeviceId = @S;
+ROLLBACK;
+INSERT @Out SELECT N'7 saved 3, highest lowered to 2 -> reads 2', N'2', CONCAT(@Read, N''), IIF(@Read = 2, N'PASS', N'FAIL');
 
 SELECT Seq, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

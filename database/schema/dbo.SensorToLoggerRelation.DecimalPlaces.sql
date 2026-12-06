@@ -10,8 +10,9 @@
     after a reload.
 
     NULL = never chosen: the sensor's own default applies (MeasurementDevices.DefaultDecimalPlaces,
-    else 2). The limit, MeasurementDevices.HighestDecimalPlaces, is enforced by
-    dbo.AssignMeasurmentDevicesToCalibrator, since it can change after the choice was saved.
+    else 2). The limit, MeasurementDevices.HighestDecimalPlaces, is not a constraint here, since it
+    can change after the choice was saved: dbo.AssignMeasurmentDevicesToCalibrator refuses a new
+    value above it, and dbo.GetSensorsConfiguredByCalibrator caps a saved one at it on read.
 */
 IF COL_LENGTH('dbo.SensorToLoggerRelation', 'DecimalPlaces') IS NULL
     ALTER TABLE dbo.SensorToLoggerRelation ADD DecimalPlaces TINYINT NULL;

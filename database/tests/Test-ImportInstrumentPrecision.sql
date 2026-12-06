@@ -15,18 +15,20 @@
       ZZ-843-D    device                             kyulan twice: removed 0/1, active 2/3
       ZZ-843-N    device already 1/2                 kyulan             0/NULL
       ZZ-843-H    device already 3/3                 kyulan             2/NULL  (2 <= 3: allowed)
+      ZZ-843-Q    device                             kyulan twice: removed 1/2, active with none
 
       1  exact number -> device row
       2  slash form -> device row
       3  exact device wins; the slash twin is untouched
       4  merged device: each range gets its own record's values
-      5  merged device row = its temperature range
+      5  merged device row = temperature range's default, highest of all its ranges
       6  fnMeasurementDeviceRanges returns the range values
       7  out-of-range values are skipped and counted
       8  duplicate kyulan number: the active record wins
       9  a NULL in kyulan does not erase a value
      10  summary counters of the first run
      11  second run changes nothing (idempotent)
+     12  an active record without precision is not replaced by a removed record's values
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -42,13 +44,16 @@ DECLARE @Rh   INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(N
 
 IF @DegC IS NULL OR @Rh IS NULL
    OR COL_LENGTH('dbo.MeasurementDevices', 'DefaultDecimalPlaces') IS NULL
+   -- MBA-1019's objects: the importer needs them (not on PROD as of 2026-12-06)
+   OR OBJECT_ID('dbo.MeasurementDeviceRanges', 'U') IS NULL
+   OR OBJECT_ID('dbo.fnDeviceForMabaId') IS NULL
    OR EXISTS (SELECT 1 FROM dbo.MeasurementDevices WHERE MabaID LIKE N'ZZ-843%')
 BEGIN
-    SELECT Seq = 0, Test = N'fixture', Expected = N'quantities, columns deployed, no ZZ-843', Actual = N'missing or busy', Result = N'SKIP';
+    SELECT Seq = 0, Test = N'fixture', Expected = N'quantities, columns + MBA-1019 deployed, no ZZ-843', Actual = N'missing or busy', Result = N'SKIP';
     RETURN;
 END;
 
-DECLARE @A INT, @S5 INT, @E7 INT, @S7 INT, @M INT, @Bad INT, @D INT, @N INT, @H INT, @RC INT, @RR INT;
+DECLARE @A INT, @S5 INT, @E7 INT, @S7 INT, @M INT, @Bad INT, @D INT, @N INT, @H INT, @Q INT, @RC INT, @RR INT;
 
 DECLARE @Json NVARCHAR(MAX) = N'[
   {"MabaID":"ZZ-843-A",  "DefaultPrecision":1,  "HighestPrecision":2},
@@ -60,7 +65,9 @@ DECLARE @Json NVARCHAR(MAX) = N'[
   {"MabaID":"ZZ-843-D",  "DefaultPrecision":0,  "HighestPrecision":1, "Removed":"2020-01-01", "Added":"2025-01-01"},
   {"MabaID":"ZZ-843-D",  "DefaultPrecision":2,  "HighestPrecision":3, "Added":"2019-01-01"},
   {"MabaID":"ZZ-843-N",  "DefaultPrecision":0},
-  {"MabaID":"ZZ-843-H",  "DefaultPrecision":2}
+  {"MabaID":"ZZ-843-H",  "DefaultPrecision":2},
+  {"MabaID":"ZZ-843-Q",  "DefaultPrecision":1,  "HighestPrecision":2, "Removed":"2020-01-01", "Added":"2025-01-01"},
+  {"MabaID":"ZZ-843-Q",  "Added":"2019-01-01"}
 ]';
 
 BEGIN TRAN;
@@ -76,6 +83,7 @@ INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDa
 VALUES (N'ZZ-843-N', 0, 1, GETDATE(), 1, 2); SET @N = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate, DefaultDecimalPlaces, HighestDecimalPlaces)
 VALUES (N'ZZ-843-H', 0, 1, GETDATE(), 3, 3); SET @H = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-Q', 0, 1, GETDATE());   SET @Q = SCOPE_IDENTITY();
 
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@M, @DegC, N'ZZ-843M-1'); SET @RC = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@M, @Rh,   N'ZZ-843M-2'); SET @RR = SCOPE_IDENTITY();
@@ -94,7 +102,7 @@ INSERT @Snap SELECT 3, CONCAT((SELECT Dp FROM @V WHERE Kind = 'D' AND Id = @E7),
        IIF((SELECT Dp FROM @V WHERE Kind = 'D' AND Id = @E7) = N'2/4' AND (SELECT Dp FROM @V WHERE Kind = 'D' AND Id = @S7) = N'-/-', 1, 0);
 INSERT @Snap SELECT 4, CONCAT(N'degC ', (SELECT Dp FROM @V WHERE Kind = 'R' AND Id = @RC), N', RH ', (SELECT Dp FROM @V WHERE Kind = 'R' AND Id = @RR)),
        IIF((SELECT Dp FROM @V WHERE Kind = 'R' AND Id = @RC) = N'1/2' AND (SELECT Dp FROM @V WHERE Kind = 'R' AND Id = @RR) = N'1/3', 1, 0);
-INSERT @Snap SELECT 5, Dp, IIF(Dp = N'1/2', 1, 0) FROM @V WHERE Kind = 'D' AND Id = @M;
+INSERT @Snap SELECT 5, Dp, IIF(Dp = N'1/3', 1, 0) FROM @V WHERE Kind = 'D' AND Id = @M;
 INSERT @Snap SELECT 6, CONCAT(COUNT(*), N' ranges, ', SUM(IIF(MeasurementId = @Rh AND HighestDecimalPlaces = 3, 1, 0)), N' RH with highest 3'),
        IIF(COUNT(*) = 2 AND SUM(IIF(MeasurementId = @Rh AND HighestDecimalPlaces = 3, 1, 0)) = 1, 1, 0)
 FROM dbo.fnMeasurementDeviceRanges(@M);
@@ -107,6 +115,7 @@ INSERT @Snap SELECT 10, CONCAT(N'range ', MatchedByRange, N', exact ', MatchedBy
                                N'; ranges ', RangesChanged, N', devices ', DevicesChanged),
        IIF(MatchedByRange = 2 AND MatchedByExact = 5 AND MatchedBySlash = 1 AND RangesChanged = 2 AND DevicesChanged = 7, 1, 0)
 FROM @Sum;
+INSERT @Snap SELECT 12, Dp, IIF(Dp = N'-/-', 1, 0) FROM @V WHERE Kind = 'D' AND Id = @Q;
 
 DELETE @Sum;
 INSERT @Sum EXEC dbo.ImportInstrumentPrecisionFromKyulan @Apply = 1, @SourceJson = @Json;
@@ -121,13 +130,14 @@ FROM (VALUES (1, N'1 exact number -> device', N'1/2'),
              (2, N'2 slash form ZZ-843/5 <- ZZ-843-5', N'0/3'),
              (3, N'3 exact device wins, slash twin untouched', N'2/4, slash -/-'),
              (4, N'4 merged device: each range its own record', N'degC 1/2, RH 1/3'),
-             (5, N'5 merged device row = temperature range', N'1/2'),
+             (5, N'5 merged row: degC default, highest of ranges', N'1/3'),
              (6, N'6 fnMeasurementDeviceRanges returns them', N'2 ranges, 1 RH with highest 3'),
              (7, N'7 18/18 skipped and counted', N'-/-, invalid 1'),
              (8, N'8 duplicate number: active record wins', N'2/3'),
              (9, N'9 NULL in kyulan does not erase', N'N 0/2, H 2/3'),
              (10, N'10 first-run counters', N'range 2, exact 5, slash 1; ranges 2, devices 7'),
-             (11, N'11 second run changes nothing', N'ranges 0, devices 0')) AS t (N, Name, Expected)
+             (11, N'11 second run changes nothing', N'ranges 0, devices 0'),
+             (12, N'12 active record without precision wins', N'-/-')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 
