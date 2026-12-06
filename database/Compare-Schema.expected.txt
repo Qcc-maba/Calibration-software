@@ -83,8 +83,8 @@ BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       |
 BODIES      | DIFFERS    | dbo.GetCustomerInvoicesFromPriority                 | MBA-998 documentKey from dbo.CustomerInvoiceDocument; deploy with the MBA-998 block below
 BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        | MBA-522 placeholder points keyed by name; on STAGE 2026-11-16, works with the current app too
 
-# ---- MBA-911 Priority calibration status + report-only outbox: on STAGE, PROD later ----------------
-# Delete these 13 lines BEFORE the post-deploy gate run on PROD, not after it. They accept every column
+# ---- MBA-911 Priority calibration status, outbox and sender: on STAGE, PROD later ---------------------
+# Delete these 14 lines BEFORE the post-deploy gate run on PROD, not after it. They accept every column
 # and constraint of the five tables as STAGE-only, so while they exist a partial deploy still passes,
 # for example one missing the outbox's filtered unique index, which its idempotency depends on (MBA-999).
 COLUMNS     | STAGE only | dbo.PriorityCalibrationStatusCodes.*                | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
@@ -95,6 +95,7 @@ COLUMNS     | STAGE only | dbo.PriorityStatusWriteMode.*                       |
 ROUTINES    | STAGE only | dbo.RecordPriorityStatusEvent                       | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.RefreshPriorityCalibrationStatus                | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.vwOrderDetailsItemsPriorityStatus               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 sender: on STAGE since 2026-11-22, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusCodes*               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusFetch*               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusLog*                 | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
