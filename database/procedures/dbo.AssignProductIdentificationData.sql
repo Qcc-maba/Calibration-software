@@ -62,6 +62,12 @@
     has the field, and removing the parameter would turn any value it ever sent into a failed save
     of the whole page ("not a parameter for procedure"). Remove the parameter once the app no
     longer has controllerType (Kate, Jira 38267).
+
+    MBA-1005: @ReportApproverId is the user who puts the second signature on the report
+    (database/schema/dbo.OrderDetailsItems.ReportApproverId.sql). Calibrator 2 became a trainee who
+    is "empty by default", so both @SecondCalibratorId and @ReportApproverId can now be cleared:
+    0 empties the column, NULL leaves it, any other id sets it. Ids are identities starting at 1,
+    so 0 never names a user.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -95,6 +101,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @StickerTypeId INT = NULL,
 @SecondCalibratorId INT = NULL,
 @MainCalibratorId INT = NULL,
+@ReportApproverId INT = NULL,	/* MBA-1005: 0 clears, NULL leaves (see the header) */
 @Volume DECIMAL(16,4) = NULL,
 @VisualCheck NVARCHAR(200) = NULL,
 @ShouldShowGraphV BIT = NULL, 
@@ -181,6 +188,7 @@ BEGIN
 					   ,[StickerTypeId]
 					   ,[SecondCalibratorId]
 					   ,[MainCalibratorId]
+					   ,[ReportApproverId]
 					   ,[Volume]
 					   ,[VisualCheck]
 					   ,[ShouldShowGraphV]
@@ -220,8 +228,9 @@ BEGIN
 					@MbaReportNumber,
 					@StickerAmount,
 					@StickerTypeId,
-					@SecondCalibratorId,
+					NULLIF(@SecondCalibratorId, 0),
 					@MainCalibratorId,
+					NULLIF(@ReportApproverId, 0),
 					@Volume,
 					@VisualCheck,
 					@ShouldShowGraphV,
@@ -278,7 +287,9 @@ BEGIN
 			,[MbaReportNumber] = IIF(@MbaReportNumber IS NULL,[MbaReportNumber],@MbaReportNumber)
 			,[StickerAmount] = IIF(@StickerAmount IS NULL,[StickerAmount],@StickerAmount)
 			,[StickerTypeId] = IIF(@StickerTypeId IS NULL,[StickerTypeId],@StickerTypeId)
-			,[SecondCalibratorId] = COALESCE(@SecondCalibratorId,[SecondCalibratorId])
+			/* MBA-1005: 0 clears Calibrator 2 and the approver, NULL leaves them (see the header). */
+			,[SecondCalibratorId] = IIF(@SecondCalibratorId = 0, NULL, COALESCE(@SecondCalibratorId,[SecondCalibratorId]))
+			,[ReportApproverId] = IIF(@ReportApproverId = 0, NULL, COALESCE(@ReportApproverId,[ReportApproverId]))
 			,[MainCalibratorId] = COALESCE(@MainCalibratorId,[MainCalibratorId])
 			,[Volume] = COALESCE(@Volume,[Volume])
 			,[VisualCheck] = COALESCE(@VisualCheck,[VisualCheck])

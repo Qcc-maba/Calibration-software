@@ -21,8 +21,10 @@
 
     Refused (51000), so a stale or wrong caller cannot change a report behind the signer's back:
       - an unknown or inactive user, an unknown or deleted line;
-      - a "% of Spec" change by the line's second calibrator, unless they are also its main
-        calibrator: the second calibrator signs the report as the first one left it;
+      - a "% of Spec" change by the line's report approver, unless they are also its main
+        calibrator: the approver signs the report as Calibrator 1 left it. Until MBA-1005 this
+        was the second calibrator, who signed second; Calibrator 2 is now a trainee and the
+        second signature is the approver's (dbo.OrderDetailsItems.ReportApproverId);
       - a "% of Spec" change once the report is signed (RemarksLockedDate set, see that column);
       - a billing change by anyone outside @BillingRoles below (Nofar 38607: the Department Head
         role, which is TeamLeader, UserRoleId 2; Super Admin as everywhere else).
@@ -77,11 +79,11 @@ BEGIN
        THROW rolls the transaction back (XACT_ABORT ON). */
     BEGIN TRANSACTION;
 
-    DECLARE @Current BIT, @CurrentBilling INT, @MainId INT, @SecondId INT, @LockedDate DATETIME2(0);
+    DECLARE @Current BIT, @CurrentBilling INT, @MainId INT, @ApproverId INT, @LockedDate DATETIME2(0);
     SELECT @Current        = ShouldShowPercentOfSpec,
            @CurrentBilling = BillingCycles,
            @MainId         = MainCalibratorId,
-           @SecondId       = SecondCalibratorId,
+           @ApproverId     = ReportApproverId,   -- MBA-1005
            @LockedDate     = RemarksLockedDate
     FROM dbo.OrderDetailsItems WITH (UPDLOCK, HOLDLOCK)
     WHERE OrderDetailId = @OrderDetailId
@@ -101,8 +103,8 @@ BEGIN
                   AND (@CurrentBilling IS NULL OR @BillingCycles <> @CurrentBilling) THEN 1
              ELSE 0 END;
 
-    IF @WouldChange = 1 AND @SecondId = @UserId AND (@MainId IS NULL OR @MainId <> @UserId)
-        THROW 51000, 'The second calibrator cannot change the report options.', 1;
+    IF @WouldChange = 1 AND @ApproverId = @UserId AND (@MainId IS NULL OR @MainId <> @UserId)
+        THROW 51000, 'The report approver cannot change the report options.', 1;
     IF @WouldChange = 1 AND @LockedDate IS NOT NULL
         THROW 51000, 'The report is signed; its options can no longer change.', 1;
 

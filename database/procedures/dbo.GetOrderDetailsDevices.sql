@@ -122,6 +122,7 @@ odi.IsChecked,
 odi.StickerAmount,
 odi.StickerTypeId,
 stit.StatusDescriptionHEB as StickerType,
+cust.SignatureAmount as CustomerSignatureAmount, -- MBA-1005
 -- MBA-1002: ordered by item, not by the partition column, so a device keeps its slot (and the MABA No
 -- generated from that slot's position) between loads.
 ROW_NUMBER() OVER( PARTITION BY odi.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
@@ -212,6 +213,10 @@ r.StickerType,
 ds.EnvironmentalConditions,
 odi.SecondCalibratorId,
 odi.MainCalibratorId,
+-- MBA-1005: the report's approver (second signature), and whether the customer requires that to be
+-- a second person: Customers.SignatureAmount = 2 (agreed 06/12, Jira 38651; 0 and 1 do not).
+odi.ReportApproverId,
+CAST(IIF(r.CustomerSignatureAmount = 2, 1, 0) AS BIT) AS RequiresSecondPersonSignature,
 odi.Volume,
 odi.VisualCheck,
 odi.ShouldShowGraphV,
