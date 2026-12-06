@@ -155,7 +155,7 @@
 
 #### הניסוח המקורי
 
-[ALTER_stg.MergeOrdersData.sql:261](../database/procedures/ALTER_stg.MergeOrdersData.sql#L261) כותב במפורש:
+[ALTER_stg.MergeOrdersData.sql:261](https://github.com/Qcc-maba/Calibration-software/blob/93ad34bb/database/procedures/ALTER_stg.MergeOrdersData.sql#L261) (stale copy, removed in MBA-1073) כותב במפורש:
 
 ```sql
 ,NULL AS [MbaReportNumber]

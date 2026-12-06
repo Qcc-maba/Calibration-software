@@ -55,8 +55,12 @@ The resolver refuses rather than guessing: no row (51020), or a server wrong for
   7 were; 8 had no line, 6 sat on another order, 3 were another device with the same MABA number).
   A row is repointed only to the same `SERN` on its own line or on none; everything else is a
   `Review-*` row, listed per applied run in `dbo.ReconcileCancelledServiceCallsLog`.
-- The hourly items MERGE resets `UpdateUserID` and `ActualCalibrationDate` on every matched row, so
-  neither proves a person touched a row. Calibrators, statuses and child rows do.
+- **The hourly items MERGE must not write columns the app or another job owns.** Until 2026-12-06
+  its change test was always true (it compared `UpdatedDate` with `GETDATE()`), so it rewrote every
+  in-window row hourly and fed NULL into `ActualCalibrationDate` (saved by the wizard) and
+  `CustomerReceivingDate` (filled by the 02:00 `RefreshPackingDataFromPriority`), and it reset
+  `UpdateUserID` to 0 on every real change. All three are now insert-only there; `UpdatedDate` is
+  still set on a real change. Rows older than that fix may have lost those values.
 - `stg.MergeOrdersData` skips DOCs listed in `dbo.PriorityCancelledServiceCalls`; deploy the table
   before the procedure, or every sync fails.
 - **`OrderDetailsItemId` alone is not unique** (an identity, but STAGE has one id on two rows). Key
