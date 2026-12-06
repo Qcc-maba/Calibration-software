@@ -36,10 +36,19 @@
 --      2026-12-03 STAGE still had the silent CATCH (modify_date 2026-08-31 09:10).
 --   2. The quarter guard `SUM(QuarterId) > 6` is only a coarse sanity check (0+1+2+3 = 6),
 --      so it never rejects a legitimate full-day selection but also does not validate that
---      values are strictly within {0,1,2,3}. Preserved from the original.
---   3. On UPDATE the quarter columns are set from COALESCE(new, existing), i.e. quarters
---      are additive/merge-only — this SP cannot CLEAR a previously-set quarter (that path
---      is handled by dbo.RemoveCarAssignment / MBA-567). Confirm this is intended.
+--      values are strictly within {0,1,2,3}. Preserved from the original for the default mode;
+--      @ReplaceQuarters = 1 validates the list strictly (note 3).
+--   3. Time slots. By default (@ReplaceQuarters = 0) an existing car-day keeps its slots and
+--      gains the ones passed: COALESCE(new, existing), so a slot can never be cleared. To
+--      drop one, the edit dialogs removed the whole day (dbo.RemoveCarAssignment) and wrote
+--      it again, which sent the calibrators a false "You've been unassigned" notification on
+--      every such edit and risked the day if the second call failed.
+--      MBA-1046 (Dako, Jira 38627): @ReplaceQuarters = 1 makes @QuartersOfDay the car-day's
+--      exact set - slots not passed are cleared - so a same-car, same-day edit is one call.
+--      An empty set, or a slot outside 0..3, is refused then (51000): removing the day is
+--      RemoveCarAssignment's job. Optional and last, so existing callers keep the merge.
+--      A slot change is silent in both modes: nobody on the car-day is notified (adding
+--      slots never notified either). Announcing changed hours would be a new notification.
 --   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
 --      adopted whatever their date (they carry the order's start date, never NULL), and a
 --      car-day with nobody on it copies from the order's earliest day on any car when this car
@@ -50,7 +59,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @OrderNumber NCHAR(12),
 @Date DATE,
 @QuartersOfDay NVARCHAR(10),
-@LoggedInUserEmail NVARCHAR(100) = NULL
+@LoggedInUserEmail NVARCHAR(100) = NULL,
+@ReplaceQuarters BIT = 0   -- MBA-1046: 1 = @QuartersOfDay is the car-day's exact set (note 3)
 --EXEC dbo.AssignCarToOrder @CarID = 3,@OrderNumber = 'LA25101669',@Date = '2025-04-11',@QuartersOfDay ='0,1,2,3'
 
 AS
@@ -76,6 +86,21 @@ SELECT Value FROM dbo.ParseCSVToTable(@QuartersOfDay)
 
 if (SELECT SUM(QuarterId) FROM #QuartersOfDay) > 6
 THROW 51000, 'Incorrect values passed for quaters.', 1;
+
+/* Replace mode clears every slot not named, so a bad list must not get through: '' parses as one
+   row read as slot 0, and a value outside 0..3 (e.g. '1,5') passes the SUM guard above. */
+IF @ReplaceQuarters = 1 AND (NULLIF(LTRIM(RTRIM(@QuartersOfDay)), N'') IS NULL
+                             OR NOT EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId BETWEEN 0 AND 3))
+THROW 51000, 'At least one time slot is required when replacing the time slots.', 1;
+
+/* Checked on the raw list as well: dbo.ParseCSVToTable returns an empty piece for '1,,3', '1,3,'
+   or ',1', and an empty piece becomes slot 0. Spaces are allowed; anything else but 0-3 and
+   single commas between them is refused. */
+DECLARE @SlotList NVARCHAR(10) = REPLACE(@QuartersOfDay, N' ', N'')
+IF @ReplaceQuarters = 1 AND (EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId IS NULL OR QuarterId NOT BETWEEN 0 AND 3)
+                             OR @SlotList LIKE N'%[^0-3,]%' OR @SlotList LIKE N'%,,%'
+                             OR @SlotList LIKE N',%' OR @SlotList LIKE N'%,')
+THROW 51000, 'Time slots must be 0 to 3 when replacing the time slots.', 1;
 
 DECLARE @OrderWorkPlanId INT
 SELECT @OrderWorkPlanId =  o.OrderWorkPlanId FROM [dbo].[OrderWorkPlans] as o
@@ -118,11 +143,12 @@ BEGIN TRY
 
 		/* Read the car-day under the lock (PR #91 re-check): read before it, two calls for a car-day
 		   that did not exist yet both saw none, and the second inserted a duplicate CarsToOrder row
-		   after waiting - e.g. a client retry overlapping an aborted call still running here. */
-		SELECT  @part0db =  COALESCE(@part0db,AssignQuater0),
-				@part1db =  COALESCE(@part1db,AssignQuater1),
-				@part2db =  COALESCE(@part2db,AssignQuater2),
-				@part3db =  COALESCE(@part3db,AssignQuater3),
+		   after waiting - e.g. a client retry overlapping an aborted call still running here.
+		   With @ReplaceQuarters = 1 the existing slots are not merged in (note 3). */
+		SELECT  @part0db =  IIF(@ReplaceQuarters = 1, @part0db, COALESCE(@part0db,AssignQuater0)),
+				@part1db =  IIF(@ReplaceQuarters = 1, @part1db, COALESCE(@part1db,AssignQuater1)),
+				@part2db =  IIF(@ReplaceQuarters = 1, @part2db, COALESCE(@part2db,AssignQuater2)),
+				@part3db =  IIF(@ReplaceQuarters = 1, @part3db, COALESCE(@part3db,AssignQuater3)),
 				@exists = 1
 		FROM [dbo].[CarsToOrder] as cto
 		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
