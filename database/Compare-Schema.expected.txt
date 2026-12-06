@@ -11,10 +11,10 @@
 # ticket, and delete it in the same change that deploys or removes the difference. A stale entry would
 # hide the next real gap - which is how the 31/08 constraint gap went unnoticed (MBA-999).
 
-# ---- STAGE-only backup tables, kept from data fixes ----------------------------------------------
-COLUMNS     | STAGE only | dbo.Backup_OrderDetailsItems_Calibrator_20260906.*  | STAGE backup from the 2026-09-06 report-number fix; never deployed
+# ---- STAGE-only backup table, kept from a data fix ------------------------------------------------
+# The undo copy for diagnostics/Fix-Portal-Identity-Philips.sql, which still awaits a decision. The other
+# five backup tables (MBA-522, MBA-980, 2026-09-06 report numbers) were dropped from STAGE by MBA-1064.
 COLUMNS     | STAGE only | dbo.CustomerContacts_PortalIdentityBackup_20260907.* | STAGE backup from the 2026-09-07 portal identity fix; never deployed
-COLUMNS     | STAGE only | dbo.Backup_OrderDetailsItems_ControllerType_*.*     | MBA-980 STAGE values of the dropped device-level ControllerType (2026-11-16); PROD column empty, no backup there
 
 # ---- MBA-1001 etl schema: retired on STAGE 2026-11-18, PROD deferred to MBA-1050 (database/schema/etl.RetireSchema.sql) ----
 # PROD (CalibratorProd) keeps these on purpose until MBA-1050 (due 2027-05-22). Delete this block in the change that runs
@@ -42,162 +42,27 @@ CONSTRAINTS | PROD only  | * etl.SyncRunLog[ .]*                               |
 # Not part of the etl retirement: despite its name it reads only dbo.* and stg.stg_*, never etl.
 ROUTINES    | PROD only  | dbo.usp_SyncHealthCheck                             | PROD-only read-only sync diagnostic, never deployed to STAGE; not etl, not dropped by MBA-1001
 
-# ---- MBA-816 sensor coefficients: on STAGE, waits for the coefficient screen (STATUS.md checklist item 2) ----
-COLUMNS     | STAGE only | dbo.ConversionParameters.*                          | MBA-816 coefficients, not deployed to PROD yet
-COLUMNS     | DIFFERS    | dbo.ConversionParameters.*                          | MBA-816: the six coefficients are NOT NULL on STAGE; PROD table has 0 rows
-ROUTINES    | STAGE only | dbo.GetSensorCoefficients                           | MBA-816 coefficients, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SaveSensorCoefficients                          | MBA-816 coefficients, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.ConversionParameters *                        | MBA-816 coefficients, not deployed to PROD yet
-
-# ---- Customer status from Priority: on STAGE, independent of any release (STATUS.md checklist item 3) ----
-COLUMNS     | STAGE only | dbo.Customers.IsInactiveInSource                    | checklist item 3, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.RefreshCustomerStatusFromPriority               | checklist item 3, not deployed to PROD yet
-CONSTRAINTS | STAGE only | DEFAULT dbo.Customers.IsInactiveInSource            | checklist item 3, not deployed to PROD yet
-
-# ---- MBA-996 device entity, phase 1: on STAGE 2026-11-11, PROD on hold (STATUS.md checklist item 14) ----
-# Delete this block in the change that deploys phase 1 to PROD. The PROD-only line is PROD's old
-# primary key (CustomerId, CustomerDeviceID), which the phase 1 table replaces.
-COLUMNS     | STAGE only | dbo.CustomerDevices.*                               | MBA-996 phase 1, not deployed to PROD yet (item 14)
-ROUTINES    | STAGE only | dbo.fnSerialAlnum                                   | MBA-996 phase 1, not deployed to PROD yet (item 14)
-ROUTINES    | STAGE only | dbo.RefreshCustomerDevicesFromPriority              | MBA-996 phase 1, not deployed to PROD yet (item 14)
-ROUTINES    | STAGE only | dbo.vwCustomerDevices                               | MBA-996 phase 1, not deployed to PROD yet (item 14)
-CONSTRAINTS | STAGE only | CHECK dbo.CustomerDevices *                         | MBA-996 phase 1, not deployed to PROD yet (item 14)
-CONSTRAINTS | STAGE only | DEFAULT dbo.CustomerDevices.*                       | MBA-996 phase 1, not deployed to PROD yet (item 14)
-CONSTRAINTS | STAGE only | FK dbo.CustomerDevices *                            | MBA-996 phase 1, not deployed to PROD yet (item 14)
-CONSTRAINTS | STAGE only | INDEX dbo.CustomerDevices *                         | MBA-996 phase 1, not deployed to PROD yet (item 14)
-CONSTRAINTS | STAGE only | INDEX dbo.OrderDetailsItems (SERN)*                 | MBA-996 phase 1 IX_OrderDetailsItems_SERN, not deployed to PROD yet (item 14)
-CONSTRAINTS | PROD only  | INDEX dbo.CustomerDevices (CustomerId,CustomerDeviceID)* | MBA-996: PROD's old primary key, replaced when phase 1 deploys (item 14)
-ROUTINES    | DIFFERS    | dbo.AssignCustomerDevicesData                       | MBA-996 phase 3: @RevertDeletion removed; on STAGE 2026-11-15, not on PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.AssignCustomerDevicesData                       | MBA-996 phase 3 on STAGE 2026-11-15, not deployed to PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.GetAllSecondaryCategories                       | MBA-996 phase 3 (+ MainCategoryId) on STAGE 2026-11-15, not deployed to PROD yet (item 14)
-ROUTINES    | DIFFERS    | dbo.GetCustomerDeviceDetail                         | MBA-996 phase 2: @CustomerDeviceId replaces @OrderDetailsItemId; on STAGE 2026-11-16, not on PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.GetCustomerDeviceDetail                         | MBA-996 phase 2 on STAGE 2026-11-16, not deployed to PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.GetCustomerDeviceList                           | MBA-996 phase 2 on STAGE 2026-11-16, not deployed to PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.GetCustomerCalibrationReports                   | MBA-996 phase 2 (+ customerDeviceId) on STAGE 2026-11-16, not deployed to PROD yet (item 14)
-ROUTINES    | DIFFERS    | dbo.CreateCustomerPortalRequest                     | MBA-996 phase 4: + @CustomerDeviceIds; on STAGE 2026-11-16, not on PROD yet (item 14)
-BODIES      | DIFFERS    | dbo.CreateCustomerPortalRequest                     | MBA-996 phase 4 on STAGE 2026-11-16, not deployed to PROD yet (item 14)
-
-# ---- STAGE ahead of PROD, waiting for its app change ----------------------------------------------
-ROUTINES    | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-904 @SummaryAsJson; deploy with app PR #166 (checklist item 6)
-BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-904 @SummaryAsJson; deploy with app PR #166 (checklist item 6)
-BODIES      | DIFFERS    | dbo.GetCustomerInvoicesFromPriority                 | MBA-998 documentKey from dbo.CustomerInvoiceDocument; deploy with the MBA-998 block below
-BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        | MBA-522 placeholder points keyed by name; on STAGE 2026-11-16, works with the current app too
-
-# ---- MBA-911 Priority calibration status, outbox and sender: on STAGE, PROD later ---------------------
-# Delete these 14 lines BEFORE the post-deploy gate run on PROD, not after it. They accept every column
-# and constraint of the five tables as STAGE-only, so while they exist a partial deploy still passes,
-# for example one missing the outbox's filtered unique index, which its idempotency depends on (MBA-999).
-COLUMNS     | STAGE only | dbo.PriorityCalibrationStatusCodes.*                | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityCalibrationStatusFetch.*                | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityCalibrationStatusLog.*                  | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.*                          | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.PriorityStatusWriteMode.*                       | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.RecordPriorityStatusEvent                       | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.RefreshPriorityCalibrationStatus                | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.vwOrderDetailsItemsPriorityStatus               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 sender: on STAGE since 2026-11-22, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusCodes*               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusFetch*               | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityCalibrationStatusLog*                 | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityStatusOutbox*                         | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityStatusWriteMode*                      | MBA-911 phases 1-2: on STAGE since 2026-11-11, not deployed to PROD yet
-
-# ---- MBA-980 chamber cycle settings: STAGE first, PROD with the app change that uses them ---------
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Tolerance*                    | MBA-980 cycle settings, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Resolution                    | MBA-980 cycle settings, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Uncertainty                   | MBA-980 cycle settings, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.*Threshold                    | MBA-980 cycle settings, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *tolerancestart*        | MBA-980 sign rule, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *toleranceend*          | MBA-980 sign rule, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *stabilitythreshold*    | MBA-980 sign rule, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *uniformitythreshold*   | MBA-980 sign rule, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Display*                      | MBA-980 Summary fields (15/11), not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Is*Enabled                    | MBA-980 Summary fields (15/11), not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Controller*                   | MBA-980 Summary fields (15/11), not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.CalculationResolution         | MBA-980 Summary fields (15/11), not deployed to PROD yet
-CONSTRAINTS | STAGE only | FK dbo.CalibrationCycles (ControllerTypeStatusId)*  | MBA-980 controller type FK (15/11), not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *displayresolution*     | MBA-980 sign rule (15/11), not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *calculationresolution* | MBA-980 sign rule (15/11), not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SaveCalibrationCycleSettings                    | MBA-980, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetPreviousCalibrationCycleSettings             | MBA-980, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCalibrationCycles                            | MBA-980 returns the cycle settings; deploy with the columns
-COLUMNS     | PROD only  | dbo.OrderDetailsItems.ControllerType                | MBA-980 device-level controller retired (16/11), dropped on STAGE; drop on PROD after the two procs
-# ---- MBA-1004 Report screen "% of Spec" choice saved per line: on STAGE 2026-11-16, PROD with the app change ----
-COLUMNS     | STAGE only | dbo.OrderDetailsItems.ShouldShowPercentOfSpec       | MBA-1004, not deployed to PROD yet
-CONSTRAINTS | STAGE only | DEFAULT dbo.OrderDetailsItems.ShouldShowPercentOfSpec | MBA-1004, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SetReportDisplayOptions                         | MBA-1004, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-1004 returns ShouldShowPercentOfSpec; deploy with the column
-
-# ---- MBA-1028 Priority server from a per-database setting: on STAGE 2026-11-17, PROD not yet (STATUS item 19) ----
-COLUMNS     | STAGE only | dbo.PriorityLinkedServer.*                          | MBA-1028 setting table, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.PriorityLinkedServer*                         | MBA-1028 setting table, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.fnPriorityLinkRefusal                           | MBA-1028, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetPriorityLinkedServer                         | MBA-1028, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.BuildPriorityOpenQuery                          | MBA-1028, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SetPriorityLinkedServer                         | MBA-1028, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCatalogTextByPart                            | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCustomerQuotesFromPriority                   | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCustomerTechnicalInstructionsFromPriority    | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetDevicesGroupsByOrder                         | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetOrderInstructionsByOrder                     | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetPriorityCalibrationItems                     | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetPriorityContactsByEmail                      | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.ImportInstrumentWorkRangeFromKyulan             | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.ImportMeasurementDeviceClassFromKyulan          | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.ImportMissingDevicesFromKyulan                  | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RefreshCrmTextCache                             | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RefreshCustomerRemarksFromPriority              | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RefreshDeviceDescriptions                       | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RefreshOrderAttachmentsCache                    | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RefreshPackingDataFromPriority                  | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-BODIES      | DIFFERS    | stg.LoadCustomerContactsFromPriority                | MBA-1028 server name from dbo.PriorityLinkedServer, not deployed to PROD yet
-
-# ---- MBA-800 chamber Temperature + RH: on STAGE 2026-11-19, PROD before the app change reaches main ----
-# Delete this block in the change that deploys MBA-800's DB part to PROD. On PROD the order-line points
-# procedure must be the combined MBA-904 + MBA-800 version (both are in the git file).
-COLUMNS     | STAGE only | dbo.OrderDetailsItems.SecondaryMeasurement*         | MBA-800 the chamber's second measured value, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CalibrationCycles.Secondary*                    | MBA-800 the cycle's RH set point and settings, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.MeasurmentPointsToOrderDetailsItems.ValueRole   | MBA-800 Temperature / RH role of a point, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.MeasurmentPointsToCalibrationCycles.PairId      | MBA-800, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.MeasurmentPointsToCalibrationCycles.ValueRole   | MBA-800, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.CalibrationCycles *secondary*             | MBA-800 sign rules, not deployed to PROD yet
-CONSTRAINTS | STAGE only | FK dbo.CalibrationCycles (SecondaryUnitId)*         | MBA-800 unit key, not deployed to PROD yet
-CONSTRAINTS | STAGE only | FK dbo.OrderDetailsItems (SecondaryMeasurementUnitId)* | MBA-800 unit key, not deployed to PROD yet
-CONSTRAINTS | STAGE only | CHECK dbo.MeasurmentPointsTo* *valuerole*           | MBA-800 role 1 or 2, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SaveCalibrationCycleSecondarySettings           | MBA-800, not deployed to PROD yet
-ROUTINES    | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-800 + @SecondaryMeasurementUnitId / @SecondaryMeasurementValueList, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-800, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetMeasurmentPointsForOrderDetail               | MBA-800 returns PairId / ValueRole, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        | MBA-800 PairId / ValueRole (on top of MBA-522), not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetCalibrationCycles                            | MBA-800 returns the Secondary* columns (on top of MBA-980), not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-800 returns the pair (on top of MBA-1004), not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-800 PairId / ValueRole (on top of MBA-904), not deployed to PROD yet
-
-# ---- MBA-998 invoice PDFs to S3: on STAGE 2026-11-22, PROD together with the app change and a PROD ReportArchiveSync with -InvoiceRoot ----
-# Delete this block in the change that deploys MBA-998 to PROD.
-COLUMNS     | STAGE only | dbo.CustomerInvoiceDocument.*                       | MBA-998 invoice PDFs copied to S3, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.CustomerInvoiceDocument*                      | MBA-998, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetInvoiceDocumentsToSync                       | MBA-998, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.UpsertCustomerInvoiceDocument                   | MBA-998, not deployed to PROD yet
-
-# ---- MBA-930 order attachments converted into S3: on STAGE 2026-11-23, PROD with a PROD ReportArchiveSync with -OrderAttachmentShare ----
-# Delete this block in the change that deploys it to PROD. Safe ahead of the service: nothing reads these until it runs.
-COLUMNS     | STAGE only | dbo.CrmOrderAttachmentConversion.*                  | MBA-930 conversion state per file, not deployed to PROD yet
-COLUMNS     | STAGE only | dbo.CrmOrderAttachmentPart.*                        | MBA-930 one row per PDF part, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.CrmOrderAttachmentConversion*                 | MBA-930, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.CrmOrderAttachmentPart*                       | MBA-930, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetOrderAttachmentsToConvert                    | MBA-930, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.SaveOrderAttachmentConversion                   | MBA-930, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetOrderAttachmentDocuments                     | MBA-930, not deployed to PROD yet
-
-# ---- MBA-1056 logger ownership: on STAGE 2026-11-25, PROD before app PR #216 reaches main (STATUS item 23) ----
-# Delete this block in the change that deploys it to PROD. Safe ahead of the app: the current app ignores the save's result.
-COLUMNS     | STAGE only | dbo.LoggerOwnershipTransfer.*                       | MBA-1056 one row per logger taken from a calibrator, not deployed to PROD yet
-CONSTRAINTS | STAGE only | * dbo.LoggerOwnershipTransfer*                      | MBA-1056, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetLoggerOtherOwners                            | MBA-1056, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.GetLoggersTakenFromCalibrator                   | MBA-1056, not deployed to PROD yet
-ROUTINES    | STAGE only | dbo.DismissLoggerOwnershipTransfers                 | MBA-1056, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignMeasurmentDevicesToCalibrator             | MBA-1056 save takes the whole logger, on STAGE 2026-11-25, not deployed to PROD yet
+# ---- MBA-911 phase 3, Priority sender: on STAGE only; phases 1-2 are on both servers since 29.Nov.2026 ----
+# Delete this block in the change that deploys phase 3 to PROD, BEFORE the post-deploy gate run there.
+# Listed by name, not with * patterns (MBA-1064), so a partial phase-3 deploy - for example one missing
+# the outbox's filtered index, which the sender's idempotency depends on - still shows as unexpected.
+# -like treats [ ] as a character class, so the [state] / [mode] brackets in the keys are written as ?.
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.AnsweredAt                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.Conclusion                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityInitKline          | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityLoadId             | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendAttempts               | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendError                  | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SentAt                     | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RecordPriorityStatusEvent                       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | DEFAULT dbo.PriorityStatusOutbox.SendAttempts       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | INDEX dbo.PriorityStatusOutbox (State,OutboxId) include (Doc,StatusCode) where (?state? in ('pending', 'sent')) | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusOutbox (?state?='rejected' or ?state?='loaded' or ?state?='sent' or ?state?='pending' or ?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusWriteMode (?mode?='send' or ?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+# PROD has the phase 1-2 versions of the same two CHECKs; they are replaced when phase 3 deploys.
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusOutbox (?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusWriteMode (?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
 
 # ---- MBA-950 generic correction tables: on STAGE 2026-12-02, not on PROD yet ----
 # (The earlier MBA-950 block - humidity points, PR #73 - reached PROD on 2026-11-29 and is replaced by

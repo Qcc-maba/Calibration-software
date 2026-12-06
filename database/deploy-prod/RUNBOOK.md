@@ -485,3 +485,16 @@ same files as on PROD. Expected on STAGE: 7 rows to retire, 1 point moved from 4
 4653 retired with its own test curve, and 21-260's 182 corrections moved from 622 (retired by MBA-902 in
 August) to the active 810 (`MOVE CERT` rows). The whole sequence, and `database/tests/Test-MabaIdOneActiveDevice.sql`
 before (4 of 6 failing) and after (6 of 6 passing), was run on a fresh local copy of STAGE on 2026-11-26.
+
+---
+
+# Bundles: keep every CREATE batch exactly the procedure file (MBA-1064)
+
+Step 11's file put a `/* ==== <name> ==== */` separator line in the same batch as each `CREATE OR ALTER`.
+SQL Server stores the whole batch as the procedure's text, so on PROD the four procedures carry that
+extra line, and `Compare-Schema.ps1` (which compares bodies, comments included) reported them as
+DIFFERS although the code equalled STAGE. No fix file: the four have since changed on STAGE (MBA-950,
+MBA-1019), and the line goes away when those deploy from `database/procedures/`.
+
+A comment, a banner or a `PRINT` between `GO` and `CREATE` becomes part of the procedure on that server
+only. In the next bundle, put separators in a batch of their own (`PRINT N'dbo.X'; GO`).
