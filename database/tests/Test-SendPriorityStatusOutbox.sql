@@ -35,6 +35,8 @@
       7. Answers are still collected after the switch goes back to ReportOnly; nothing is sent.
       8. Inside a transaction it refuses (51030).
       9. A rejected row Priority's loader loads on a retry turns Loaded.
+     10. A calibration whose next step cannot be written stays out of the batch, so it cannot starve
+         a row waiting for a retry; it comes back by itself once its data is fixed.
 */
 SET NOCOUNT ON;
 
@@ -344,6 +346,35 @@ BEGIN TRY
            CONCAT(MAX(State), N', ', ISNULL(MAX(SendError), N'no error')),
            IIF(MAX(State) = 'Loaded' AND MAX(SendError) IS NULL, N'PASS', N'FAIL')
     FROM dbo.PriorityStatusOutbox WHERE Doc = @DocA AND StatusCode = 'H1';
+
+    /* ---- 10. stuck rows cannot starve a retry ----------------------------------------------------- */
+    /* D's GR cannot be written again (its number too long): D is blocked. B's next step failed once
+       in a link outage, and A's H2 waited while A was held. With a batch of two, the old order
+       picked D's GR and H1 (the lowest ids) every run, forever, and sent nothing. */
+    UPDATE dbo.PriorityStatusWriteMode SET Mode = 'Send' WHERE Id = 1;
+    UPDATE dbo.PriorityStatusOutbox SET MbaReportNumber = REPLICATE(N'9', 21) WHERE Doc = @DocD AND StatusCode = 'GR';
+    INSERT @R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @B, @StatusCode = 'GR', @EventKey = N'ts:r1', @UserId = @U1;
+    UPDATE dbo.PriorityStatusOutbox SET SendError = N'SendFailed: test outage', SendAttempts = 1
+    WHERE Doc = @DocB AND StatusCode = 'GR' AND State = 'Pending';
+
+    EXEC dbo.SendPriorityStatusOutbox @Apply = 1, @BatchSize = 2, @ShowRows = 0;
+    INSERT @Out SELECT N'10 queue', N'batch of 2: the retries go, blocked D stays out', N'B GR Sent | D GR, H1 Pending',
+           CONCAT(N'B GR ', (SELECT MAX(State) FROM dbo.PriorityStatusOutbox WHERE Doc = @DocB AND StatusCode = 'GR'),
+                  N' | D ', STRING_AGG(CONCAT(StatusCode, N' ', State, N' ', LEFT(SendError, 16)), N', ') WITHIN GROUP (ORDER BY OutboxId)),
+           IIF((SELECT MAX(State) FROM dbo.PriorityStatusOutbox WHERE Doc = @DocB AND StatusCode = 'GR') = 'Sent'
+               AND SUM(CASE WHEN StatusCode = 'GR' AND State = 'Pending' AND SendError LIKE N'MbaNumberTooLong%' THEN 1 ELSE 0 END) = 1
+               AND SUM(CASE WHEN StatusCode = 'H1' AND State = 'Pending' AND SendError LIKE N'WaitsForEarlierStep%' THEN 1 ELSE 0 END) = 1,
+               N'PASS', N'FAIL')
+    FROM dbo.PriorityStatusOutbox WHERE Doc = @DocD AND StatusCode IN ('GR', 'H1');
+
+    /* D's number is fixed on the device row: D comes back by itself. */
+    UPDATE dbo.PriorityStatusOutbox SET MbaReportNumber = NULL WHERE Doc = @DocD AND StatusCode = 'GR';
+    EXEC dbo.SendPriorityStatusOutbox @Apply = 1, @ShowRows = 0;
+    INSERT @Out SELECT N'10 queue', N'D''s number fixed: its GR and H1 go, in order', N'GR Sent, H1 Sent',
+           STRING_AGG(CONCAT(StatusCode, N' ', State), N', ') WITHIN GROUP (ORDER BY OutboxId),
+           IIF(STRING_AGG(CONCAT(StatusCode, N' ', State), N', ') WITHIN GROUP (ORDER BY OutboxId) = N'GR Sent, H1 Sent', N'PASS', N'FAIL')
+    FROM dbo.PriorityStatusOutbox WHERE Doc = @DocD AND StatusCode IN ('GR', 'H1');
+    UPDATE dbo.PriorityStatusWriteMode SET Mode = 'ReportOnly' WHERE Id = 1;
 
     /* ---- 8. a batch too big for OPENQUERY's 8 KB ----------------------------------------------------- */
     BEGIN TRY

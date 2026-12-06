@@ -218,6 +218,33 @@ BEGIN
                              WHERE o.State = 'Pending'
                                AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected'));
 
+        /* Blocked: a Doc whose earliest Pending row cannot be written as the data stands now (no
+           MABA number, or one too long). Like held Docs, it stays out of the batch - otherwise these
+           rows, with the lowest ids, would fill every batch and starve the rows waiting for a retry
+           after a failed write. Worked out from the device row on every run, so a Doc comes back by
+           itself once its number is fixed. A later row that cannot be written is caught in the batch
+           below, and becomes the earliest once the rows before it are sent. */
+        SELECT f.Doc, f.OutboxId,
+               Detail = CASE WHEN m.MbaNum IS NULL THEN N'NoMbaNumber: the device row has no MABA report number yet.'
+                             WHEN LEN(m.MbaNum) > 20 THEN N'MbaNumberTooLong: MBANUM takes 20 characters.'
+                             ELSE N'UpdateNumberTooLong: UPDATEMABANUM takes 6 characters.' END
+        INTO #Blocked
+        FROM (SELECT o.Doc, o.OutboxId, o.OrderDetailsItemId, o.MbaReportNumber, o.UpdateReportNumber,
+                     ROW_NUMBER() OVER (PARTITION BY o.Doc ORDER BY o.OutboxId) AS rn
+              FROM dbo.PriorityStatusOutbox AS o
+              WHERE o.State = 'Pending') AS f
+        OUTER APPLY (SELECT TOP (1) d.MbaReportNumber FROM dbo.OrderDetailsItems AS d
+                     WHERE d.OrderDetailsItemId = f.OrderDetailsItemId AND d.Doc = f.Doc AND d.IsDeleted = 0
+                     ORDER BY d.OrderDetailId) AS i
+        CROSS APPLY (SELECT COALESCE(NULLIF(LTRIM(RTRIM(f.MbaReportNumber)), N''),
+                                     NULLIF(LTRIM(RTRIM(i.MbaReportNumber)), N'')) AS MbaNum) AS m
+        WHERE f.rn = 1
+          AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = f.Doc AND h.State = 'Rejected')
+          AND (m.MbaNum IS NULL OR LEN(m.MbaNum) > 20 OR LEN(f.UpdateReportNumber) > 6);
+
+        DECLARE @Blocked INT = (SELECT COUNT(*) FROM dbo.PriorityStatusOutbox AS o
+                                WHERE o.State = 'Pending' AND o.Doc IN (SELECT Doc FROM #Blocked));
+
         IF @Mode = 'Send'
             INSERT INTO #Cand (OutboxId, Doc, StatusCode, MbaNum, UpdNum, UserName, CDate, NextCal, Conclusion)
             SELECT x.OutboxId, x.Doc, x.StatusCode, x.MbaNum, x.UpdNum, x.UserName, x.CDate, x.NextCal, x.Conclusion
@@ -245,6 +272,7 @@ BEGIN
                 LEFT JOIN dbo.Users AS u ON u.ID = o.UserId
                 WHERE o.State = 'Pending'
                   AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected')
+                  AND NOT EXISTS (SELECT 1 FROM #Blocked AS b WHERE b.Doc = o.Doc)
                 ORDER BY CASE WHEN o.SendError IS NULL THEN 0 ELSE 1 END, o.OutboxId
             ) AS x
             ORDER BY x.OutboxId;
@@ -359,6 +387,16 @@ BEGIN
               AND EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS h WHERE h.Doc = o.Doc AND h.State = 'Rejected')
               AND ISNULL(o.SendError, N'') NOT LIKE N'HeldAfterRejection%';
 
+            /* Blocked Docs: the earliest row says why, the rest wait for it. Written only on a change. */
+            UPDATE o
+            SET SendError = CASE WHEN o.OutboxId = b.OutboxId THEN b.Detail
+                                 ELSE N'WaitsForEarlierStep: an earlier step of this calibration has not been sent.' END
+            FROM dbo.PriorityStatusOutbox AS o
+            JOIN #Blocked AS b ON b.Doc = o.Doc
+            WHERE o.State = 'Pending'
+              AND ISNULL(o.SendError, N'') <> CASE WHEN o.OutboxId = b.OutboxId THEN b.Detail
+                                                   ELSE N'WaitsForEarlierStep: an earlier step of this calibration has not been sent.' END;
+
             DECLARE @Seq INT = 0, @OutboxId INT, @Doc INT, @Code CHAR(2), @MbaNum NVARCHAR(100),
                     @UpdNum NVARCHAR(16), @User NVARCHAR(20), @CDate INT, @NextCal INT, @StatusName VARCHAR(16),
                     @Insert NVARCHAR(MAX);
@@ -429,7 +467,7 @@ BEGIN
                Failed           = @Failed,
                AlreadyThere     = (SELECT COUNT(*) FROM #Cand WHERE Action_ = 'AlreadyThere'),
                RefusedMABA2000  = (SELECT COUNT(*) FROM #Cand WHERE Action_ = 'Refuse'),
-               HeldOrError      = @Held + (SELECT COUNT(*) FROM #Cand WHERE Action_ IN ('Error', 'Waits'));
+               HeldOrError      = @Held + @Blocked + (SELECT COUNT(*) FROM #Cand WHERE Action_ IN ('Error', 'Waits'));
 
         IF @ShowRows = 1
             SELECT TOP (50) OutboxId, Doc, StatusCode, Action_, MbaNum, UserName, CDate, NextCal, Detail
