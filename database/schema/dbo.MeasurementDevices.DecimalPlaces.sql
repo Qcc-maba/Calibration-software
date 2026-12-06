@@ -10,6 +10,7 @@
       - MeasurementDevices.Resolution is INT, NULL on all 2,715 active STAGE devices (2026-12-06),
         and dbo.GetAllCalibrationDevices returns it as COALESCE(Resolution, 60). Whatever 60 meant,
         it was not decimal places, so reusing the column would silently put two meanings on it.
+        NULL on all 3,415 active PROD devices too (2026-12-06).
       - MeasurementDeviceRanges.Resolution is NUMERIC because it holds a step (0.1), not a count.
     Decimal places are a count, so they get columns whose name says so.
 
@@ -40,16 +41,21 @@ IF OBJECT_ID('dbo.CK_MeasurementDevices_DecimalPlaces', 'C') IS NULL
                AND (DefaultDecimalPlaces IS NULL OR HighestDecimalPlaces IS NULL
                     OR DefaultDecimalPlaces <= HighestDecimalPlaces));
 GO
-IF COL_LENGTH('dbo.MeasurementDeviceRanges', 'DefaultDecimalPlaces') IS NULL
+/* MeasurementDeviceRanges arrives with MBA-1019, which is not on PROD yet (2026-12-06). Its own
+   .table.sql creates these columns, so on a database without the table this part does nothing. */
+IF OBJECT_ID('dbo.MeasurementDeviceRanges', 'U') IS NOT NULL
+   AND COL_LENGTH('dbo.MeasurementDeviceRanges', 'DefaultDecimalPlaces') IS NULL
     ALTER TABLE dbo.MeasurementDeviceRanges ADD DefaultDecimalPlaces TINYINT NULL;
 GO
-IF COL_LENGTH('dbo.MeasurementDeviceRanges', 'HighestDecimalPlaces') IS NULL
+IF OBJECT_ID('dbo.MeasurementDeviceRanges', 'U') IS NOT NULL
+   AND COL_LENGTH('dbo.MeasurementDeviceRanges', 'HighestDecimalPlaces') IS NULL
     ALTER TABLE dbo.MeasurementDeviceRanges ADD HighestDecimalPlaces TINYINT NULL;
 GO
-IF OBJECT_ID('dbo.CK_MeasurementDeviceRanges_DecimalPlaces', 'C') IS NULL
-    ALTER TABLE dbo.MeasurementDeviceRanges ADD CONSTRAINT CK_MeasurementDeviceRanges_DecimalPlaces
+IF OBJECT_ID('dbo.MeasurementDeviceRanges', 'U') IS NOT NULL
+   AND OBJECT_ID('dbo.CK_MeasurementDeviceRanges_DecimalPlaces', 'C') IS NULL
+    EXEC (N'ALTER TABLE dbo.MeasurementDeviceRanges ADD CONSTRAINT CK_MeasurementDeviceRanges_DecimalPlaces
         CHECK (    (DefaultDecimalPlaces IS NULL OR DefaultDecimalPlaces <= 9)
                AND (HighestDecimalPlaces IS NULL OR HighestDecimalPlaces <= 9)
                AND (DefaultDecimalPlaces IS NULL OR HighestDecimalPlaces IS NULL
-                    OR DefaultDecimalPlaces <= HighestDecimalPlaces));
+                    OR DefaultDecimalPlaces <= HighestDecimalPlaces))');
 GO
