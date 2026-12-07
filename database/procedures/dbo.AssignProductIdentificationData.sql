@@ -76,6 +76,11 @@
       - changing or clearing the approver once the report is signed (RemarksLockedDate set).
     Re-sending the stored approver is never refused, so a line backfilled from Calibrator 2 still
     saves before its approver has been given the authorization.
+
+    MBA-1005: @ReportPageSettings is the Report screen's JSON of choices that have no column (Type,
+    Conclusion type, Drawing/Graph/Drift/Colors; see schema/dbo.OrderDetailsItems.ReportPageSettings.sql),
+    so the approver signs the report with Calibrator 1's choices. NULL leaves it; anything but valid
+    JSON is refused.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -114,6 +119,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @VisualCheck NVARCHAR(200) = NULL,
 @ShouldShowGraphV BIT = NULL, 
 @ShouldShowCertificateIcon BIT = NULL,
+@ReportPageSettings NVARCHAR(1000) = NULL,	/* MBA-1005: JSON, NULL leaves it (see the header) */
 @RequiredProbability TINYINT = NULL,
 @ReportLanguage NVARCHAR(50) = NULL,
 @SiteAddress NVARCHAR(100) = NULL,
@@ -167,6 +173,9 @@ BEGIN
 		THROW 51000, 'SecondaryMeasurementValueList needs a second measured value (SecondaryMeasurementUnitId).', 1;
 	IF @SecondaryUnitText = N''
 		SET @SecondaryMeasurementValueList = N'';
+
+	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings) <> 1
+		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
 
 	IF @ReportApproverId IS NOT NULL
 	BEGIN
@@ -230,6 +239,7 @@ BEGIN
 					   ,[VisualCheck]
 					   ,[ShouldShowGraphV]
 					   ,[ShouldShowCertificateIcon]
+					   ,[ReportPageSettings]
 					   ,[RequiredProbability]
 					   ,[ReportLanguage]
 					   ,[SiteAddress]
@@ -272,6 +282,7 @@ BEGIN
 					@VisualCheck,
 					@ShouldShowGraphV,
 					@ShouldShowCertificateIcon,
+					@ReportPageSettings,
 					@RequiredProbability,
 					@ReportLanguage,
 					@SiteAddress,
@@ -332,6 +343,7 @@ BEGIN
 			,[VisualCheck] = COALESCE(@VisualCheck,[VisualCheck])
 			,[ShouldShowGraphV] = COALESCE(@ShouldShowGraphV,[ShouldShowGraphV])
 			,[ShouldShowCertificateIcon] = COALESCE(@ShouldShowCertificateIcon,[ShouldShowCertificateIcon])
+			,[ReportPageSettings] = COALESCE(@ReportPageSettings,[ReportPageSettings])
 			,[RequiredProbability] = COALESCE(@RequiredProbability,[RequiredProbability])
 			,[ReportLanguage] = COALESCE(@ReportLanguage,[ReportLanguage])
 			,[SiteAddress] = COALESCE(@SiteAddress,[SiteAddress])

@@ -229,6 +229,7 @@ ISNULL(odi.ShouldShowPercentOfSpec, CAST(0 AS BIT)) AS ShouldShowPercentOfSpec,
 -- dbo.SetReportDisplayOptions. NULL = same as the report's own cycle count (the app shows that).
 odi.BillingCycles,
 odi.ShouldShowCertificateIcon,
+odi.ReportPageSettings,          -- MBA-1005: the Report screen's choices (JSON), for the approver
 odi.RequiredProbability,
 odi.ReportLanguage,
 CONCAT(u.FirstName,' ',u.LastName) as CalibratorFullName,

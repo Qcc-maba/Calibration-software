@@ -4,9 +4,9 @@
     dbo.Users.CanApproveReports, dbo.OrderDetailsItems.ReportApproverId, and the procedures that
     carry them: dbo.AssignProductIdentificationData (0 clears Calibrator 2 / the approver),
     dbo.GetOrderDetailsDevices (ReportApproverId, RequiresSecondPersonSignature),
-    dbo.SetReportDisplayOptions (the approver, not Calibrator 2, may not change "% of Spec"; a line
-    with no approver still refuses its Calibrator 2), the approver checks in
-    AssignProductIdentificationData (authorization, second person, signed report),
+    dbo.SetReportDisplayOptions (the approver, not Calibrator 2, may not change "% of Spec"), the
+    approver checks in AssignProductIdentificationData (authorization, second person, signed report),
+    OrderDetailsItems.ReportPageSettings (saved and read back; not JSON is refused),
     dbo.EditUserRecord (@CanApproveReports, callable without @WelcomeEmailSentDate).
 
     Run against a database where the two columns and the procedures are deployed. Anything other
@@ -61,13 +61,18 @@ FROM sys.columns AS c WHERE c.object_id = OBJECT_ID('dbo.OrderDetailsItems') AND
 INSERT @Out SELECT N'OrderDetailsItems.ReportApproverId is a nullable int', N'int nullable=1', @V,
        IIF(@V = N'int nullable=1', N'PASS', N'FAIL');
 
+SELECT @V = CONCAT(TYPE_NAME(c.user_type_id), '(', c.max_length / 2, ') nullable=', c.is_nullable)
+FROM sys.columns AS c WHERE c.object_id = OBJECT_ID('dbo.OrderDetailsItems') AND c.name = 'ReportPageSettings';
+INSERT @Out SELECT N'OrderDetailsItems.ReportPageSettings is a nullable nvarchar(1000)', N'nvarchar(1000) nullable=1', @V,
+       IIF(@V = N'nvarchar(1000) nullable=1', N'PASS', N'FAIL');
+
 /* ---- the read procedure ----------------------------------------------------------------------- */
 SELECT @V = STRING_AGG(CONCAT(name, ':', system_type_name), ', ') WITHIN GROUP (ORDER BY name)
 FROM sys.dm_exec_describe_first_result_set(N'EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = 1', NULL, 0)
-WHERE name IN ('ReportApproverId', 'RequiresSecondPersonSignature');
-INSERT @Out SELECT N'GetOrderDetailsDevices returns the approver and the instruction',
-       N'ReportApproverId:int, RequiresSecondPersonSignature:bit', @V,
-       IIF(@V = N'ReportApproverId:int, RequiresSecondPersonSignature:bit', N'PASS', N'FAIL');
+WHERE name IN ('ReportApproverId', 'RequiresSecondPersonSignature', 'ReportPageSettings');
+INSERT @Out SELECT N'GetOrderDetailsDevices returns the approver, the instruction and the page settings',
+       N'ReportApproverId:int, ReportPageSettings:nvarchar(1000), RequiresSecondPersonSignature:bit', @V,
+       IIF(@V = N'ReportApproverId:int, ReportPageSettings:nvarchar(1000), RequiresSecondPersonSignature:bit', N'PASS', N'FAIL');
 
 IF @IdA IS NOT NULL AND @IdB IS NOT NULL AND @Item IS NOT NULL
 BEGIN
@@ -102,6 +107,38 @@ BEGIN
         IF @@TRANCOUNT > 0 ROLLBACK;
         INSERT @Out SELECT N'AssignProductIdentificationData round trip', N'no error', ERROR_MESSAGE(), N'FAIL';
     END CATCH;
+
+    /* ---- AssignProductIdentificationData: the page settings ------------------------------------ */
+    SET @Err = NULL; SET @V = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'{"showDrawing":false,"conclusionType":"K=2"}';
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @VisualCheck = N'MBA-1005 test';
+        SELECT @V = ReportPageSettings FROM dbo.OrderDetailsItems WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'page settings are saved, and NULL leaves them', N'{"showDrawing":false,"conclusionType":"K=2"}',
+           COALESCE(@Err, @V), IIF(@Err IS NULL AND @V = N'{"showDrawing":false,"conclusionType":"K=2"}', N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'not json';
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'page settings that are not JSON are refused', N'ReportPageSettings must be a JSON object.',
+           ISNULL(@Err, N'(no error)'), IIF(@Err = N'ReportPageSettings must be a JSON object.', N'PASS', N'FAIL');
 
     /* ---- AssignProductIdentificationData: the approver checks (review of PR #100) --------------- */
     SET @Err = NULL;
@@ -215,21 +252,22 @@ BEGIN
     INSERT @Out SELECT N'Calibrator 2 (trainee) of a line with an approver is not refused', N'Updated', ISNULL(@Err, @V),
            IIF(@Err IS NULL AND @V = N'Updated', N'PASS', N'FAIL');
 
-    SET @Err = NULL;
+    SET @Err = NULL; SET @V = NULL;
     BEGIN TRY
     BEGIN TRANSACTION;
         UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, SecondCalibratorId = @IdB, ReportApproverId = NULL
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        DELETE #R;
         INSERT #R EXEC dbo.SetReportDisplayOptions @CalibB, @Od, @Item, @NewPct;
+        SELECT @V = Outcome FROM #R;
     ROLLBACK;
     END TRY
     BEGIN CATCH
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK;
     END CATCH;
-    INSERT @Out SELECT N'Calibrator 2 of a line with no approver (saved before MBA-1005) is refused',
-           N'The report approver cannot change the report options.', ISNULL(@Err, N'(no error)'),
-           IIF(@Err = N'The report approver cannot change the report options.', N'PASS', N'FAIL');
+    INSERT @Out SELECT N'Calibrator 2 (trainee) of a line with no approver is not refused', N'Updated',
+           ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'Updated', N'PASS', N'FAIL');
 
     /* ---- EditUserRecord: the flag, without @WelcomeEmailSentDate -------------------------------- */
     SET @Err = NULL;
