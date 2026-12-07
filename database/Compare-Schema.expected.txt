@@ -140,6 +140,12 @@ COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             |
 CONSTRAINTS | STAGE only | * dbo.ReconcileCancelledServiceCallsLog*            | MBA-1073 run log, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.ReconcileCancelledServiceCalls                  | MBA-1073, not deployed to PROD yet
 BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1073 skips cancelled calls + calls the reconcile; deploy after the table and procedure
+
+# ---- MBA-1077 GetAllEmployees without Password: STAGE first, PROD after the app reaches main ----
+# Order is forced: an app build that still reads Password, run against the new procedure, shows a blank password
+# and cannot save user edits. So PROD gets the procedure only after app stg -> main. Delete this line when PROD has it.
+BODIES      | DIFFERS    | dbo.GetAllEmployees                                 | MBA-1077 drops u.Password; on STAGE 2026-12-07, PROD right after app PR #242 reaches main
+
 # ---- MBA-895 value sent from the sensor graph, already after offset: on STAGE 2026-12-07, PROD not yet ----
 # CS PR #99. PROD order: database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql, then
 # dbo.AssignMeasurmentPointsToOrderDetailsItems, ...V2, both dbo.GetCalibrationValuesFor..., dbo.GetMasterValuesAfterCorrection,
