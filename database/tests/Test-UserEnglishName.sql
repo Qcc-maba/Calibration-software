@@ -280,6 +280,68 @@ BEGIN
         END CATCH;
         SET @i += 1;
     END;
+
+    /* ---- the role table, row by row (review of PR #102) ---------------------------------------
+       STAGE has no active user of several roles, so each case gives @Peer (caller) and @Target the
+       roles it needs inside its own transaction, by role NAME (ids differ between STAGE and PROD),
+       and rolls back. Expected = may the caller save the target's name. */
+    DECLARE @Roles TABLE (Seq INT IDENTITY, Caller NVARCHAR(100), TargetRole NVARCHAR(100), Expected BIT);
+    INSERT @Roles (Caller, TargetRole, Expected) VALUES
+         (N'SuperAdmin',       N'SuperAdmin',       1)
+        ,(N'SuperAdmin',       N'OperationManager', 1)
+        ,(N'OperationManager', N'LogisticsManager', 1)
+        ,(N'OperationManager', N'TeamLeader',       1)
+        ,(N'OperationManager', N'Calibrator',       1)
+        ,(N'OperationManager', N'Customer',         1)
+        ,(N'OperationManager', N'OperationManager', 0)
+        ,(N'OperationManager', N'SuperAdmin',       0)
+        ,(N'LogisticsManager', N'TeamLeader',       1)
+        ,(N'LogisticsManager', N'Driver',           1)
+        ,(N'LogisticsManager', N'LogisticsManager', 0)
+        ,(N'LogisticsManager', N'OperationManager', 0)
+        ,(N'TeamLeader',       N'Coordinator',      1)
+        ,(N'TeamLeader',       N'Calibrator',       1)
+        ,(N'TeamLeader',       N'ExternalValidator',1)
+        ,(N'TeamLeader',       N'TeamLeader',       0)
+        ,(N'TeamLeader',       N'LogisticsManager', 0)
+        ,(N'Coordinator',      N'Calibrator',       1)
+        ,(N'Coordinator',      N'Coordinator',      0)
+        ,(N'Coordinator',      N'Packing',          0)
+        ,(N'Calibrator',       N'Calibrator',       0)
+        ,(N'CustomerSupport',  N'Calibrator',       0)
+        ,(N'Packing',          N'Driver',           0)
+        ,(N'Customer',         N'Customer',         0);
+
+    DECLARE @CallerRoleId INT, @TargetRoleId INT, @CallerName NVARCHAR(100), @TargetName NVARCHAR(100), @Exp BIT;
+    SELECT @i = 1, @n = COUNT(*) FROM @Roles;
+    WHILE @i <= @n
+    BEGIN
+        SELECT @CallerName = Caller, @TargetName = TargetRole, @Exp = Expected FROM @Roles WHERE Seq = @i;
+        SELECT @CallerRoleId = UserRoleId FROM dbo.UserRoles WHERE UserRoleName = @CallerName;
+        SELECT @TargetRoleId = UserRoleId FROM dbo.UserRoles WHERE UserRoleName = @TargetName;
+        SET @T = CONCAT(N'role table: ', @CallerName, N' -> ', @TargetName);
+        IF @CallerRoleId IS NULL OR @TargetRoleId IS NULL
+            INSERT @Out SELECT @T, N'both roles exist', CONCAT(N'caller=', @CallerRoleId, N' target=', @TargetRoleId), N'FAIL';
+        ELSE
+        BEGIN TRY
+            BEGIN TRAN;
+            UPDATE dbo.Users SET UserRoleId = @CallerRoleId WHERE ID = @PeerId;
+            UPDATE dbo.Users SET UserRoleId = @TargetRoleId, FirstNameEng = NULL, LastNameEng = NULL WHERE ID = @Target;
+            DELETE @Ret;
+            INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'Role',
+                 @LastNameEng = N'Check', @LoggedInUserEmail = @Peer;
+            SELECT @V = CONCAT(N'saved=', r.Saved, N' stored=', ISNULL(u.FirstNameEng, N'NULL'))
+            FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+            ROLLBACK;
+            INSERT @Out SELECT @T, IIF(@Exp = 1, N'saved=1 stored=Role', N'saved=0 stored=NULL'), @V,
+                   IIF(@V = IIF(@Exp = 1, N'saved=1 stored=Role', N'saved=0 stored=NULL'), N'PASS', N'FAIL');
+        END TRY
+        BEGIN CATCH
+            IF @@TRANCOUNT > 0 ROLLBACK;
+            INSERT @Out SELECT @T, N'no error', ERROR_MESSAGE(), N'FAIL';
+        END CATCH;
+        SET @i += 1;
+    END;
 END;
 
 SELECT Seq, Result, Test, Expected, Actual FROM @Out ORDER BY Seq;
