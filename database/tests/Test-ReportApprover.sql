@@ -4,7 +4,9 @@
     dbo.Users.CanApproveReports, dbo.OrderDetailsItems.ReportApproverId, and the procedures that
     carry them: dbo.AssignProductIdentificationData (0 clears Calibrator 2 / the approver),
     dbo.GetOrderDetailsDevices (ReportApproverId, RequiresSecondPersonSignature),
-    dbo.SetReportDisplayOptions (the approver, not Calibrator 2, may not change "% of Spec"),
+    dbo.SetReportDisplayOptions (the approver, not Calibrator 2, may not change "% of Spec"; a line
+    with no approver still refuses its Calibrator 2), the approver checks in
+    AssignProductIdentificationData (authorization, second person, signed report),
     dbo.EditUserRecord (@CanApproveReports, callable without @WelcomeEmailSentDate).
 
     Run against a database where the two columns and the procedures are deployed. Anything other
@@ -72,6 +74,7 @@ BEGIN
     /* ---- AssignProductIdentificationData: set, keep, clear -------------------------------------- */
     BEGIN TRY
     BEGIN TRANSACTION;
+        UPDATE dbo.Users SET CanApproveReports = 1 WHERE ID = @IdB;   /* rolled back */
         EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @MainCalibratorId = @IdA, @SecondCalibratorId = @IdB, @ReportApproverId = @IdB;
         SELECT @V = CONCAT(MainCalibratorId, '/', SecondCalibratorId, '/', ReportApproverId)
@@ -100,6 +103,80 @@ BEGIN
         INSERT @Out SELECT N'AssignProductIdentificationData round trip', N'no error', ERROR_MESSAGE(), N'FAIL';
     END CATCH;
 
+    /* ---- AssignProductIdentificationData: the approver checks (review of PR #100) --------------- */
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.Users SET CanApproveReports = 0 WHERE ID = @IdB;
+        UPDATE dbo.OrderDetailsItems SET ReportApproverId = NULL WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportApproverId = @IdB;
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'an approver without the authorization is refused', N'The report approver must be an active user ...',
+           ISNULL(@Err, N'(no error)'),
+           IIF(@Err = N'The report approver must be an active user with the second-signature authorization.', N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.Users SET CanApproveReports = 0 WHERE ID = @IdB;
+        UPDATE dbo.OrderDetailsItems SET ReportApproverId = @IdB WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportApproverId = @IdB, @VisualCheck = N'MBA-1005 test';
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N're-sending the stored approver is not refused (backfilled lines)', N'(no error)',
+           ISNULL(@Err, N'(no error)'), IIF(@Err IS NULL, N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.Users SET CanApproveReports = 1 WHERE ID = @IdA;
+        UPDATE c SET SignatureAmount = 2
+        FROM dbo.Customers AS c
+        JOIN dbo.OrderWorkPlans AS wp ON wp.CustomerId = c.CustomerId
+        JOIN dbo.OrderDetails AS od ON od.OrderWorkPlanId = wp.OrderWorkPlanId
+        WHERE od.OrderDetailId = @Od;
+        UPDATE dbo.OrderDetailsItems SET ReportApproverId = NULL WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @MainCalibratorId = @IdA, @ReportApproverId = @IdA;
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'Calibrator 1 approving is refused when the customer requires a second person',
+           N'This customer requires a second person ...', ISNULL(@Err, N'(no error)'),
+           IIF(@Err = N'This customer requires a second person to approve the report.', N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.Users SET CanApproveReports = 1 WHERE ID IN (@IdA, @IdB);
+        UPDATE dbo.OrderDetailsItems SET ReportApproverId = @IdA, RemarksLockedDate = SYSDATETIME()
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportApproverId = @IdB;
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'the approver of a signed report cannot change', N'The report is signed; its approver ...',
+           ISNULL(@Err, N'(no error)'),
+           IIF(@Err = N'The report is signed; its approver can no longer change.', N'PASS', N'FAIL');
+
     /* ---- SetReportDisplayOptions: the approver may not change "% of Spec" ---------------------- */
     DECLARE @NewPct BIT = IIF(@Pct = 1, 0, 1);
     DROP TABLE IF EXISTS #R;
@@ -124,7 +201,7 @@ BEGIN
     SET @Err = NULL;
     BEGIN TRY
     BEGIN TRANSACTION;
-        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, SecondCalibratorId = @IdB, ReportApproverId = NULL
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, SecondCalibratorId = @IdB, ReportApproverId = @IdA
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         DELETE #R;
         INSERT #R EXEC dbo.SetReportDisplayOptions @CalibB, @Od, @Item, @NewPct;
@@ -135,8 +212,24 @@ BEGIN
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK;
     END CATCH;
-    INSERT @Out SELECT N'Calibrator 2 (trainee) is no longer refused', N'Updated', ISNULL(@Err, @V),
+    INSERT @Out SELECT N'Calibrator 2 (trainee) of a line with an approver is not refused', N'Updated', ISNULL(@Err, @V),
            IIF(@Err IS NULL AND @V = N'Updated', N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, SecondCalibratorId = @IdB, ReportApproverId = NULL
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        INSERT #R EXEC dbo.SetReportDisplayOptions @CalibB, @Od, @Item, @NewPct;
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'Calibrator 2 of a line with no approver (saved before MBA-1005) is refused',
+           N'The report approver cannot change the report options.', ISNULL(@Err, N'(no error)'),
+           IIF(@Err = N'The report approver cannot change the report options.', N'PASS', N'FAIL');
 
     /* ---- EditUserRecord: the flag, without @WelcomeEmailSentDate -------------------------------- */
     SET @Err = NULL;

@@ -68,6 +68,14 @@
     is "empty by default", so both @SecondCalibratorId and @ReportApproverId can now be cleared:
     0 empties the column, NULL leaves it, any other id sets it. Ids are identities starting at 1,
     so 0 never names a user.
+
+    The approver is checked here as well as on the screen (review of PR #100), so a stale tab or a
+    wrong caller cannot put someone else's name on the second signature. Refused (51000):
+      - a new approver who does not exist, is inactive, or lacks Users.CanApproveReports;
+      - Calibrator 1 as approver when the customer requires a second person (SignatureAmount = 2);
+      - changing or clearing the approver once the report is signed (RemarksLockedDate set).
+    Re-sending the stored approver is never refused, so a line backfilled from Calibrator 2 still
+    saves before its approver has been given the authorization.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -159,6 +167,35 @@ BEGIN
 		THROW 51000, 'SecondaryMeasurementValueList needs a second measured value (SecondaryMeasurementUnitId).', 1;
 	IF @SecondaryUnitText = N''
 		SET @SecondaryMeasurementValueList = N'';
+
+	IF @ReportApproverId IS NOT NULL
+	BEGIN
+		DECLARE @StoredApproverId INT, @StoredMainId INT, @StoredLockedDate DATETIME2(0);
+		SELECT @StoredApproverId = ReportApproverId, @StoredMainId = MainCalibratorId,
+		       @StoredLockedDate = RemarksLockedDate
+		FROM [dbo].[OrderDetailsItems]
+		WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId;
+
+		DECLARE @NewApproverId INT = NULLIF(@ReportApproverId, 0);
+		DECLARE @IsApproverChanged BIT =
+			CASE WHEN @NewApproverId IS NULL AND @StoredApproverId IS NULL THEN 0
+			     WHEN @NewApproverId = @StoredApproverId THEN 0
+			     ELSE 1 END;
+
+		IF @IsApproverChanged = 1 AND @StoredLockedDate IS NOT NULL
+			THROW 51000, 'The report is signed; its approver can no longer change.', 1;
+		IF @IsApproverChanged = 1 AND @NewApproverId IS NOT NULL
+		   AND NOT EXISTS (SELECT 1 FROM [dbo].[Users]
+		                   WHERE ID = @NewApproverId AND IsActive = 1 AND CanApproveReports = 1)
+			THROW 51000, 'The report approver must be an active user with the second-signature authorization.', 1;
+		IF @NewApproverId = COALESCE(NULLIF(@MainCalibratorId, 0), @StoredMainId)
+		   AND EXISTS (SELECT 1
+		               FROM [dbo].[OrderDetails] AS od
+		               JOIN [dbo].[OrderWorkPlans] AS wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
+		               JOIN [dbo].[Customers] AS c ON c.CustomerId = wp.CustomerId
+		               WHERE od.OrderDetailId = @OrderDetailId AND c.SignatureAmount = 2)
+			THROW 51000, 'This customer requires a second person to approve the report.', 1;
+	END
 
 	DECLARE @OrderDetailItemIdInserted INT
 	DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail) 

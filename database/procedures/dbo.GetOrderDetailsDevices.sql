@@ -216,7 +216,8 @@ odi.MainCalibratorId,
 -- MBA-1005: the report's approver (second signature), and whether the customer requires that to be
 -- a second person: Customers.SignatureAmount = 2 (agreed 06/12, Jira 38651; 0 and 1 do not).
 odi.ReportApproverId,
-CAST(IIF(r.CustomerSignatureAmount = 2, 1, 0) AS BIT) AS RequiresSecondPersonSignature,
+-- MBA-1005: per customer, so taken like the customer columns above: a slot with no saved item has r = NULL
+CAST(IIF(FIRST_VALUE(r.CustomerSignatureAmount) OVER(ORDER BY r.[OrderWorkPlanId] DESC) = 2, 1, 0) AS BIT) AS RequiresSecondPersonSignature,
 odi.Volume,
 odi.VisualCheck,
 odi.ShouldShowGraphV,

@@ -3,6 +3,7 @@
     ---------------------------------------------------------------------------------------------
     Captured from STAGE 06/12 (identical length on PROD). MBA-1005 adds @CanApproveReports, the
     second-signature authorization (dbo.Users.CanApproveReports); default 0.
+    The CATCH rethrows (review of PR #100): it used to swallow the error, and the app said "created".
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -34,7 +35,7 @@ EXEC [dbo].[CreateUserRecord]
 ,@LastName = 'test1'
 ,@Phone ='911-911-911'
 ,@UserAddress ='test address1'
-,@Password ='test123'
+,@Password = N'<password>'
 ,@LocationArea ='test area'
 ,@UserRoleId ='1'
 ,@UserStatusId = 56
@@ -148,8 +149,10 @@ BEGIN TRY
 END TRY
 
 BEGIN CATCH
-SELECT ERROR_MESSAGE() as error
-ROLLBACK
+/* MBA-1005 (review of PR #100): rethrow. A bare ROLLBACK reported "User created successfully" to the
+   app while nothing was saved. */
+IF @@TRANCOUNT > 0 ROLLBACK;
+THROW;
 END CATCH
 
 END

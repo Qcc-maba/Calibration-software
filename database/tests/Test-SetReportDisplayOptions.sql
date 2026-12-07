@@ -34,7 +34,9 @@ DECLARE @Od INT, @Item INT;
 SELECT TOP (1) @Od = i.OrderDetailId, @Item = i.OrderDetailsItemId
 FROM dbo.OrderDetailsItems AS i
 WHERE i.IsDeleted = 0 AND i.ShouldShowPercentOfSpec = 0 AND i.RemarksLockedDate IS NULL
-  AND (i.SecondCalibratorId IS NULL OR i.SecondCalibratorId <> @UserId OR i.MainCalibratorId = @UserId)
+  /* MBA-1005: the refused signer is the approver, or Calibrator 2 on a line with no approver */
+  AND (COALESCE(i.ReportApproverId, i.SecondCalibratorId) IS NULL
+       OR COALESCE(i.ReportApproverId, i.SecondCalibratorId) <> @UserId OR i.MainCalibratorId = @UserId)
 ORDER BY i.OrderDetailsItemId DESC;
 
 DECLARE @Err NVARCHAR(400), @V NVARCHAR(200);
@@ -109,11 +111,11 @@ BEGIN
         FROM #R;
         DELETE #R;
 
-        /* the main calibrator who is also the second calibrator may change it */
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = NULL, MainCalibratorId = @UserId, SecondCalibratorId = @UserId
+        /* the main calibrator who is also the approver (self-approval) may change it */
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = NULL, MainCalibratorId = @UserId, ReportApproverId = @UserId
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 1;
-        INSERT @Out SELECT N'main calibrator who is also second may change it', N'1 Updated',
+        INSERT @Out SELECT N'main calibrator who is also the approver may change it', N'1 Updated',
                CONCAT(ShouldShowPercentOfSpec, ' ', Outcome),
                CASE WHEN ShouldShowPercentOfSpec = 1 AND Outcome = N'Updated' THEN N'PASS' ELSE N'FAIL' END
         FROM #R;
@@ -129,7 +131,8 @@ BEGIN
       ON b.OrderDetailsItemId = a.OrderDetailsItemId AND b.OrderDetailId <> a.OrderDetailId AND b.IsDeleted = 0
     WHERE a.IsDeleted = 0 AND a.ShouldShowPercentOfSpec = 0 AND b.ShouldShowPercentOfSpec = 0
       AND a.RemarksLockedDate IS NULL
-      AND (a.SecondCalibratorId IS NULL OR a.SecondCalibratorId <> @UserId OR a.MainCalibratorId = @UserId)
+      AND (COALESCE(a.ReportApproverId, a.SecondCalibratorId) IS NULL
+           OR COALESCE(a.ReportApproverId, a.SecondCalibratorId) <> @UserId OR a.MainCalibratorId = @UserId)
     ORDER BY a.OrderDetailsItemId;
 
     IF @DupItem IS NULL
@@ -169,7 +172,7 @@ BEGIN
     SET @Err = NULL;
     BEGIN TRY
         BEGIN TRANSACTION;
-        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = NULL, SecondCalibratorId = @UserId
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = NULL, ReportApproverId = @UserId
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 1;
         ROLLBACK TRANSACTION;
@@ -178,8 +181,44 @@ BEGIN
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
     END CATCH;
-    INSERT @Out SELECT N'the second calibrator is refused', N'The second calibrator cannot ...', @Err,
-           CASE WHEN @Err = N'The second calibrator cannot change the report options.' THEN N'PASS' ELSE N'FAIL' END;
+    INSERT @Out SELECT N'the report approver is refused', N'The report approver cannot ...', @Err,
+           CASE WHEN @Err = N'The report approver cannot change the report options.' THEN N'PASS' ELSE N'FAIL' END;
+
+    /* MBA-1005: a line saved before the approver existed still refuses its Calibrator 2 */
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = NULL, ReportApproverId = NULL, SecondCalibratorId = @UserId
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 1;
+        ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    END CATCH;
+    INSERT @Out SELECT N'Calibrator 2 of a line with no approver is refused', N'The report approver cannot ...', @Err,
+           CASE WHEN @Err = N'The report approver cannot change the report options.' THEN N'PASS' ELSE N'FAIL' END;
+
+    /* MBA-1005: once an approver is set, Calibrator 2 is a trainee and is not the refused signer */
+    SET @Err = NULL; SET @V = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = NULL, ReportApproverId = -1, SecondCalibratorId = @UserId,
+                                         ShouldShowPercentOfSpec = 0
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 1;
+        /* read before the rollback, which also empties #R */
+        SELECT TOP (1) @V = CONCAT(ShouldShowPercentOfSpec, ' ', Outcome) FROM #R;
+        ROLLBACK TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    END CATCH;
+    INSERT @Out SELECT N'Calibrator 2 (trainee) of a line with an approver may change it', N'1 Updated',
+           COALESCE(@Err, @V), CASE WHEN @Err IS NULL AND @V = N'1 Updated' THEN N'PASS' ELSE N'FAIL' END;
+    DELETE #R;
 
     SET @Err = NULL;
     BEGIN TRY

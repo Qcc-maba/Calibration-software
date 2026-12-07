@@ -7,6 +7,12 @@
       - @WelcomeEmailSentDate defaults to NULL. It had no default and the app never sends it, so the
         user dialog's save could not succeed.
       - The CATCH rethrows instead of swallowing the error.
+      - No @UserStatusId keeps IsActive (review of PR #100). It defaulted to 1 and reactivated the
+        user; the app always sends the status, so its saves are unchanged.
+
+    Not safe for a partial call: a NULL @DepartmentIdsList removes every department of the user.
+    That is how the app clears them (buildSqlParams drops '', so an empty list arrives as NULL),
+    so it stays. To change one field, send the user's full record.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -39,7 +45,7 @@ EXEC [dbo].[EditUserRecord]
 ,@LastName = 'test1'
 ,@Phone ='911-911-911'
 ,@UserAddress ='test address'
-,@Password ='test123'
+,@Password = N'<new password>'
 ,@LocationArea ='test area'
 ,@UserRoleId =1
 ,@Email ='tes2t@test.com1234'
@@ -86,7 +92,7 @@ UserRoleId INT
 )
 
 
-DECLARE @IsActive BIT = 1
+DECLARE @IsActive BIT   /* NULL: no @UserStatusId, keep the stored value (COALESCE below) */
 
 SELECT @IsActive = IIF(StatusDescriptionENG='Active',1,0)
   FROM [dbo].[Statuses] as s
