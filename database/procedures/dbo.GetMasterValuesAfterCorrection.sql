@@ -23,6 +23,11 @@
             PairId    optional; the Temperature and RH rows of one position share it. An RH row
                       takes its temperature input from the compensated value of the other row
                       of its pair, exactly as in dbo.GetCalibrationValuesForOrderDetailItem.
+            IsCompensated  optional (MBA-895); true when Reading is already after the master's
+                      offset - a value sent from the sensor graph (the row's
+                      MasterValueIsCompensated). Its value after correction is Reading itself,
+                      CompensationSource 'sent-after-offset', CompensationMethod 'none'; as a
+                      pair temperature it is used as it is. Missing = false.
 
     One row per entry: Key, MeasurementDevicesId (NULL = MabaID unknown or ambiguous), IsHumidity,
     Deviation, MasterValueAfterCorrection, MasterValueAfterCorrectionExact,
@@ -44,6 +49,8 @@ BEGIN
     DROP TABLE IF EXISTS #Row;
     SELECT RowNo = CAST(a.[key] AS INT), j.[Key], j.MabaID, j.UnitId, j.Reading,
            PairId = TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(j.PairId)), N'')),
+           /* MBA-895: only a reading can be already compensated */
+           IsCompensated = CASE WHEN j.IsCompensated = 1 AND j.Reading IS NOT NULL THEN 1 ELSE 0 END,
            /* a MabaID held by two live devices is not guessed at: no device, no compensation */
            DeviceId = (SELECT CASE WHEN COUNT(*) = 1 THEN MIN(md.ID) END
                        FROM dbo.MeasurementDevices AS md
@@ -61,22 +68,28 @@ BEGIN
           MabaID  NVARCHAR(50)   '$.MabaID',
           UnitId  INT            '$.UnitId',
           Reading DECIMAL(18,6)  '$.Reading',
-          PairId  NVARCHAR(50)   '$.PairId') AS j;
+          PairId  NVARCHAR(50)   '$.PairId',
+          IsCompensated BIT      '$.IsCompensated') AS j;
 
     /* temperature rows (and rows of unknown quantity) first: an RH row needs its pair's answer */
     DROP TABLE IF EXISTS #Temp;
     SELECT r.RowNo, r.PairId, f.Deviation, f.Corrected, f.CorrectedExact, f.OutOfRange, f.Extrapolated
     INTO #Temp
     FROM #Row AS r
+    /* MBA-895: run for a sent value too, for the certificate-coverage columns; its value after
+       correction is overridden below (review of PR #99) */
     OUTER APPLY dbo.fnMasterValueAfterCorrection(r.DeviceId, r.Reading, r.QuantityId) AS f
     WHERE r.QuantityId IS NULL OR r.QuantityId <> @RhId;
 
     SELECT r.[Key],
            MeasurementDevicesId = r.DeviceId,
            IsHumidity = CAST(CASE WHEN r.QuantityId = @RhId THEN 1 ELSE 0 END AS BIT),
-           Deviation                       = IIF(r.QuantityId = @RhId, h.Deviation, t.Deviation),
-           MasterValueAfterCorrection      = IIF(r.QuantityId = @RhId, h.Corrected, t.Corrected),
-           MasterValueAfterCorrectionExact = IIF(r.QuantityId = @RhId, h.CorrectedExact, t.CorrectedExact),
+           Deviation                       = CASE WHEN r.IsCompensated = 1 THEN NULL
+                                                  ELSE IIF(r.QuantityId = @RhId, h.Deviation, t.Deviation) END,
+           MasterValueAfterCorrection      = CASE WHEN r.IsCompensated = 1 THEN r.Reading
+                                                  ELSE IIF(r.QuantityId = @RhId, h.Corrected, t.Corrected) END,
+           MasterValueAfterCorrectionExact = CASE WHEN r.IsCompensated = 1 THEN r.Reading
+                                                  ELSE IIF(r.QuantityId = @RhId, h.CorrectedExact, t.CorrectedExact) END,
            BeyondCertificateRange          = IIF(r.QuantityId = @RhId, h.OutOfRange, t.OutOfRange),
            DeviationExtrapolated           = IIF(r.QuantityId = @RhId, h.Extrapolated, t.Extrapolated),
            MasterHasCorrectionForQuantity  = CAST(CASE
@@ -84,14 +97,16 @@ BEGIN
                /* MBA-950: the certificate the compensation itself would use - one rule, one place */
                WHEN EXISTS (SELECT 1 FROM dbo.fnCurrentDeviceCorrectionSet(r.DeviceId, r.QuantityId)) THEN 1
                ELSE 0 END AS BIT),
-           CompensationSource = IIF(r.QuantityId = @RhId, h.Source, IIF(t.Deviation IS NOT NULL, N'curve', NULL)),
-           CompensationMethod = IIF(r.QuantityId = @RhId, h.Method, IIF(t.Deviation IS NOT NULL, N'range', NULL)),
-           HumidityTemperatureInput = h.TemperatureUsed
+           CompensationSource = CASE WHEN r.IsCompensated = 1 THEN N'sent-after-offset'
+                                     ELSE IIF(r.QuantityId = @RhId, h.Source, IIF(t.Deviation IS NOT NULL, N'curve', NULL)) END,
+           CompensationMethod = CASE WHEN r.IsCompensated = 1 THEN N'none'
+                                     ELSE IIF(r.QuantityId = @RhId, h.Method, IIF(t.Deviation IS NOT NULL, N'range', NULL)) END,
+           HumidityTemperatureInput = CASE WHEN r.IsCompensated = 1 THEN NULL ELSE h.TemperatureUsed END
     FROM #Row AS r
     LEFT JOIN #Temp AS t ON t.RowNo = r.RowNo AND (r.QuantityId IS NULL OR r.QuantityId <> @RhId)
     /* the other row of the pair, compensated against ITS master's °C curve - as the read
        procedures do, so a pair row with no unit is never given a humidity curve */
-    OUTER APPLY (SELECT TOP (1) pt.CorrectedExact
+    OUTER APPLY (SELECT TOP (1) CorrectedExact = IIF(p.IsCompensated = 1, p.Reading, pt.CorrectedExact)
                  FROM #Row AS p
                  CROSS APPLY dbo.fnMasterValueAfterCorrection(p.DeviceId, p.Reading, @TempId) AS pt
                  WHERE r.QuantityId = @RhId AND r.PairId IS NOT NULL
