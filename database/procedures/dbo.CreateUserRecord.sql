@@ -4,6 +4,10 @@
     Captured from STAGE 06/12 (identical length on PROD). MBA-1005 adds @CanApproveReports, the
     second-signature authorization (dbo.Users.CanApproveReports); default 0.
     The CATCH rethrows (review of PR #100): it used to swallow the error, and the app said "created".
+
+    MBA-1013 adds @FirstNameEng / @LastNameEng (dbo.Users.FirstNameEng / LastNameEng), printed on
+    English reports. Optional here (the app makes them required in the form); empty or NULL stores
+    NULL. A value given is trimmed and must pass dbo.fnEnglishNameRefusal (54301).
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -28,6 +32,8 @@ CREATE OR ALTER PROCEDURE [dbo].[CreateUserRecord]
 ,@PositionId INT = NULL
 ,@CertificationAuthoritiesIdsList NVARCHAR(max) = NULL 
 ,@CanApproveReports BIT = 0	-- MBA-1005: second-signature authorization
+,@FirstNameEng NVARCHAR(200) = NULL	-- MBA-1013: English name for English reports; wider than the
+,@LastNameEng NVARCHAR(200) = NULL	-- NVARCHAR(50) column so a long name is refused, not silently cut
 
 /*
 EXEC [dbo].[CreateUserRecord]
@@ -64,6 +70,16 @@ SELECT 1 FROM [dbo].[Users] as u
 WHERE u.Email = @Email
 )
 THROW 51000, 'User already exists.', 1;
+
+/* MBA-1013: an empty English name is no name; a given one must be valid */
+SET @FirstNameEng = NULLIF(LTRIM(RTRIM(@FirstNameEng)), N'');
+SET @LastNameEng = NULLIF(LTRIM(RTRIM(@LastNameEng)), N'');
+
+DECLARE @NameRefusal NVARCHAR(200) = COALESCE(
+	 IIF(@FirstNameEng IS NULL, NULL, N'First name: ' + dbo.fnEnglishNameRefusal(@FirstNameEng))
+	,IIF(@LastNameEng IS NULL, NULL, N'Last name: ' + dbo.fnEnglishNameRefusal(@LastNameEng)));
+IF @NameRefusal IS NOT NULL
+	THROW 54301, @NameRefusal, 1;
 
 IF @CertificationAuthoritiesIdsList IS NOT NULL
 BEGIN
@@ -114,7 +130,9 @@ BEGIN TRY
 			   ,[UserRoleId]
 			   ,[PositionId]
 			   ,[SourceId]
-			   ,[CanApproveReports])
+			   ,[CanApproveReports]
+			   ,[FirstNameEng]
+			   ,[LastNameEng])
 		 VALUES(
 			 @FirstName
 			,@LastName 
@@ -130,6 +148,8 @@ BEGIN TRY
 			,@PositionId
 			,@SourceId
 			,ISNULL(@CanApproveReports, 0)
+			,@FirstNameEng
+			,@LastNameEng
 			)
 
 	DECLARE @Userid INT
