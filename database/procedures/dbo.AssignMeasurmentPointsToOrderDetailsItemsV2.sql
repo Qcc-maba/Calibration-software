@@ -17,10 +17,11 @@
     master's offset - a value sent from the sensor graph. See
     database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql.
     - INSERT: stored as sent; missing = 0.
-    - UPDATE: when sent, stored as sent. When missing, the stored flag is kept only while MasterValue
-      is unchanged - the app re-sends every row on each save, and a re-save must not turn a sent
-      value back into a raw one - and cleared when MasterValue changes: a value the calibrator
-      types over a sent one is a raw reading (Jira 38657).
+    - UPDATE: when sent, stored as sent. When missing, the stored flag is kept only while MasterValue,
+      the master (SensorMeasurementDeviceId), ChannelNumber and MasterValueUnitId are all unchanged -
+      the app re-sends every row on each save, and a re-save must not turn a sent value back into a
+      raw one - and cleared otherwise: a value the calibrator types over a sent one is a raw reading
+      (Jira 38657), and a value moved to another master was not compensated by it.
     - A row with no MasterValue is never flagged.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
@@ -141,7 +142,12 @@ BEGIN
         ,dest.MasterValueIsCompensated  = CASE
              WHEN src.MasterValue IS NULL THEN 0
              WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated
-             WHEN dest.MasterValue = src.MasterValue THEN dest.MasterValueIsCompensated
+             /* kept only while the reading is the same reading of the same master: a value moved
+                to another master, channel or unit was not compensated by that one (review of PR #99) */
+             WHEN EXISTS (SELECT dest.MasterValue, dest.SensorMeasurementDeviceId, dest.ChannelNumber, dest.MasterValueUnitId
+                          INTERSECT
+                          SELECT src.MasterValue, src.SensorMeasurementDeviceId, src.ChannelNumber, src.MasterValueUnitId)
+                  THEN dest.MasterValueIsCompensated
              ELSE 0 END
         ,dest.UpdatedDate               = GETDATE()
         ,dest.UpdateUserID              = @LoggedInUserId

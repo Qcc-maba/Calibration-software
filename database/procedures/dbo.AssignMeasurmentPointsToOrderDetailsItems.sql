@@ -483,8 +483,11 @@ USING (
             ,dest.[PairId] = source.[PairId]          /* MBA-800 */
             ,dest.[ValueRole] = source.[ValueRole]    /* MBA-800 */
             /* MBA-895: this procedure never sets the flag; a value sent from the sensor graph keeps
-               it only while its MasterValue is unchanged (see the column's schema file) */
+               it only while its MasterValue and unit are unchanged (see the column's schema file).
+               The master and channel are this MERGE's match keys, so a changed one is a new row,
+               flag 0 - the same rule as V2. */
             ,dest.[MasterValueIsCompensated] = CASE WHEN dest.[MasterValue] = source.[MasterValue]
+                                                     AND COALESCE(dest.[MasterValueUnitId], -1) = COALESCE(source.[MasterValueUnitId], -1)
                                                     THEN dest.[MasterValueIsCompensated] ELSE 0 END
 WHEN NOT MATCHED BY TARGET
 	THEN

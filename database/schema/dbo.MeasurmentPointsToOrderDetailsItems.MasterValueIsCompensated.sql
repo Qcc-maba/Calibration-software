@@ -12,8 +12,12 @@
     dbo.GetMasterValuesAfterCorrection) then return MasterValue itself as the value after offset
     and do not apply the certificate. 0 = a raw master reading, compensated as before.
 
-    The writers clear it when MasterValue changes and the caller does not say otherwise: a value the
-    calibrator types over a sent one is a normal reading again (Jira 38657).
+    The writers clear it when MasterValue, the master, the channel or the unit changes and the caller
+    does not say otherwise: a value the calibrator types over a sent one is a normal reading again
+    (Jira 38657), and a value moved to another master was not compensated by it.
+
+    The certificate-coverage columns (BeyondCertificateRange and friends) are still worked out for a
+    flagged row: a sent value past the certificate is as far outside it as a typed one.
 
     NOT NULL DEFAULT 0, so every existing row keeps its current meaning, and an app build that
     does not know the column behaves exactly as before.

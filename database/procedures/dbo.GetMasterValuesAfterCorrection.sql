@@ -76,14 +76,16 @@ BEGIN
     SELECT r.RowNo, r.PairId, f.Deviation, f.Corrected, f.CorrectedExact, f.OutOfRange, f.Extrapolated
     INTO #Temp
     FROM #Row AS r
-    OUTER APPLY dbo.fnMasterValueAfterCorrection(CASE WHEN r.IsCompensated = 0 THEN r.DeviceId END,
-                                                 r.Reading, r.QuantityId) AS f
+    /* MBA-895: run for a sent value too, for the certificate-coverage columns; its value after
+       correction is overridden below (review of PR #99) */
+    OUTER APPLY dbo.fnMasterValueAfterCorrection(r.DeviceId, r.Reading, r.QuantityId) AS f
     WHERE r.QuantityId IS NULL OR r.QuantityId <> @RhId;
 
     SELECT r.[Key],
            MeasurementDevicesId = r.DeviceId,
            IsHumidity = CAST(CASE WHEN r.QuantityId = @RhId THEN 1 ELSE 0 END AS BIT),
-           Deviation                       = IIF(r.QuantityId = @RhId, h.Deviation, t.Deviation),
+           Deviation                       = CASE WHEN r.IsCompensated = 1 THEN NULL
+                                                  ELSE IIF(r.QuantityId = @RhId, h.Deviation, t.Deviation) END,
            MasterValueAfterCorrection      = CASE WHEN r.IsCompensated = 1 THEN r.Reading
                                                   ELSE IIF(r.QuantityId = @RhId, h.Corrected, t.Corrected) END,
            MasterValueAfterCorrectionExact = CASE WHEN r.IsCompensated = 1 THEN r.Reading
@@ -99,7 +101,7 @@ BEGIN
                                      ELSE IIF(r.QuantityId = @RhId, h.Source, IIF(t.Deviation IS NOT NULL, N'curve', NULL)) END,
            CompensationMethod = CASE WHEN r.IsCompensated = 1 THEN N'none'
                                      ELSE IIF(r.QuantityId = @RhId, h.Method, IIF(t.Deviation IS NOT NULL, N'range', NULL)) END,
-           HumidityTemperatureInput = h.TemperatureUsed
+           HumidityTemperatureInput = CASE WHEN r.IsCompensated = 1 THEN NULL ELSE h.TemperatureUsed END
     FROM #Row AS r
     LEFT JOIN #Temp AS t ON t.RowNo = r.RowNo AND (r.QuantityId IS NULL OR r.QuantityId <> @RhId)
     /* the other row of the pair, compensated against ITS master's °C curve - as the read
@@ -112,7 +114,7 @@ BEGIN
                    AND (p.QuantityId IS NULL OR p.QuantityId <> @RhId)
                  ORDER BY p.RowNo) AS pair
     OUTER APPLY dbo.fnHumidityAfterCorrection(
-        CASE WHEN r.QuantityId = @RhId AND r.IsCompensated = 0 THEN r.DeviceId END,
+        CASE WHEN r.QuantityId = @RhId THEN r.DeviceId END,
         pair.CorrectedExact,
         r.Reading) AS h
     ORDER BY r.RowNo;

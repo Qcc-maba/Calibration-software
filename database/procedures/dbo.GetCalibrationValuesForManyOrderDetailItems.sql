@@ -242,11 +242,14 @@ BEGIN
                         AND ISNULL(u.IsDeleted, 0) = 0
                        WHERE u.MeasurementDeviceUnitId = COALESCE(combined.[MasterValueUnitId], combined.[MeasuredValueUnitId])) AS qm) AS q
     /*  MBA-895: a value sent from the sensor graph is already after the master's offset. It is
-        returned as the value after offset as it is, and the certificate is not applied again. */
+        returned as the value after offset as it is (cmp below), and the certificate is not applied
+        again. The functions still run on it, for the certificate-coverage columns only
+        (BeyondCertificateRange, DeviationExtrapolated, CertificateTop, LastCalibratedPoint): a
+        sent value past the certificate is as far outside it as a typed one (review of PR #99). */
     CROSS APPLY (SELECT IsCompensated = CASE WHEN combined.[MasterValueIsCompensated] = 1
                                               AND combined.[MasterValue] IS NOT NULL THEN 1 ELSE 0 END) AS flg
     OUTER APPLY dbo.fnMasterValueAfterCorrection(
-        CASE WHEN ISNULL(q.IsHumidity, 0) = 0 AND flg.IsCompensated = 0 THEN md.ID END,
+        CASE WHEN ISNULL(q.IsHumidity, 0) = 0 THEN md.ID END,
         combined.[MasterValue],
         q.QuantityId) AS mvc
     /*  MBA-950: an RH row's temperature input - the other row of its pair, compensated against
@@ -273,7 +276,7 @@ BEGIN
         pr.MasterValue,
         (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'°C' ORDER BY ID)) AS prt
     OUTER APPLY dbo.fnHumidityAfterCorrection(
-        CASE WHEN q.IsHumidity = 1 AND flg.IsCompensated = 0 THEN md.ID END,
+        CASE WHEN q.IsHumidity = 1 THEN md.ID END,
         /* MBA-895: a pair temperature sent from the graph is already compensated */
         IIF(pr.MasterValueIsCompensated = 1, pr.MasterValue, prt.CorrectedExact),
         combined.[MasterValue]) AS hum
@@ -293,7 +296,8 @@ BEGIN
                         Method              = CASE WHEN flg.IsCompensated = 1 THEN N'none'
                                                    ELSE IIF(q.IsHumidity = 1, hum.Method,
                                                             IIF(mvc.Deviation IS NOT NULL, N'range', NULL)) END,
-                        TemperatureUsed     = IIF(q.IsHumidity = 1, hum.TemperatureUsed, NULL)) AS cmp
+                        TemperatureUsed     = CASE WHEN flg.IsCompensated = 1 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.TemperatureUsed, NULL) END) AS cmp
     /* the third argument is passed explicitly: an inline table-valued function does not
        apply parameter defaults the way a stored procedure does, and omitting it fails the
        whole call with "an insufficient number of arguments". */
