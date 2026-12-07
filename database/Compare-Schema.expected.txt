@@ -140,3 +140,15 @@ COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             |
 CONSTRAINTS | STAGE only | * dbo.ReconcileCancelledServiceCallsLog*            | MBA-1073 run log, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.ReconcileCancelledServiceCalls                  | MBA-1073, not deployed to PROD yet
 BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1073 skips cancelled calls + calls the reconcile; deploy after the table and procedure
+# ---- MBA-895 value sent from the sensor graph, already after offset: on STAGE 2026-12-07, PROD not yet ----
+# CS PR #99. PROD order: database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql, then
+# dbo.AssignMeasurmentPointsToOrderDetailsItems, ...V2, both dbo.GetCalibrationValuesFor..., dbo.GetMasterValuesAfterCorrection,
+# then tests/Test-MasterValueIsCompensated.sql. The three readers also carry MBA-950 entries above; this block stays
+# until MBA-895 itself reaches PROD. Delete it in the change that deploys it.
+COLUMNS     | STAGE only | dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated | MBA-895, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurmentPointsToOrderDetailsItems*masterValueIsCompensated* | MBA-895 DEFAULT 0, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-895 clears MasterValueIsCompensated on a changed value/unit; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     | MBA-895 stores/keeps/clears MasterValueIsCompensated; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-895 sent value returned as after offset; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-895 same as the singular procedure; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-895 optional IsCompensated per row; not deployed to PROD yet
