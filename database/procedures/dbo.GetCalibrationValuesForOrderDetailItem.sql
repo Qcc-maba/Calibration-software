@@ -35,6 +35,12 @@
     that case is not defined yet.
     New columns: MasterHasCorrectionForQuantity, CompensationSource, CompensationMethod,
     HumidityTemperatureInput.
+
+    MBA-895: a row whose MasterValueIsCompensated is 1 holds a value sent from the sensor graph,
+    already after the master's offset (Nofar, 38484). Its MasterValueAfterCorrection(Exact) is
+    MasterValue itself, CompensationSource 'sent-after-offset', CompensationMethod 'none'; the
+    certificate is not applied again. As an RH row's pair temperature it is used as it is.
+    New column: MasterValueIsCompensated.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationValuesForOrderDetailItem]
 @OrderDetailId INT, 
@@ -130,6 +136,9 @@ BEGIN
         ,cmp.Method as [CompensationMethod]
         /* the master temperature, after its own compensation, that an RH row was compensated at */
         ,cmp.TemperatureUsed as [HumidityTemperatureInput]
+        /* MBA-895: 1 = MasterValue was sent from the sensor graph, already after the offset, and is
+           returned as the value after offset as it is */
+        ,CAST(flg.IsCompensated AS BIT) as [MasterValueIsCompensated]
     FROM [dbo].[OrderDetailsItems] as itm
     JOIN [dbo].[OrderDetails] as od ON itm.OrderDetailId = od.OrderDetailId
     JOIN [dbo].[OrderWorkPlans] as wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
@@ -150,6 +159,7 @@ BEGIN
             mpo.SerialNumber,
             mpo.MbaReportNumber,
             mpo.PairId,
+            mpo.MasterValueIsCompensated,
             COALESCE(mpo.Tolerance, evnc.Tolerance) as Tolerance,
             COALESCE(mpo.NominalValue, evnc.NominalValue) as NominalValue
         FROM (
@@ -203,13 +213,20 @@ BEGIN
                          ON LTRIM(RTRIM(u.ShortNameEn)) = LTRIM(RTRIM(m.NameEn))
                         AND ISNULL(u.IsDeleted, 0) = 0
                        WHERE u.MeasurementDeviceUnitId = COALESCE(combined.[MasterValueUnitId], combined.[MeasuredValueUnitId])) AS qm) AS q
+    /*  MBA-895: a value sent from the sensor graph is already after the master's offset. It is
+        returned as the value after offset as it is (cmp below), and the certificate is not applied
+        again. The functions still run on it, for the certificate-coverage columns only
+        (BeyondCertificateRange, DeviationExtrapolated, CertificateTop, LastCalibratedPoint): a
+        sent value past the certificate is as far outside it as a typed one (review of PR #99). */
+    CROSS APPLY (SELECT IsCompensated = CASE WHEN combined.[MasterValueIsCompensated] = 1
+                                              AND combined.[MasterValue] IS NOT NULL THEN 1 ELSE 0 END) AS flg
     OUTER APPLY dbo.fnMasterValueAfterCorrection(
         CASE WHEN ISNULL(q.IsHumidity, 0) = 0 THEN md.ID END,
         combined.[MasterValue],
         q.QuantityId) AS mvc
     /*  MBA-950: an RH row's temperature input - the other row of its pair, compensated against
         that row's own master. Only looked up for RH rows. */
-    OUTER APPLY (SELECT TOP (1) p.SensorMeasurementDeviceId, p.MasterValue
+    OUTER APPLY (SELECT TOP (1) p.SensorMeasurementDeviceId, p.MasterValue, p.MasterValueIsCompensated
                  FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
                  WHERE q.IsHumidity = 1
                    AND combined.[PairId] IS NOT NULL
@@ -232,20 +249,27 @@ BEGIN
         (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'°C' ORDER BY ID)) AS prt
     OUTER APPLY dbo.fnHumidityAfterCorrection(
         CASE WHEN q.IsHumidity = 1 THEN md.ID END,
-        prt.CorrectedExact,
+        /* MBA-895: a pair temperature sent from the graph is already compensated */
+        IIF(pr.MasterValueIsCompensated = 1, pr.MasterValue, prt.CorrectedExact),
         combined.[MasterValue]) AS hum
-    /*  one set of compensation columns, from whichever function answers for the row's quantity */
-    CROSS APPLY (SELECT Corrected           = IIF(q.IsHumidity = 1, hum.Corrected, mvc.Corrected),
-                        CorrectedExact      = IIF(q.IsHumidity = 1, hum.CorrectedExact, mvc.CorrectedExact),
+    /*  one set of compensation columns, from whichever function answers for the row's quantity -
+        or, MBA-895, the stored value itself when it is already after the offset */
+    CROSS APPLY (SELECT Corrected           = CASE WHEN flg.IsCompensated = 1 THEN combined.[MasterValue]
+                                                   ELSE IIF(q.IsHumidity = 1, hum.Corrected, mvc.Corrected) END,
+                        CorrectedExact      = CASE WHEN flg.IsCompensated = 1 THEN combined.[MasterValue]
+                                                   ELSE IIF(q.IsHumidity = 1, hum.CorrectedExact, mvc.CorrectedExact) END,
                         OutOfRange          = IIF(q.IsHumidity = 1, hum.OutOfRange, mvc.OutOfRange),
                         Extrapolated        = IIF(q.IsHumidity = 1, hum.Extrapolated, mvc.Extrapolated),
                         CertificateTop      = IIF(q.IsHumidity = 1, hum.CertificateTop, mvc.CertificateTop),
                         LastCalibratedPoint = IIF(q.IsHumidity = 1, hum.LastCalibratedPoint, mvc.LastCalibratedPoint),
-                        Source              = IIF(q.IsHumidity = 1, hum.Source,
-                                                  IIF(mvc.Deviation IS NOT NULL, N'curve', NULL)),
-                        Method              = IIF(q.IsHumidity = 1, hum.Method,
-                                                  IIF(mvc.Deviation IS NOT NULL, N'range', NULL)),
-                        TemperatureUsed     = IIF(q.IsHumidity = 1, hum.TemperatureUsed, NULL)) AS cmp
+                        Source              = CASE WHEN flg.IsCompensated = 1 THEN N'sent-after-offset'
+                                                   ELSE IIF(q.IsHumidity = 1, hum.Source,
+                                                            IIF(mvc.Deviation IS NOT NULL, N'curve', NULL)) END,
+                        Method              = CASE WHEN flg.IsCompensated = 1 THEN N'none'
+                                                   ELSE IIF(q.IsHumidity = 1, hum.Method,
+                                                            IIF(mvc.Deviation IS NOT NULL, N'range', NULL)) END,
+                        TemperatureUsed     = CASE WHEN flg.IsCompensated = 1 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.TemperatureUsed, NULL) END) AS cmp
     /* the third argument is passed explicitly: an inline table-valued function does not
        apply parameter defaults the way a stored procedure does, and omitting it fails the
        whole call with "an insufficient number of arguments". */
