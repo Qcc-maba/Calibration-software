@@ -2,8 +2,9 @@
     Tests for the users' English names                                                    MBA-1013
     ---------------------------------------------------------------------------------------------
     dbo.fnEnglishNameRefusal (the rule), dbo.CreateUserRecord and dbo.EditUserRecord
-    (@FirstNameEng / @LastNameEng), and dbo.SetUserEnglishName (the report prompt's save, which must
-    leave the rest of the user alone, departments included).
+    (@FirstNameEng / @LastNameEng), and dbo.SetUserEnglishName (the report dialog's save: fills only
+    missing names, only when the signed-in user's role allows it, and leaves the rest of the user
+    alone, departments included).
 
     Run against a database where the four objects are deployed. Anything other than 'PASS' in
     Result is a failure. Every write is rolled back; each case runs in a transaction of its own.
@@ -13,7 +14,7 @@ SET NOCOUNT ON;
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(100), Expected NVARCHAR(150), Actual NVARCHAR(300),
                     Result NVARCHAR(10));
-DECLARE @Ret TABLE (ID INT, FirstNameEng NVARCHAR(50), LastNameEng NVARCHAR(50));
+DECLARE @Ret TABLE (ID INT, FirstNameEng NVARCHAR(50), LastNameEng NVARCHAR(50), Saved BIT);
 DECLARE @Err INT, @V NVARCHAR(300);
 
 /* ---- the rule --------------------------------------------------------------------------------- */
@@ -22,7 +23,8 @@ INSERT @Names VALUES
      (N'Nofar', 1), (N'O''Brien', 1), (N'O' + NCHAR(8217) + N'Brien', 1), (N'Mary-Jane', 1),
      (N'van der Berg', 1), (N'  Nofar  ', 1), (REPLICATE(N'a', 50), 1),
      (NULL, 0), (N'', 0), (N'   ', 0), (N'נופר', 0), (N'José', 0), (N'Nofar1', 0), (N'A.B', 0),
-     (N'---', 0), (N'''', 0), (REPLICATE(N'a', 51), 0), (N'Nofar_Y', 0), (N'[a]', 0), (N'50%', 0);
+     (N'---', 0), (N'''', 0), (REPLICATE(N'a', 51), 0), (N'Nofar_Y', 0), (N'[a]', 0), (N'50%', 0),
+     (N'Nofar!', 0), (N'!', 0);   /* '!' is the LIKE escape character: it must not become allowed */
 
 INSERT @Out
 SELECT CONCAT(N'fnEnglishNameRefusal(', ISNULL(N'''' + LEFT(n.Name, 20) + N'''', N'NULL'), N')'),
@@ -33,28 +35,42 @@ SELECT CONCAT(N'fnEnglishNameRefusal(', ISNULL(N'''' + LEFT(n.Name, 20) + N'''',
 FROM @Names AS n
 CROSS APPLY (SELECT dbo.fnEnglishNameRefusal(n.Name) AS Refusal) AS r;
 
-/* ---- fixtures: a signed-in user, and a user with departments to edit ---------------------------- */
-DECLARE @Me NVARCHAR(50), @MeId INT, @Target INT, @Role INT, @Active INT, @Deps INT;
+/* ---- fixtures ----------------------------------------------------------------------------------
+   @Me      an active SuperAdmin (may set anyone's name)
+   @Target  an active non-SuperAdmin user with departments (a SuperAdmin may set it, a Calibrator not)
+   @Peer    an active Calibrator other than @Target (may set only its own name)                     */
+DECLARE @Me NVARCHAR(50), @MeId INT, @Target INT, @Peer NVARCHAR(50), @PeerId INT, @Role INT, @Active INT, @Deps INT;
 SELECT TOP (1) @Me = u.Email, @MeId = u.ID
-FROM dbo.Users AS u
-WHERE u.IsActive = 1 AND u.Email IS NOT NULL AND LEN(u.Email) <= 50 AND u.ID > 0
+FROM dbo.Users AS u JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+WHERE ur.UserRoleName = N'SuperAdmin' AND u.IsActive = 1 AND u.Email IS NOT NULL AND LEN(u.Email) <= 50 AND u.ID > 0
   AND NOT EXISTS (SELECT 1 FROM dbo.Users AS d WHERE d.Email = u.Email AND d.ID <> u.ID)
 ORDER BY u.ID;
 
 SELECT TOP (1) @Target = ud.UserId
-FROM dbo.UsersToDepartments AS ud JOIN dbo.Users AS u ON u.ID = ud.UserId
-WHERE ud.IsDeleted = 0 AND u.IsActive = 1
+FROM dbo.UsersToDepartments AS ud
+JOIN dbo.Users AS u ON u.ID = ud.UserId
+JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+WHERE ud.IsDeleted = 0 AND u.IsActive = 1 AND u.ID <> ISNULL(@MeId, -1)
+  AND ur.UserRoleName <> N'SuperAdmin'   /* on STAGE only managers have departments (2026-12-07) */
 GROUP BY ud.UserId
 ORDER BY COUNT(*) DESC, ud.UserId;
 SELECT @Deps = COUNT(*) FROM dbo.UsersToDepartments WHERE UserId = @Target AND IsDeleted = 0;
+
+SELECT TOP (1) @Peer = u.Email, @PeerId = u.ID
+FROM dbo.Users AS u JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+WHERE ur.UserRoleName = N'Calibrator' AND u.IsActive = 1 AND u.Email IS NOT NULL AND LEN(u.Email) <= 50 AND u.ID > 0
+  AND u.ID <> ISNULL(@Target, -1)
+  AND NOT EXISTS (SELECT 1 FROM dbo.Users AS d WHERE d.Email = u.Email AND d.ID <> u.ID)
+ORDER BY u.ID;
 
 SELECT TOP (1) @Role = UserRoleId FROM dbo.UserRoles ORDER BY UserRoleId;
 SELECT TOP (1) @Active = StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = N'Active' ORDER BY StatusId;
 
 INSERT @Out SELECT N'fixtures found', N'all found',
-       CONCAT(N'me=', @MeId, N' target=', @Target, N' (', @Deps, N' departments) role=', @Role, N' status=', @Active),
-       IIF(@MeId IS NOT NULL AND @Target IS NOT NULL AND @Deps > 0 AND @Role IS NOT NULL AND @Active IS NOT NULL,
-           N'PASS', N'FAIL');
+       CONCAT(N'superadmin=', @MeId, N' target=', @Target, N' (', @Deps, N' departments) peer=', @PeerId,
+              N' role=', @Role, N' status=', @Active),
+       IIF(@MeId IS NOT NULL AND @Target IS NOT NULL AND @Deps > 0 AND @PeerId IS NOT NULL AND @Role IS NOT NULL
+           AND @Active IS NOT NULL, N'PASS', N'FAIL');
 
 /* ---- the parameters --------------------------------------------------------------------------- */
 SELECT @V = STRING_AGG(CONCAT(OBJECT_NAME(p.object_id), N'.', p.name, N':', TYPE_NAME(p.user_type_id), N'(',
@@ -70,7 +86,7 @@ INSERT @Out SELECT N'the English-name parameters are nvarchar(200) on all three 
               + N'SetUserEnglishName.@FirstNameEng:nvarchar(200), SetUserEnglishName.@LastNameEng:nvarchar(200)',
            N'PASS', N'FAIL');
 
-IF @MeId IS NOT NULL AND @Target IS NOT NULL AND @Role IS NOT NULL AND @Active IS NOT NULL
+IF @MeId IS NOT NULL AND @Target IS NOT NULL AND @PeerId IS NOT NULL AND @Role IS NOT NULL AND @Active IS NOT NULL
 BEGIN
     DECLARE @NewEmail NVARCHAR(50) = CONCAT(N'mba1013.test.', ABS(CHECKSUM(NEWID())), N'@example.invalid');
 
@@ -165,53 +181,81 @@ BEGIN
                IIF(@Err = 54301, N'PASS', N'FAIL');
     END CATCH;
 
-    /* ---- SetUserEnglishName ------------------------------------------------------------------ */
+    /* ---- SetUserEnglishName: fills only what is missing, only when the role allows it ---------- */
     BEGIN TRY
         BEGIN TRAN;
+        UPDATE dbo.Users SET FirstNameEng = NULL, LastNameEng = NULL WHERE ID IN (@Target, @PeerId);
+
+        /* allowed (SuperAdmin), both missing: saved, departments untouched */
         DELETE @Ret;
         INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N' Prompt ',
              @LastNameEng = N'Saved', @LoggedInUserEmail = @Me;
-        SELECT @V = CONCAT(N'returned [', r.FirstNameEng, N'] [', r.LastNameEng, N'] stored [', u.FirstNameEng,
-                           N'] [', u.LastNameEng, N'] departments=',
+        SELECT @V = CONCAT(N'returned [', r.FirstNameEng, N'] [', r.LastNameEng, N'] saved=', r.Saved,
+                           N' stored [', u.FirstNameEng, N'] [', u.LastNameEng, N'] departments=',
                            (SELECT COUNT(*) FROM dbo.UsersToDepartments WHERE UserId = @Target AND IsDeleted = 0),
                            N' by=', IIF(u.UpdateUserID = @MeId, N'me', N'other'))
         FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
-        INSERT @Out SELECT N'SetUserEnglishName saves the names and leaves the departments',
-               CONCAT(N'returned [Prompt] [Saved] stored [Prompt] [Saved] departments=', @Deps, N' by=me'), @V,
-               IIF(@V = CONCAT(N'returned [Prompt] [Saved] stored [Prompt] [Saved] departments=', @Deps, N' by=me'),
+        INSERT @Out SELECT N'allowed + missing: saves, trimmed, departments untouched',
+               CONCAT(N'returned [Prompt] [Saved] saved=1 stored [Prompt] [Saved] departments=', @Deps, N' by=me'), @V,
+               IIF(@V = CONCAT(N'returned [Prompt] [Saved] saved=1 stored [Prompt] [Saved] departments=', @Deps, N' by=me'),
                    N'PASS', N'FAIL');
 
-        /* the same names again change nothing */
+        /* already stored: kept, returned, nothing written */
         UPDATE dbo.Users SET UpdatedDate = '2000-01-01' WHERE ID = @Target;
         DELETE @Ret;
-        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'Prompt',
-             @LastNameEng = N'Saved', @LoggedInUserEmail = @Me;
-        SELECT @V = CONVERT(NVARCHAR(30), UpdatedDate, 120) FROM dbo.Users WHERE ID = @Target;
-        INSERT @Out SELECT N'SetUserEnglishName with the same names writes nothing', N'2000-01-01 00:00:00', @V,
-               IIF(@V = N'2000-01-01 00:00:00', N'PASS', N'FAIL');
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'Other',
+             @LastNameEng = N'Name', @LoggedInUserEmail = @Me;
+        SELECT @V = CONCAT(N'returned [', r.FirstNameEng, N'] [', r.LastNameEng, N'] saved=', r.Saved,
+                           N' updated=', CONVERT(NVARCHAR(10), u.UpdatedDate, 120))
+        FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+        INSERT @Out SELECT N'already stored: the stored name is kept and returned',
+               N'returned [Prompt] [Saved] saved=0 updated=2000-01-01', @V,
+               IIF(@V = N'returned [Prompt] [Saved] saved=0 updated=2000-01-01', N'PASS', N'FAIL');
 
-        /* a case-only change is a change */
+        /* one missing, one blank: only those are filled */
+        UPDATE dbo.Users SET FirstNameEng = N'Keep', LastNameEng = N'   ' WHERE ID = @Target;
         DELETE @Ret;
-        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'PROMPT',
-             @LastNameEng = N'Saved', @LoggedInUserEmail = @Me;
-        SELECT @V = FirstNameEng FROM dbo.Users WHERE ID = @Target;
-        INSERT @Out SELECT N'SetUserEnglishName saves a case-only change', N'PROMPT', @V,
-               IIF(@V COLLATE Latin1_General_100_BIN2 = N'PROMPT', N'PASS', N'FAIL');
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'Other',
+             @LastNameEng = N'Filled', @LoggedInUserEmail = @Me;
+        SELECT @V = CONCAT(N'[', FirstNameEng, N'] [', LastNameEng, N'] saved=', Saved) FROM @Ret;
+        INSERT @Out SELECT N'partly missing: only the missing (or blank) name is filled', N'[Keep] [Filled] saved=1', @V,
+               IIF(@V = N'[Keep] [Filled] saved=1', N'PASS', N'FAIL');
+
+        /* not allowed (a Calibrator may manage no role): nothing written */
+        UPDATE dbo.Users SET FirstNameEng = NULL, LastNameEng = NULL WHERE ID = @Target;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @Target, @FirstNameEng = N'Peer',
+             @LastNameEng = N'Typed', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'returned [', ISNULL(r.FirstNameEng, N'NULL'), N'] [', ISNULL(r.LastNameEng, N'NULL'),
+                           N'] saved=', r.Saved, N' stored [', ISNULL(u.FirstNameEng, N'NULL'), N']')
+        FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+        INSERT @Out SELECT N'role not allowed: nothing written, report uses the typed name',
+               N'returned [NULL] [NULL] saved=0 stored [NULL]', @V,
+               IIF(@V = N'returned [NULL] [NULL] saved=0 stored [NULL]', N'PASS', N'FAIL');
+
+        /* the user themselves, whatever the role */
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Self',
+             @LastNameEng = N'Named', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'[', FirstNameEng, N'] [', LastNameEng, N'] saved=', Saved) FROM @Ret;
+        INSERT @Out SELECT N'the user themselves may set their own name', N'[Self] [Named] saved=1', @V,
+               IIF(@V = N'[Self] [Named] saved=1', N'PASS', N'FAIL');
         ROLLBACK;
     END TRY
     BEGIN CATCH
         IF @@TRANCOUNT > 0 ROLLBACK;
-        INSERT @Out SELECT N'SetUserEnglishName saves', N'no error', ERROR_MESSAGE(), N'FAIL';
+        INSERT @Out SELECT N'SetUserEnglishName fill / keep / role', N'no error', ERROR_MESSAGE(), N'FAIL';
     END CATCH;
 
     /* refusals: empty, invalid, no such user, unknown signed-in user */
     DECLARE @Cases TABLE (Seq INT IDENTITY, Test NVARCHAR(100), UserId INT, F NVARCHAR(200), L NVARCHAR(200),
                           Email NVARCHAR(50), Expected INT);
     INSERT @Cases (Test, UserId, F, L, Email, Expected) VALUES
-         (N'SetUserEnglishName refuses an empty last name (no clearing)', @Target, N'Prompt', N'', @Me, 54301)
+         (N'SetUserEnglishName refuses an empty last name', @Target, N'Prompt', N'', @Me, 54301)
         ,(N'SetUserEnglishName refuses a NULL first name', @Target, NULL, N'Saved', @Me, 54301)
         ,(N'SetUserEnglishName refuses digits', @Target, N'Prompt2', N'Saved', @Me, 54301)
         ,(N'SetUserEnglishName refuses a 51-character name', @Target, REPLICATE(N'a', 51), N'Saved', @Me, 54301)
+        ,(N'SetUserEnglishName refuses an invalid name even when the role may not save', @Target, N'Prompt2', N'Saved', @Peer, 54301)
         ,(N'SetUserEnglishName refuses an unknown user', -987654, N'Prompt', N'Saved', @Me, 54302)
         ,(N'SetUserEnglishName refuses an unknown signed-in e-mail', @Target, N'Prompt', N'Saved', N'nobody@example.invalid', 54303);
 
@@ -222,6 +266,7 @@ BEGIN
         SELECT @T = Test, @U = UserId, @F = F, @L = L, @E = Email, @X = Expected FROM @Cases WHERE Seq = @i;
         BEGIN TRY
             BEGIN TRAN;
+            UPDATE dbo.Users SET FirstNameEng = NULL, LastNameEng = NULL WHERE ID = @Target;
             DELETE @Ret;
             INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @U, @FirstNameEng = @F, @LastNameEng = @L,
                  @LoggedInUserEmail = @E;

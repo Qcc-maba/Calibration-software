@@ -1,22 +1,46 @@
 /*
     dbo.SetUserEnglishName                                                             MBA-1013
     ---------------------------------------------------------------------------------------------
-    Saves a user's English first and last name, and nothing else.
+    Fills in a user's MISSING English first / last name, and nothing else.
 
-    Called from the prompt the app shows when an English report is made for a calibrator or an
+    Called from the dialog the app shows when an English report is made for a calibrator or an
     approver who has no English name: "Provide an English name for <Hebrew name>", with a "Use
     Hebrew Name" button (decided by the user, 2026-12-07). The name typed there is printed on that
-    report and saved here, so the prompt does not come back for that person.
+    report and, when the signed-in user's role allows it, saved here, so the dialog does not come
+    back for that person. When the role does not allow it, nothing is written (Saved = 0) and the
+    name is used for signing that report only (user, 2026-12-07).
+
+    The app makes one call and prints, per name, the stored value when there is one, else the
+    typed one: that covers saved, already-stored and not-allowed alike.
+
+    Decisions from the review of PR #102 (user, 2026-12-07):
+      - Only a missing name is written. A name already stored (set in user management, or by
+        another dialog meanwhile) is kept, and is what the procedure returns, so the report prints
+        the stored name. Changing an existing name is done in user management (EditUserRecord).
+      - Who may save: the user themselves, or a role that may manage the user's role in user
+        management. The same table as the app's get-assignable-user-roles.ts, matched by
+        UserRoleName (role ids differ between STAGE and PROD):
+            SuperAdmin        any role
+            OperationManager  LogisticsManager, TeamLeader + the lowest roles
+            LogisticsManager  TeamLeader + the lowest roles
+            TeamLeader        the lowest roles
+            Coordinator       Calibrator
+        Lowest roles: Coordinator, Calibrator, CustomerSupport, Packing, Driver, InternalValidator,
+        ExternalValidator, Customer. If that table changes in the app, change it here too.
 
     It exists because dbo.EditUserRecord is not safe for a partial call: a NULL @DepartmentIdsList
-    removes every department of the user, so the prompt cannot use it with only the two names.
+    removes every department of the user, so the dialog cannot use it with only the two names.
 
-    Both names are required, trimmed, and checked by dbo.fnEnglishNameRefusal (54301); an English
-    name cannot be cleared. The parameters are wider than the NVARCHAR(50) columns so that a long
-    name is refused rather than silently cut. 54302: no such user. 54303: @LoggedInUserEmail is not
-    a user. Writing the same name again changes nothing (no UpdatedDate touch).
+    Both names are required, trimmed, and checked by dbo.fnEnglishNameRefusal (54301). The
+    parameters are wider than the NVARCHAR(50) columns so that a long name is refused rather than
+    silently cut. 54302: no such user. 54303: @LoggedInUserEmail is not a user.
 
-    Returns the user's ID, FirstNameEng and LastNameEng as stored.
+    Returns ID, FirstNameEng, LastNameEng as stored after the call (NULL when still missing), and
+    Saved: 1 = this call wrote at least one of the two names; 0 = nothing written, because both
+    were already there or the role may not set them.
+
+    No @Apply dry run, on purpose: this is an app write path, like CreateUserRecord and
+    EditUserRecord, not a data fix. The house-style dry run is for scripts run by hand.
 
     EXEC dbo.SetUserEnglishName @UserId = 18, @FirstNameEng = N'Nofar', @LastNameEng = N'Yogev',
          @LoggedInUserEmail = N'someone@mba.co.il';
@@ -38,8 +62,31 @@ BEGIN
     IF @LoggedInUserId IS NULL
         THROW 54303, 'The signed-in user was not found.', 1;
 
-    IF NOT EXISTS (SELECT 1 FROM dbo.Users AS u WHERE u.ID = @UserId)
+    DECLARE @TargetRole NVARCHAR(100), @CallerRole NVARCHAR(100);
+    SELECT @TargetRole = ur.UserRoleName
+    FROM dbo.Users AS u LEFT JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+    WHERE u.ID = @UserId;
+    IF @@ROWCOUNT = 0
         THROW 54302, 'User not exists.', 1;
+
+    SELECT @CallerRole = ur.UserRoleName
+    FROM dbo.Users AS u JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+    WHERE u.ID = @LoggedInUserId;
+
+    DECLARE @Lowest TABLE (RoleName NVARCHAR(100) PRIMARY KEY);
+    INSERT @Lowest VALUES (N'Coordinator'), (N'Calibrator'), (N'CustomerSupport'), (N'Packing'), (N'Driver'),
+                          (N'InternalValidator'), (N'ExternalValidator'), (N'Customer');
+
+    DECLARE @Allowed BIT = CASE
+        WHEN @LoggedInUserId = @UserId THEN 1
+        WHEN @CallerRole = N'SuperAdmin' THEN 1
+        WHEN @CallerRole = N'OperationManager'
+             AND (@TargetRole IN (N'LogisticsManager', N'TeamLeader') OR @TargetRole IN (SELECT RoleName FROM @Lowest)) THEN 1
+        WHEN @CallerRole = N'LogisticsManager'
+             AND (@TargetRole = N'TeamLeader' OR @TargetRole IN (SELECT RoleName FROM @Lowest)) THEN 1
+        WHEN @CallerRole = N'TeamLeader' AND @TargetRole IN (SELECT RoleName FROM @Lowest) THEN 1
+        WHEN @CallerRole = N'Coordinator' AND @TargetRole = N'Calibrator' THEN 1
+        ELSE 0 END;
 
     SET @FirstNameEng = LTRIM(RTRIM(@FirstNameEng));
     SET @LastNameEng = LTRIM(RTRIM(@LastNameEng));
@@ -50,17 +97,20 @@ BEGIN
     IF @NameRefusal IS NOT NULL
         THROW 54301, @NameRefusal, 1;
 
+    /* only what is missing; an empty or blank stored value counts as missing */
     UPDATE u
-       SET u.FirstNameEng = @FirstNameEng
-          ,u.LastNameEng  = @LastNameEng
+       SET u.FirstNameEng = COALESCE(NULLIF(LTRIM(RTRIM(u.FirstNameEng)), N''), @FirstNameEng)
+          ,u.LastNameEng  = COALESCE(NULLIF(LTRIM(RTRIM(u.LastNameEng)), N''), @LastNameEng)
           ,u.UpdatedDate  = GETDATE()
           ,u.UpdateUserID = @LoggedInUserId
     FROM dbo.Users AS u
     WHERE u.ID = @UserId
-      AND (   ISNULL(u.FirstNameEng, N'') COLLATE Latin1_General_100_BIN2 <> @FirstNameEng
-           OR ISNULL(u.LastNameEng, N'')  COLLATE Latin1_General_100_BIN2 <> @LastNameEng);
+      AND @Allowed = 1
+      AND (NULLIF(LTRIM(RTRIM(u.FirstNameEng)), N'') IS NULL OR NULLIF(LTRIM(RTRIM(u.LastNameEng)), N'') IS NULL);
 
-    SELECT u.ID, u.FirstNameEng, u.LastNameEng
+    DECLARE @Saved BIT = IIF(@@ROWCOUNT > 0, 1, 0);
+
+    SELECT u.ID, u.FirstNameEng, u.LastNameEng, @Saved AS Saved
     FROM dbo.Users AS u
     WHERE u.ID = @UserId;
 END

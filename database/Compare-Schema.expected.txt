@@ -164,6 +164,9 @@ BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   
 # Order on PROD: the three schema files, then data/Move-SecondCalibratorToReportApprover.sql (REQUIRED before the
 # procedures), then the procedures, then the app. GetOrderDetailsDevices and SetReportDisplayOptions also differ for
 # MBA-1005; their entries are the MBA-984 ones above, and GetAllEmployees the MBA-1077 one. Delete this block when deployed.
+# CreateUserRecord / EditUserRecord in develop ALSO carry MBA-1013 and call dbo.fnEnglishNameRefusal: deploying them
+# without that function breaks every user create/edit that sends an English name (4121). So MBA-1005 and MBA-1013 go to
+# PROD as ONE step, with dbo.fnEnglishNameRefusal (and dbo.SetUserEnglishName) first; delete both blocks together.
 COLUMNS     | STAGE only | dbo.Users.CanApproveReports                         | MBA-1005 second-signature authorization, not deployed to PROD yet
 COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportApproverId              | MBA-1005 report approver, not deployed to PROD yet
 COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportPageSettings            | MBA-1005 Report screen choices (JSON), not deployed to PROD yet
@@ -175,9 +178,10 @@ BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 |
 BODIES      | DIFFERS    | dbo.CreateUserRecord                                | MBA-1005 CanApproveReports + CATCH rethrows, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.EditUserRecord                                  | MBA-1005 CanApproveReports + defaults + CATCH rethrows, not deployed to PROD yet
 
-# ---- MBA-1013 users' English names: on STAGE 2026-12-07, PROD after MBA-1005 ----
-# PROD order: dbo.fnEnglishNameRefusal, dbo.CreateUserRecord, dbo.EditUserRecord, dbo.SetUserEnglishName, then
-# tests/Test-UserEnglishName.sql. CreateUserRecord / EditUserRecord also differ for MBA-1013 (@FirstNameEng / @LastNameEng);
-# their entries are the MBA-1005 ones above. Delete this block in the change that deploys it.
+# ---- MBA-1013 users' English names: on STAGE 2026-12-07, PROD in ONE step with MBA-1005 ----
+# The two user procedures carry both tickets, so neither can reach PROD alone (see the MBA-1005 block). PROD order, inside
+# the MBA-1005 deploy: dbo.fnEnglishNameRefusal and dbo.SetUserEnglishName before dbo.CreateUserRecord / dbo.EditUserRecord,
+# then tests/Test-UserEnglishName.sql. CreateUserRecord / EditUserRecord also differ for MBA-1013 (@FirstNameEng /
+# @LastNameEng); their entries are the MBA-1005 ones above. Delete this block together with the MBA-1005 one.
 ROUTINES    | STAGE only | dbo.fnEnglishNameRefusal                            | MBA-1013 English name rule, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.SetUserEnglishName                              | MBA-1013 report dialog saves the English name, not deployed to PROD yet
