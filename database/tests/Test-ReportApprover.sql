@@ -140,6 +140,59 @@ BEGIN
     INSERT @Out SELECT N'page settings that are not JSON are refused', N'ReportPageSettings must be a JSON object.',
            ISNULL(@Err, N'(no error)'), IIF(@Err = N'ReportPageSettings must be a JSON object.', N'PASS', N'FAIL');
 
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'[1, 2]';
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'page settings that are a JSON array are refused', N'ReportPageSettings must be a JSON object.',
+           ISNULL(@Err, N'(no error)'), IIF(@Err = N'ReportPageSettings must be a JSON object.', N'PASS', N'FAIL');
+
+    /* the approver may not change Calibrator 1's choices, but re-sending them is fine */
+    SET @Err = NULL; SET @V = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, ReportApproverId = @IdB, RemarksLockedDate = NULL,
+                                         ReportPageSettings = N'{"showDrawing":false}'
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibB, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'{"showDrawing":false}';
+        SET @V = N'same accepted';
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibB, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'{"showDrawing":true}';
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'the approver re-sends the page settings but may not change them',
+           N'same accepted / The report approver cannot change the report options.', CONCAT(@V, ' / ', @Err),
+           IIF(@V = N'same accepted' AND @Err = N'The report approver cannot change the report options.', N'PASS', N'FAIL');
+
+    SET @Err = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, ReportApproverId = @IdA, RemarksLockedDate = SYSDATETIME(),
+                                         ReportPageSettings = N'{"showDrawing":false}'
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+             @ReportPageSettings = N'{"showDrawing":true}';
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'page settings of a signed report cannot change', N'The report is signed; its options ...',
+           ISNULL(@Err, N'(no error)'), IIF(@Err = N'The report is signed; its options can no longer change.', N'PASS', N'FAIL');
+
     /* ---- AssignProductIdentificationData: the approver checks (review of PR #100) --------------- */
     SET @Err = NULL;
     BEGIN TRY

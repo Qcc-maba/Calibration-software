@@ -79,8 +79,12 @@
 
     MBA-1005: @ReportPageSettings is the Report screen's JSON of choices that have no column (Type,
     Conclusion type, Drawing/Graph/Drift/Colors; see schema/dbo.OrderDetailsItems.ReportPageSettings.sql),
-    so the approver signs the report with Calibrator 1's choices. NULL leaves it; anything but valid
-    JSON is refused.
+    so the approver signs the report with Calibrator 1's choices. NULL leaves it; anything but a
+    JSON object is refused. Changing them is refused, with the same rule and texts as
+    dbo.SetReportDisplayOptions for "% of Spec" (review of PR #100): by the line's approver unless
+    they are also its main calibrator, and once the report is signed. Re-sending the stored value,
+    or a first value on a line that has none, is never refused; the app's approver session does not
+    send it at all.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -174,8 +178,28 @@ BEGIN
 	IF @SecondaryUnitText = N''
 		SET @SecondaryMeasurementValueList = N'';
 
-	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings) <> 1
+	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings, OBJECT) <> 1
 		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
+
+	IF @ReportPageSettings IS NOT NULL
+	BEGIN
+		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
+		        @PageApproverId INT, @PageLockedDate DATETIME2(0);
+		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC;
+		SELECT @StoredPageSettings = ReportPageSettings, @PageMainId = MainCalibratorId,
+		       @PageApproverId = ReportApproverId, @PageLockedDate = RemarksLockedDate
+		FROM [dbo].[OrderDetailsItems]
+		WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId;
+
+		/* nothing stored yet (a line never generated from the MBA-1005 screen) has no choices to protect */
+		IF @StoredPageSettings IS NOT NULL AND @StoredPageSettings <> @ReportPageSettings
+		BEGIN
+			IF @PageApproverId = @PageSettingsUserId AND (@PageMainId IS NULL OR @PageMainId <> @PageSettingsUserId)
+				THROW 51000, 'The report approver cannot change the report options.', 1;
+			IF @PageLockedDate IS NOT NULL
+				THROW 51000, 'The report is signed; its options can no longer change.', 1;
+		END
+	END
 
 	IF @ReportApproverId IS NOT NULL
 	BEGIN
