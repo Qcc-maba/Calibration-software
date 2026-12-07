@@ -14,7 +14,8 @@
     - First + last name together returned anyone matching EITHER name, and a user matching both
       twice (UNION ALL), inflating ItemsCount and shifting pages. Now one row per user matching BOTH.
     - @OrderBy = 'Certification' was allowed but named no column ("Invalid column name"); it now
-      sorts by CalibratorAuthorityNames.
+      sorts by CalibratorAuthorityNames. 'ID' is now allowed: the users screen sends it for its id
+      column (users.getAll maps id -> 'ID') and got "Incorrect value for parameter @OrderBy".
     - ORDER BY had no tiebreaker, so rows with equal sort values could repeat or vanish between
       pages; u.ID is now the tiebreaker. The PRINTs of the generated SQL are gone.
     The result columns are unchanged.
@@ -53,8 +54,8 @@ BEGIN
 SET NOCOUNT ON;
 
 	IF @OrderBy NOT IN 
-	(N'FirstName', N'LastName', N'FirstNameEng', N'LastNameEng', N'Phone', N'Email', N'UserAddress', N'LocationArea', N'UserRoleENG', N'UserRoleHEB', N'DepartmentNames', N'Certification',N'Stamp',N'Position',N'CalibratorAuthorityNames')
-	THROW 51000, 'Incorrect value for parameter @OrderBy. Available values FirstName|LastName|FirstNameEng|LastNameEng|Phone|Email|UserAddress|LocationArea|UserRoleENG|UserRoleHEB|DepartmentNames|Certification|Stamp|Position|CalibratorAuthorityNames', 1;
+	(N'ID', N'FirstName', N'LastName', N'FirstNameEng', N'LastNameEng', N'Phone', N'Email', N'UserAddress', N'LocationArea', N'UserRoleENG', N'UserRoleHEB', N'DepartmentNames', N'Certification',N'Stamp',N'Position',N'CalibratorAuthorityNames')
+	THROW 51000, 'Incorrect value for parameter @OrderBy. Available values ID|FirstName|LastName|FirstNameEng|LastNameEng|Phone|Email|UserAddress|LocationArea|UserRoleENG|UserRoleHEB|DepartmentNames|Certification|Stamp|Position|CalibratorAuthorityNames', 1;
 
 	-- 'Certification' has never been a column of the result; it means the calibrator authorities.
 	IF @OrderBy = N'Certification' SET @OrderBy = N'CalibratorAuthorityNames';
@@ -242,7 +243,8 @@ WHERE u.ID > 0
 ,CASE WHEN @PositionId IS NOT NULL THEN ' AND u.PositionId = @PositionId ' ELSE ' ' END
 ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(u.FirstName,u.LastName,u.FirstNameEng,u.LastNameEng,u.Phone,u.Email,cc.CalibratorAuthorityNames,u.UserAddress,u.LocationArea,dep.DepartmentNames,ps.StatusDescriptionHEB,ur.UserRoleDescriptionHEB,ss.AvailabilityStatusDescriptionHEB) LIKE N''%'' + @GlobalSearch + N''%'' ' ELSE ' ' END
 -- @OrderBy is checked against the allow-list above; u.ID breaks ties so pages never overlap.
-,  'ORDER BY ' , QUOTENAME(@OrderBy) , CASE WHEN @OrderByAsc = 1 THEN ' ASC' ELSE ' DESC' END , ', u.ID ASC
+,  'ORDER BY ' , QUOTENAME(@OrderBy) , CASE WHEN @OrderByAsc = 1 THEN ' ASC' ELSE ' DESC' END
+,  IIF(@OrderBy = N'ID', '', ', u.ID ASC'), '
 OFFSET @Offset ROWS FETCH NEXT @RowsOfPage ROWS ONLY OPTION(RECOMPILE); ')
 
 DECLARE @Offset INT = (@PageNumber - 1) * @RowsOfPage;
