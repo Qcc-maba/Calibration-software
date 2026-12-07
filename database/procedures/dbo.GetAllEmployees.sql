@@ -1,7 +1,7 @@
 /*
     dbo.GetAllEmployees                                                                    MBA-1077
     ---------------------------------------------------------------------------------------------
-    Captured from STAGE and PROD 07/12 (identical). MBA-1077 drops u.Password from the result: the app
+    Captured from STAGE and PROD 07/12 (identical then; the body has changed since). MBA-1077 drops u.Password from the result: the app
     sent every user's plaintext password to the browser (users.getAll, calibrators.getAll).
     Deploy after the app build that no longer reads it.
     MBA-1005 adds u.CanApproveReports (needs the column from schema/dbo.Users.CanApproveReports.sql).
@@ -18,6 +18,10 @@
       column (users.getAll maps id -> 'ID') and got "Incorrect value for parameter @OrderBy".
     - ORDER BY had no tiebreaker, so rows with equal sort values could repeat or vanish between
       pages; u.ID is now the tiebreaker. The PRINTs of the generated SQL are gone.
+    - DepartmentNames / CalibratorAuthorityNames (both sortable) were STRING_AGG without an order,
+      so the same user could read "A,B" on one call and "B,A" on the next and move between pages.
+      They are aggregated by name now, the id lists in the same order so ids and names stay paired.
+    - @PageNumber / @RowsOfPage below 1 or NULL failed inside OFFSET/FETCH; they are refused up front.
     The result columns are unchanged.
 */
 
@@ -56,6 +60,9 @@ SET NOCOUNT ON;
 	IF @OrderBy NOT IN 
 	(N'ID', N'FirstName', N'LastName', N'FirstNameEng', N'LastNameEng', N'Phone', N'Email', N'UserAddress', N'LocationArea', N'UserRoleENG', N'UserRoleHEB', N'DepartmentNames', N'Certification',N'Stamp',N'Position',N'CalibratorAuthorityNames')
 	THROW 51000, 'Incorrect value for parameter @OrderBy. Available values ID|FirstName|LastName|FirstNameEng|LastNameEng|Phone|Email|UserAddress|LocationArea|UserRoleENG|UserRoleHEB|DepartmentNames|Certification|Stamp|Position|CalibratorAuthorityNames', 1;
+
+	IF @PageNumber IS NULL OR @PageNumber < 1 OR @RowsOfPage IS NULL OR @RowsOfPage < 1
+	THROW 51000, 'Incorrect value for parameter @PageNumber or @RowsOfPage. Both must be 1 or more.', 1;
 
 	-- 'Certification' has never been a column of the result; it means the calibrator authorities.
 	IF @OrderBy = N'Certification' SET @OrderBy = N'CalibratorAuthorityNames';
@@ -214,8 +221,8 @@ LEFT JOIN [dbo].[UserRoles] as ur ON u.UserRoleId = ur.UserRoleId
 'LEFT JOIN
 (
 SELECT ctc.CalibratorId as UserId,
-	   STRING_AGG(a.ID,'','') as CalibratorAuthorityIds,
-	   STRING_AGG(a.AuthorityName,'','') as CalibratorAuthorityNames
+	   STRING_AGG(a.ID,'','') WITHIN GROUP (ORDER BY a.AuthorityName, a.ID) as CalibratorAuthorityIds,
+	   STRING_AGG(a.AuthorityName,'','') WITHIN GROUP (ORDER BY a.AuthorityName, a.ID) as CalibratorAuthorityNames
 FROM [dbo].[CalibratorsToCertificationAuthoritiesAuthorities] as ctc
 JOIN [dbo].[CalibratorCertificationAuthorities] as a ON ctc.CalibratorCertificationAuthorityId = a.ID AND a.IsDeleted = 0
 WHERE ctc.IsDeleted = 0
@@ -224,8 +231,8 @@ GROUP BY ctc.CalibratorId
 LEFT JOIN
 (
 SELECT ud.UserId, 
-STRING_AGG(ud.MainCategoryId,'','') as DepartmentIds,
-STRING_AGG(d.MainCategoryName,'','') as DepartmentNames
+STRING_AGG(ud.MainCategoryId,'','') WITHIN GROUP (ORDER BY d.MainCategoryName, ud.MainCategoryId) as DepartmentIds,
+STRING_AGG(d.MainCategoryName,'','') WITHIN GROUP (ORDER BY d.MainCategoryName, ud.MainCategoryId) as DepartmentNames
 FROM [dbo].[UsersToDepartments] as ud
 LEFT JOIN [dbo].[MainCategories] as d ON ud.MainCategoryId = d.ID
 WHERE ud.IsDeleted = 0
