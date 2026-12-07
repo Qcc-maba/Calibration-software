@@ -10,6 +10,11 @@
       - No @UserStatusId keeps IsActive (review of PR #100). It defaulted to 1 and reactivated the
         user; the app always sends the status, so its saves are unchanged.
 
+    MBA-1013 adds @FirstNameEng / @LastNameEng (dbo.Users.FirstNameEng / LastNameEng), printed on
+    English reports. NULL or empty keeps the stored name: an English name cannot be cleared. A value
+    given is trimmed and must pass dbo.fnEnglishNameRefusal (54301). To set only the English name,
+    call dbo.SetUserEnglishName, not this procedure (see the next paragraph).
+
     Not safe for a partial call: a NULL @DepartmentIdsList removes every department of the user.
     That is how the app clears them (buildSqlParams drops '', so an empty list arrives as NULL),
     so it stays. To change one field, send the user's full record.
@@ -39,6 +44,8 @@ CREATE OR ALTER PROCEDURE [dbo].[EditUserRecord]
 ,@CertificationAuthoritiesIdsList NVARCHAR(max) = NULL 
 ,@WelcomeEmailSentDate DATETIME2(0) = NULL	-- MBA-1005: had no default, so every call from the app's user dialog (which never sends it) failed
 ,@CanApproveReports BIT = NULL			-- MBA-1005: second-signature authorization; NULL leaves it
+,@FirstNameEng NVARCHAR(200) = NULL		-- MBA-1013: NULL or empty keeps it; wider than the NVARCHAR(50)
+,@LastNameEng NVARCHAR(200) = NULL		-- column so a long name is refused, not silently cut
 /*
 EXEC [dbo].[EditUserRecord]
  @FirstName = 'test1'
@@ -74,6 +81,16 @@ SELECT 1 FROM [dbo].[Users] as u
 WHERE u.ID = @UserId
 )
 THROW 51000, 'User not exists.', 1;
+
+/* MBA-1013: empty means "keep", like NULL; a given English name must be valid */
+SET @FirstNameEng = NULLIF(LTRIM(RTRIM(@FirstNameEng)), N'');
+SET @LastNameEng = NULLIF(LTRIM(RTRIM(@LastNameEng)), N'');
+
+DECLARE @NameRefusal NVARCHAR(200) = COALESCE(
+ IIF(@FirstNameEng IS NULL, NULL, N'First name: ' + dbo.fnEnglishNameRefusal(@FirstNameEng))
+,IIF(@LastNameEng IS NULL, NULL, N'Last name: ' + dbo.fnEnglishNameRefusal(@LastNameEng)));
+IF @NameRefusal IS NOT NULL
+	THROW 54301, @NameRefusal, 1;
 
 DROP TABLE IF EXISTS #CertificationAuthoritiesIdsList
 CREATE TABLE #CertificationAuthoritiesIdsList
@@ -128,6 +145,8 @@ BEGIN TRY
 		  ,u.[PositionId] = COALESCE(@PositionId,u.[PositionId])
 		  ,u.[WelcomeEmailSentDate] = COALESCE(@WelcomeEmailSentDate, u.[WelcomeEmailSentDate])
 		  ,u.[CanApproveReports] = COALESCE(@CanApproveReports, u.[CanApproveReports])
+		  ,u.[FirstNameEng] = COALESCE(@FirstNameEng, u.[FirstNameEng])
+		  ,u.[LastNameEng] = COALESCE(@LastNameEng, u.[LastNameEng])
 	FROM [dbo].[Users] as u
 	WHERE u.ID = @UserId
 
