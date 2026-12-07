@@ -5,6 +5,19 @@
     sent every user's plaintext password to the browser (users.getAll, calibrators.getAll).
     Deploy after the app build that no longer reads it.
     MBA-1005 adds u.CanApproveReports (needs the column from schema/dbo.Users.CanApproveReports.sql).
+
+    MBA-1078:
+    - The text filters (@Phone, @Address, @LocationArea, @Email, @GlobalSearch) were pasted into
+      the dynamic SQL unescaped: a search for O'Brien raised a syntax error (500 on the screen) and
+      crafted text ran as SQL under the app's login. Every value now reaches the query as an
+      sp_executesql parameter; only the allow-listed @OrderBy (QUOTENAME) is spliced into the text.
+    - First + last name together returned anyone matching EITHER name, and a user matching both
+      twice (UNION ALL), inflating ItemsCount and shifting pages. Now one row per user matching BOTH.
+    - @OrderBy = 'Certification' was allowed but named no column ("Invalid column name"); it now
+      sorts by CalibratorAuthorityNames.
+    - ORDER BY had no tiebreaker, so rows with equal sort values could repeat or vanish between
+      pages; u.ID is now the tiebreaker. The PRINTs of the generated SQL are gone.
+    The result columns are unchanged.
 */
 
 
@@ -43,28 +56,28 @@ SET NOCOUNT ON;
 	(N'FirstName', N'LastName', N'FirstNameEng', N'LastNameEng', N'Phone', N'Email', N'UserAddress', N'LocationArea', N'UserRoleENG', N'UserRoleHEB', N'DepartmentNames', N'Certification',N'Stamp',N'Position',N'CalibratorAuthorityNames')
 	THROW 51000, 'Incorrect value for parameter @OrderBy. Available values FirstName|LastName|FirstNameEng|LastNameEng|Phone|Email|UserAddress|LocationArea|UserRoleENG|UserRoleHEB|DepartmentNames|Certification|Stamp|Position|CalibratorAuthorityNames', 1;
 
+	-- 'Certification' has never been a column of the result; it means the calibrator authorities.
+	IF @OrderBy = N'Certification' SET @OrderBy = N'CalibratorAuthorityNames';
 
-	IF @FirstName IS NOT NULL OR @LastName IS NOT NULL 
+
+	IF @FirstName IS NOT NULL OR @LastName IS NOT NULL
 	BEGIN
 	DROP TABLE IF EXISTS #UserFullName
 	CREATE TABLE #UserFullName
 	(
 	UserId INT
 	)
+	-- One row per user, matching every name given (AND), so ItemsCount and paging stay exact.
 	INSERT #UserFullName(UserId)
-	SELECT u.ID FROM [dbo].[Users] as u 
+	SELECT u.ID FROM [dbo].[Users] as u
 	WHERE u.IsActive = 1
-		  AND (
-			u.LastName LIKE '%'+@LastName+'%' 
-			OR u.LastNameEng LIKE '%'+@LastName+'%'
-	) and u.ID > 0
-	UNION ALL
-		SELECT u.ID FROM [dbo].[Users] as u 
-	WHERE u.IsActive = 1
-		  AND (
-			u.FirstName LIKE '%'+@FirstName+'%'
-			OR u.FirstNameEng LIKE '%'+@FirstName+'%'
-	) and u.ID > 0
+	  AND u.ID > 0
+	  AND (@LastName IS NULL
+	       OR u.LastName LIKE N'%' + @LastName + N'%'
+	       OR u.LastNameEng LIKE N'%' + @LastName + N'%')
+	  AND (@FirstName IS NULL
+	       OR u.FirstName LIKE N'%' + @FirstName + N'%'
+	       OR u.FirstNameEng LIKE N'%' + @FirstName + N'%')
 	END
 
 DROP TABLE IF EXISTS #Status
@@ -219,18 +232,27 @@ GROUP BY ud.UserId
 ) as dep ON u.ID = dep.UserId
 WHERE u.ID > 0 
 '
-,CASE WHEN @Phone IS NOT NULL THEN ' AND u.Phone LIKE N''%'+ @Phone +'%'' 'ELSE ' ' END
-,CASE WHEN @Address IS NOT NULL THEN ' AND u.UserAddress LIKE N''%'+ @Address +'%'' 'ELSE ' ' END
-,CASE WHEN @LocationArea IS NOT NULL THEN ' AND u.LocationArea LIKE N''%'+ @LocationArea +'%'' 'ELSE ' ' END
-,CASE WHEN @Email IS NOT NULL THEN ' AND u.Email LIKE N''%'+ @Email +'%'' 'ELSE ' ' END
-,CASE WHEN @UserRoleId IS NOT NULL THEN ' AND u.UserRoleId = '+ CAST(@UserRoleId as NVARCHAR(20)) +' 'ELSE ' ' END
-,CASE WHEN @PositionId IS NOT NULL THEN ' AND u.PositionId = '+ CAST(@PositionId as NVARCHAR(20)) +' 'ELSE ' ' END
-,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(u.FirstName,u.LastName,u.FirstNameEng,u.LastNameEng,u.Phone,u.Email,cc.CalibratorAuthorityNames,u.UserAddress,u.LocationArea,dep.DepartmentNames,ps.StatusDescriptionHEB,ur.UserRoleDescriptionHEB,ss.AvailabilityStatusDescriptionHEB) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
-,  'ORDER BY ' , QUOTENAME(@OrderBy) , CASE WHEN @OrderByAsc = 1 THEN ' ASC' ELSE ' DESC' END , '
-OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
-PRINT LEN(@sql)
-PRINT @sql
-EXEC sp_executesql @sql
+-- Filter values are referenced as parameters, never concatenated (MBA-1078). A clause is still
+-- added only when its filter is given, so the plan is the same shape as before.
+,CASE WHEN @Phone IS NOT NULL THEN ' AND u.Phone LIKE N''%'' + @Phone + N''%'' ' ELSE ' ' END
+,CASE WHEN @Address IS NOT NULL THEN ' AND u.UserAddress LIKE N''%'' + @Address + N''%'' ' ELSE ' ' END
+,CASE WHEN @LocationArea IS NOT NULL THEN ' AND u.LocationArea LIKE N''%'' + @LocationArea + N''%'' ' ELSE ' ' END
+,CASE WHEN @Email IS NOT NULL THEN ' AND u.Email LIKE N''%'' + @Email + N''%'' ' ELSE ' ' END
+,CASE WHEN @UserRoleId IS NOT NULL THEN ' AND u.UserRoleId = @UserRoleId ' ELSE ' ' END
+,CASE WHEN @PositionId IS NOT NULL THEN ' AND u.PositionId = @PositionId ' ELSE ' ' END
+,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(u.FirstName,u.LastName,u.FirstNameEng,u.LastNameEng,u.Phone,u.Email,cc.CalibratorAuthorityNames,u.UserAddress,u.LocationArea,dep.DepartmentNames,ps.StatusDescriptionHEB,ur.UserRoleDescriptionHEB,ss.AvailabilityStatusDescriptionHEB) LIKE N''%'' + @GlobalSearch + N''%'' ' ELSE ' ' END
+-- @OrderBy is checked against the allow-list above; u.ID breaks ties so pages never overlap.
+,  'ORDER BY ' , QUOTENAME(@OrderBy) , CASE WHEN @OrderByAsc = 1 THEN ' ASC' ELSE ' DESC' END , ', u.ID ASC
+OFFSET @Offset ROWS FETCH NEXT @RowsOfPage ROWS ONLY OPTION(RECOMPILE); ')
+
+DECLARE @Offset INT = (@PageNumber - 1) * @RowsOfPage;
+
+EXEC sys.sp_executesql @sql,
+     N'@Phone NVARCHAR(20), @Address NVARCHAR(200), @LocationArea NVARCHAR(200), @Email NVARCHAR(50),
+       @UserRoleId INT, @PositionId INT, @GlobalSearch NVARCHAR(200), @Offset INT, @RowsOfPage INT',
+     @Phone = @Phone, @Address = @Address, @LocationArea = @LocationArea, @Email = @Email,
+     @UserRoleId = @UserRoleId, @PositionId = @PositionId, @GlobalSearch = @GlobalSearch,
+     @Offset = @Offset, @RowsOfPage = @RowsOfPage;
 
 
 END
