@@ -158,3 +158,18 @@ BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     |
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-895 sent value returned as after offset; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-895 same as the singular procedure; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-895 optional IsCompensated per row; not deployed to PROD yet
+
+# ---- MBA-1005 report approver: on STAGE 2026-12-07, PROD after Nofar names the authorized users (PENDING.md) ----
+# Order on PROD: the three schema files, then data/Move-SecondCalibratorToReportApprover.sql (REQUIRED before the
+# procedures), then the procedures, then the app. GetOrderDetailsDevices and SetReportDisplayOptions also differ for
+# MBA-1005; their entries are the MBA-984 ones above, and GetAllEmployees the MBA-1077 one. Delete this block when deployed.
+COLUMNS     | STAGE only | dbo.Users.CanApproveReports                         | MBA-1005 second-signature authorization, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportApproverId              | MBA-1005 report approver, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportPageSettings            | MBA-1005 Report screen choices (JSON), not deployed to PROD yet
+CONSTRAINTS | STAGE only | DEFAULT dbo.Users.CanApproveReports*                | MBA-1005 default 0, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1005 @ReportApproverId + @ReportPageSettings, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.CreateUserRecord                                | MBA-1005 @CanApproveReports, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.EditUserRecord                                  | MBA-1005 @CanApproveReports, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1005 approver checks + page settings, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateUserRecord                                | MBA-1005 CanApproveReports + CATCH rethrows, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.EditUserRecord                                  | MBA-1005 CanApproveReports + defaults + CATCH rethrows, not deployed to PROD yet

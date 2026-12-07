@@ -122,6 +122,7 @@ odi.IsChecked,
 odi.StickerAmount,
 odi.StickerTypeId,
 stit.StatusDescriptionHEB as StickerType,
+cust.SignatureAmount as CustomerSignatureAmount, -- MBA-1005
 -- MBA-1002: ordered by item, not by the partition column, so a device keeps its slot (and the MABA No
 -- generated from that slot's position) between loads.
 ROW_NUMBER() OVER( PARTITION BY odi.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
@@ -212,6 +213,11 @@ r.StickerType,
 ds.EnvironmentalConditions,
 odi.SecondCalibratorId,
 odi.MainCalibratorId,
+-- MBA-1005: the report's approver (second signature), and whether the customer requires that to be
+-- a second person: Customers.SignatureAmount = 2 (agreed 06/12, Jira 38651; 0 and 1 do not).
+odi.ReportApproverId,
+-- MBA-1005: per customer, so taken like the customer columns above: a slot with no saved item has r = NULL
+CAST(IIF(FIRST_VALUE(r.CustomerSignatureAmount) OVER(ORDER BY r.[OrderWorkPlanId] DESC) = 2, 1, 0) AS BIT) AS RequiresSecondPersonSignature,
 odi.Volume,
 odi.VisualCheck,
 odi.ShouldShowGraphV,
@@ -223,6 +229,7 @@ ISNULL(odi.ShouldShowPercentOfSpec, CAST(0 AS BIT)) AS ShouldShowPercentOfSpec,
 -- dbo.SetReportDisplayOptions. NULL = same as the report's own cycle count (the app shows that).
 odi.BillingCycles,
 odi.ShouldShowCertificateIcon,
+odi.ReportPageSettings,          -- MBA-1005: the Report screen's choices (JSON), for the approver
 odi.RequiredProbability,
 odi.ReportLanguage,
 CONCAT(u.FirstName,' ',u.LastName) as CalibratorFullName,

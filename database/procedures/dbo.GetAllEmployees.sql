@@ -4,6 +4,7 @@
     Captured from STAGE and PROD 07/12 (identical). MBA-1077 drops u.Password from the result: the app
     sent every user's plaintext password to the browser (users.getAll, calibrators.getAll).
     Deploy after the app build that no longer reads it.
+    MBA-1005 adds u.CanApproveReports (needs the column from schema/dbo.Users.CanApproveReports.sql).
 */
 
 
@@ -183,6 +184,7 @@ SELECT u.ID,
 	   ,IIF(@EventStartDate IS NOT NULL AND @EventEndDate IS NOT NULL,'ace.EventTypeId, ace.StatusDescriptionHEB , ace.StatusDescriptionENG,  ',' '),
 	   '
 	   u.PositionId,
+	   u.CanApproveReports,
 	   ps.StatusDescriptionHEB as Position,
 	   COUNT(1) OVER(PARTITION BY 1 ORDER BY u.ID ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING ) as ItemsCount
 FROM [dbo].[Users] as u

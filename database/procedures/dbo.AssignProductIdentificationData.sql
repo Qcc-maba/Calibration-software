@@ -62,6 +62,29 @@
     has the field, and removing the parameter would turn any value it ever sent into a failed save
     of the whole page ("not a parameter for procedure"). Remove the parameter once the app no
     longer has controllerType (Kate, Jira 38267).
+
+    MBA-1005: @ReportApproverId is the user who puts the second signature on the report
+    (database/schema/dbo.OrderDetailsItems.ReportApproverId.sql). Calibrator 2 became a trainee who
+    is "empty by default", so both @SecondCalibratorId and @ReportApproverId can now be cleared:
+    0 empties the column, NULL leaves it, any other id sets it. Ids are identities starting at 1,
+    so 0 never names a user.
+
+    The approver is checked here as well as on the screen (review of PR #100), so a stale tab or a
+    wrong caller cannot put someone else's name on the second signature. Refused (51000):
+      - a new approver who does not exist, is inactive, or lacks Users.CanApproveReports;
+      - Calibrator 1 as approver when the customer requires a second person (SignatureAmount = 2);
+      - changing or clearing the approver once the report is signed (RemarksLockedDate set).
+    Re-sending the stored approver is never refused, so a line backfilled from Calibrator 2 still
+    saves before its approver has been given the authorization.
+
+    MBA-1005: @ReportPageSettings is the Report screen's JSON of choices that have no column (Type,
+    Conclusion type, Drawing/Graph/Drift/Colors; see schema/dbo.OrderDetailsItems.ReportPageSettings.sql),
+    so the approver signs the report with Calibrator 1's choices. NULL leaves it; anything but a
+    JSON object is refused. Changing them is refused, with the same rule and texts as
+    dbo.SetReportDisplayOptions for "% of Spec" (review of PR #100): by the line's approver unless
+    they are also its main calibrator, and once the report is signed. Re-sending the stored value,
+    or a first value on a line that has none, is never refused; the app's approver session does not
+    send it at all.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -95,10 +118,12 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @StickerTypeId INT = NULL,
 @SecondCalibratorId INT = NULL,
 @MainCalibratorId INT = NULL,
+@ReportApproverId INT = NULL,	/* MBA-1005: 0 clears, NULL leaves (see the header) */
 @Volume DECIMAL(16,4) = NULL,
 @VisualCheck NVARCHAR(200) = NULL,
 @ShouldShowGraphV BIT = NULL, 
 @ShouldShowCertificateIcon BIT = NULL,
+@ReportPageSettings NVARCHAR(1000) = NULL,	/* MBA-1005: JSON, NULL leaves it (see the header) */
 @RequiredProbability TINYINT = NULL,
 @ReportLanguage NVARCHAR(50) = NULL,
 @SiteAddress NVARCHAR(100) = NULL,
@@ -153,6 +178,58 @@ BEGIN
 	IF @SecondaryUnitText = N''
 		SET @SecondaryMeasurementValueList = N'';
 
+	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings, OBJECT) <> 1
+		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
+
+	IF @ReportPageSettings IS NOT NULL
+	BEGIN
+		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
+		        @PageApproverId INT, @PageLockedDate DATETIME2(0);
+		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC;
+		SELECT @StoredPageSettings = ReportPageSettings, @PageMainId = MainCalibratorId,
+		       @PageApproverId = ReportApproverId, @PageLockedDate = RemarksLockedDate
+		FROM [dbo].[OrderDetailsItems]
+		WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId;
+
+		/* nothing stored yet (a line never generated from the MBA-1005 screen) has no choices to protect */
+		IF @StoredPageSettings IS NOT NULL AND @StoredPageSettings <> @ReportPageSettings
+		BEGIN
+			IF @PageApproverId = @PageSettingsUserId AND (@PageMainId IS NULL OR @PageMainId <> @PageSettingsUserId)
+				THROW 51000, 'The report approver cannot change the report options.', 1;
+			IF @PageLockedDate IS NOT NULL
+				THROW 51000, 'The report is signed; its options can no longer change.', 1;
+		END
+	END
+
+	IF @ReportApproverId IS NOT NULL
+	BEGIN
+		DECLARE @StoredApproverId INT, @StoredMainId INT, @StoredLockedDate DATETIME2(0);
+		SELECT @StoredApproverId = ReportApproverId, @StoredMainId = MainCalibratorId,
+		       @StoredLockedDate = RemarksLockedDate
+		FROM [dbo].[OrderDetailsItems]
+		WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId;
+
+		DECLARE @NewApproverId INT = NULLIF(@ReportApproverId, 0);
+		DECLARE @IsApproverChanged BIT =
+			CASE WHEN @NewApproverId IS NULL AND @StoredApproverId IS NULL THEN 0
+			     WHEN @NewApproverId = @StoredApproverId THEN 0
+			     ELSE 1 END;
+
+		IF @IsApproverChanged = 1 AND @StoredLockedDate IS NOT NULL
+			THROW 51000, 'The report is signed; its approver can no longer change.', 1;
+		IF @IsApproverChanged = 1 AND @NewApproverId IS NOT NULL
+		   AND NOT EXISTS (SELECT 1 FROM [dbo].[Users]
+		                   WHERE ID = @NewApproverId AND IsActive = 1 AND CanApproveReports = 1)
+			THROW 51000, 'The report approver must be an active user with the second-signature authorization.', 1;
+		IF @NewApproverId = COALESCE(NULLIF(@MainCalibratorId, 0), @StoredMainId)
+		   AND EXISTS (SELECT 1
+		               FROM [dbo].[OrderDetails] AS od
+		               JOIN [dbo].[OrderWorkPlans] AS wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
+		               JOIN [dbo].[Customers] AS c ON c.CustomerId = wp.CustomerId
+		               WHERE od.OrderDetailId = @OrderDetailId AND c.SignatureAmount = 2)
+			THROW 51000, 'This customer requires a second person to approve the report.', 1;
+	END
+
 	DECLARE @OrderDetailItemIdInserted INT
 	DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail) 
 
@@ -181,10 +258,12 @@ BEGIN
 					   ,[StickerTypeId]
 					   ,[SecondCalibratorId]
 					   ,[MainCalibratorId]
+					   ,[ReportApproverId]
 					   ,[Volume]
 					   ,[VisualCheck]
 					   ,[ShouldShowGraphV]
 					   ,[ShouldShowCertificateIcon]
+					   ,[ReportPageSettings]
 					   ,[RequiredProbability]
 					   ,[ReportLanguage]
 					   ,[SiteAddress]
@@ -220,12 +299,14 @@ BEGIN
 					@MbaReportNumber,
 					@StickerAmount,
 					@StickerTypeId,
-					@SecondCalibratorId,
+					NULLIF(@SecondCalibratorId, 0),
 					@MainCalibratorId,
+					NULLIF(@ReportApproverId, 0),
 					@Volume,
 					@VisualCheck,
 					@ShouldShowGraphV,
 					@ShouldShowCertificateIcon,
+					@ReportPageSettings,
 					@RequiredProbability,
 					@ReportLanguage,
 					@SiteAddress,
@@ -278,12 +359,15 @@ BEGIN
 			,[MbaReportNumber] = IIF(@MbaReportNumber IS NULL,[MbaReportNumber],@MbaReportNumber)
 			,[StickerAmount] = IIF(@StickerAmount IS NULL,[StickerAmount],@StickerAmount)
 			,[StickerTypeId] = IIF(@StickerTypeId IS NULL,[StickerTypeId],@StickerTypeId)
-			,[SecondCalibratorId] = COALESCE(@SecondCalibratorId,[SecondCalibratorId])
+			/* MBA-1005: 0 clears Calibrator 2 and the approver, NULL leaves them (see the header). */
+			,[SecondCalibratorId] = IIF(@SecondCalibratorId = 0, NULL, COALESCE(@SecondCalibratorId,[SecondCalibratorId]))
+			,[ReportApproverId] = IIF(@ReportApproverId = 0, NULL, COALESCE(@ReportApproverId,[ReportApproverId]))
 			,[MainCalibratorId] = COALESCE(@MainCalibratorId,[MainCalibratorId])
 			,[Volume] = COALESCE(@Volume,[Volume])
 			,[VisualCheck] = COALESCE(@VisualCheck,[VisualCheck])
 			,[ShouldShowGraphV] = COALESCE(@ShouldShowGraphV,[ShouldShowGraphV])
 			,[ShouldShowCertificateIcon] = COALESCE(@ShouldShowCertificateIcon,[ShouldShowCertificateIcon])
+			,[ReportPageSettings] = COALESCE(@ReportPageSettings,[ReportPageSettings])
 			,[RequiredProbability] = COALESCE(@RequiredProbability,[RequiredProbability])
 			,[ReportLanguage] = COALESCE(@ReportLanguage,[ReportLanguage])
 			,[SiteAddress] = COALESCE(@SiteAddress,[SiteAddress])
