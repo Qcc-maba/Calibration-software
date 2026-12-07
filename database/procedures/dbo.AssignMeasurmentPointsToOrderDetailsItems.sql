@@ -7,6 +7,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItems]
 -- Author:		Eduard Kudlaiev
 -- Create date: 31/07/2025
 -- Description:	Populate table MeasurmentPointsToOrderDetailsItems during calibration process setup
+-- 2026-12-07 (MBA-895) an update that changes MasterValue clears MasterValueIsCompensated: only a
+-- value sent from the sensor graph is already after the master's offset, and a new value is not.
 -- 2026-08-13 hardening: the calibration wizard was getting a bare 500 from this proc whenever the
 -- payload was slightly off. Reproduced on STAGE: an empty MeasurmentPointCoordX -> 8114 (nvarchar
 -- to decimal), a comma decimal "4,35" -> 8114, a coordinate >= 1,000,000 -> 8115 (overflow), and an
@@ -480,6 +482,10 @@ USING (
             ,dest.[MeasuredValueUnitId] = source.[MeasuredValueUnitId]
             ,dest.[PairId] = source.[PairId]          /* MBA-800 */
             ,dest.[ValueRole] = source.[ValueRole]    /* MBA-800 */
+            /* MBA-895: this procedure never sets the flag; a value sent from the sensor graph keeps
+               it only while its MasterValue is unchanged (see the column's schema file) */
+            ,dest.[MasterValueIsCompensated] = CASE WHEN dest.[MasterValue] = source.[MasterValue]
+                                                    THEN dest.[MasterValueIsCompensated] ELSE 0 END
 WHEN NOT MATCHED BY TARGET
 	THEN
 		INSERT (

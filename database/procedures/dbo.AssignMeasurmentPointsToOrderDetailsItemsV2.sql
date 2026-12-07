@@ -12,6 +12,16 @@
     PairId, or when a row of a pair has no channel - the INSERT below skips such a row, which would
     store half a pair. The app sends the placeholder channel 99 for "no channel", so it never sends
     NULL. (Review of PR #43.)
+
+    MBA-895: MasterValueIsCompensated (optional, per point) says MasterValue is already after the
+    master's offset - a value sent from the sensor graph. See
+    database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql.
+    - INSERT: stored as sent; missing = 0.
+    - UPDATE: when sent, stored as sent. When missing, the stored flag is kept only while MasterValue
+      is unchanged - the app re-sends every row on each save, and a re-save must not turn a sent
+      value back into a raw one - and cleared when MasterValue changes: a value the calibrator
+      types over a sent one is a raw reading (Jira 38657).
+    - A row with no MasterValue is never flagged.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 @LoggedInUserEmail NVARCHAR(255),
@@ -45,7 +55,8 @@ BEGIN
         c.MbaReportNumber,
         c.Tolerance,
         c.NominalValue,
-        TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.PairId)), N'')) AS PairId
+        TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.PairId)), N'')) AS PairId,
+        c.MasterValueIsCompensated
     INTO #parsedData
     FROM OPENJSON(@Data) 
     WITH (
@@ -74,7 +85,9 @@ BEGIN
         MbaReportNumber NVARCHAR(100),
         Tolerance DECIMAL(18,6),
         NominalValue DECIMAL(18,6),
-        PairId NVARCHAR(50)
+        PairId NVARCHAR(50),
+        /* MBA-895: true/false, or missing (NULL) */
+        MasterValueIsCompensated BIT
     ) AS c;
 
     /* 0. MBA-802: refuse a save that would break a Temperature/RH pair, before writing anything. */
@@ -124,6 +137,12 @@ BEGIN
         ,dest.Tolerance                 = src.Tolerance
         ,dest.NominalValue              = src.NominalValue
         ,dest.PairId                    = COALESCE(src.PairId, dest.PairId)
+        /* MBA-895: the right-hand side reads the row as it was before this UPDATE */
+        ,dest.MasterValueIsCompensated  = CASE
+             WHEN src.MasterValue IS NULL THEN 0
+             WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated
+             WHEN dest.MasterValue = src.MasterValue THEN dest.MasterValueIsCompensated
+             ELSE 0 END
         ,dest.UpdatedDate               = GETDATE()
         ,dest.UpdateUserID              = @LoggedInUserId
     FROM [dbo].[MeasurmentPointsToOrderDetailsItems] dest
@@ -138,14 +157,17 @@ BEGIN
         MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, UpdateUserID,
         MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
         StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId,
-        SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId
+        SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId,
+        MasterValueIsCompensated
     )
     SELECT
         src.OrderDetailsItemId, src.SensorMeasurementDeviceId, src.MeasurmentPointName,
         src.MeasurmentPointCoordX, src.MeasurmentPointCoordY, src.ChannelNumber, @LoggedInUserId,
         src.MasterValue, src.MasterValueUnitId, src.AdditionalValue, src.AdditionalValueUnitId,
         src.StabilityValue, src.UncertancyValue, src.MeasuredValue, src.MeasuredValueUnitId,
-        src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue, src.PairId
+        src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue, src.PairId,
+        /* MBA-895 */
+        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END
     FROM #parsedData src
     LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] dest
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
