@@ -1,5 +1,7 @@
 ﻿using Maba.VCT.Libs.Trace;
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -64,29 +66,110 @@ namespace Maba.VCT.ComLayer.Com_Layer
         {
             SendBytes(b, 0, b.Length);
         }
-        public async void SendBytes(byte[] b, int offset, int count)
-        {
-            try
-            {
-                if (WebSocket != null && WebSocket.State == WebSocketState.Open)
-                {
-                    /*  Every frame the server sends is printed, the mirror of the [WS RX] line in
-                        RunReceiveLoopAsync. Without this only one direction was visible, so a
-                        silent graph could not be told apart from a graph that was never sent
-                        anything - the first question asked whenever readings do not appear. */
-                    LogFrame("TX", Encoding.UTF8.GetString(b, offset, count));
+        /*  MBA-1012: every send goes through one queue per socket, drained by one task at a time.
+            The WebSocket from HttpListener allows ONE outstanding SendAsync; this used to be an
+            async void that started a new SendAsync per call, so a second LoggerData line for the
+            same scan (one per sensor), or an alert arriving with a reading, threw
+            InvalidOperationException. The exception went only to the console and the line was lost.
+            The queue also keeps lines in the order they were sent, which the journal feed relies on. */
+        private readonly Queue<ArraySegment<byte>> _sendQueue = new Queue<ArraySegment<byte>>();
+        private readonly object _sendQueueLock = new object();
+        private Task _sendDrain = Task.CompletedTask;
+        private bool _sendDraining;
 
-                    await WebSocket.SendAsync(new ArraySegment<byte>(b, offset, count), WebSocketMessageType.Text, true, CancellationToken.None);
-                    LastTX_Time = DateTime.Now;
-                }
-                else
+        /// <summary>How long one SendAsync may take before the line is given up on.</summary>
+        internal TimeSpan SendTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>Completes when every send queued so far has been attempted. For tests and shutdown.</summary>
+        internal Task SendsIdle
+        {
+            get { lock (_sendQueueLock) { return _sendDrain; } }
+        }
+
+        public void SendBytes(byte[] b, int offset, int count)
+        {
+            if (WebSocket == null || WebSocket.State != WebSocketState.Open)
+            {
+                Console.WriteLine($"[WS Send] SKIP - socket not open (state={WebSocket?.State})");
+                return;
+            }
+
+            /*  Every frame the server sends is printed, the mirror of the [WS RX] line in
+                RunReceiveLoopAsync. Without this only one direction was visible, so a
+                silent graph could not be told apart from a graph that was never sent
+                anything - the first question asked whenever readings do not appear. */
+            LogFrame("TX", Encoding.UTF8.GetString(b, offset, count));
+
+            lock (_sendQueueLock)
+            {
+                _sendQueue.Enqueue(new ArraySegment<byte>(b, offset, count));
+                if (!_sendDraining)
                 {
-                    Console.WriteLine($"[WS Send] SKIP - socket not open (state={WebSocket?.State})");
+                    _sendDraining = true;
+                    _sendDrain = Task.Run(DrainSendQueueAsync);
                 }
             }
-            catch (Exception ex)
+        }
+
+        private async Task DrainSendQueueAsync()
+        {
+            while (true)
             {
-                Console.WriteLine($"[WS Send] ERROR: {ex.Message}");
+                ArraySegment<byte> next;
+                lock (_sendQueueLock)
+                {
+                    if (_sendQueue.Count == 0)
+                    {
+                        _sendDraining = false;
+                        return;
+                    }
+                    next = _sendQueue.Dequeue();
+                }
+
+                if (WebSocket == null || WebSocket.State != WebSocketState.Open)
+                {
+                    DropQueuedSends(1, "socket not open (state=" + WebSocket?.State + ")");
+                    continue;
+                }
+
+                try
+                {
+                    using (var timeout = new CancellationTokenSource(SendTimeout))
+                    {
+                        await WebSocket.SendAsync(next, WebSocketMessageType.Text, true, timeout.Token)
+                            .ConfigureAwait(false);
+                    }
+                    LastTX_Time = DateTime.Now;
+                }
+                catch (Exception ex)
+                {
+                    LogLine("[WS Send] ERROR: " + ex.GetType().Name + ": " + ex.Message);
+                }
+            }
+        }
+
+        /// <summary>Empties the queue once the socket is gone; nothing queued can be delivered any more.</summary>
+        private void DropQueuedSends(int alreadyTaken, string reason)
+        {
+            int dropped;
+            lock (_sendQueueLock)
+            {
+                dropped = _sendQueue.Count + alreadyTaken;
+                _sendQueue.Clear();
+            }
+            LogLine("[WS Send] DROP " + dropped + " queued line(s) - " + reason);
+        }
+
+        private static void LogLine(string line)
+        {
+            Console.WriteLine(line);
+            try
+            {
+                Tracer.Info("{0}", line);
+            }
+            catch
+            {
+                // never let logging break the socket
             }
         }
         /// <summary>
@@ -230,14 +313,17 @@ namespace Maba.VCT.ComLayer.Com_Layer
 
                     if (result.MessageType == WebSocketMessageType.Text)
                     {
-                        // One logical message may span multiple frames until EndOfMessage.
-                        var sb = new StringBuilder();
+                        /*  One logical message may span multiple frames until EndOfMessage. The BYTES
+                            are collected and decoded once (MBA-1012): decoding each 8 KB chunk on its
+                            own split a multi-byte UTF-8 character (any Hebrew remark) at the chunk
+                            edge into two replacement characters. */
+                        var bytes = new MemoryStream();
                         WebSocketReceiveResult r = result;
                         while (true)
                         {
                             if (r.Count > 0)
                             {
-                                sb.Append(Encoding.UTF8.GetString(_Buffer, 0, r.Count));
+                                bytes.Write(_Buffer, 0, r.Count);
                             }
 
                             if (r.EndOfMessage)
@@ -278,11 +364,11 @@ namespace Maba.VCT.ComLayer.Com_Layer
                             }
                         }
 
-                        var message = sb.ToString();
+                        var message = Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length);
                         if (message.Length > 0)
                         {
                             LogFrame("RX", message);
-                            DataReceived?.Invoke(this, new DataReceivedEventArgs(message));
+                            RaiseDataReceived(message);
                         }
                     }
                 }
@@ -305,6 +391,24 @@ namespace Maba.VCT.ComLayer.Com_Layer
                         Tracer.Info("[WS] Close in RunReceiveLoopAsync finally: {0}", ex.Message);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Hands one message to the parser. A message the server cannot handle is logged and
+        /// dropped (MBA-1012): before, the exception escaped into the receive loop, which ended
+        /// and closed the socket - one malformed line cut that browser off.
+        /// </summary>
+        internal void RaiseDataReceived(string message)
+        {
+            try
+            {
+                DataReceived?.Invoke(this, new DataReceivedEventArgs(message));
+            }
+            catch (Exception ex)
+            {
+                var shown = message.Length > 200 ? message.Substring(0, 200) + "..." : message;
+                LogLine("[WS RX] DROPPED a message the server could not handle (" + ex.GetType().Name + ": " + ex.Message + "): " + shown);
             }
         }
 
