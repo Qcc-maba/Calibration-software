@@ -23,13 +23,20 @@ namespace Maba.VCT.Core.Journal
     /// <summary>One line just made durable; handed to listeners after the flush.</summary>
     public sealed class JournalAppendedEventArgs : EventArgs
     {
-        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line)
+        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line, bool backfill = false)
         {
             SessionId = sessionId;
             Seq = seq;
             IsSample = isSample;
             Line = line;
+            Backfill = backfill;
         }
+
+        /// <summary>
+        /// A scan written late, from the records a logger held while no session was open. Browsers
+        /// connected then got it on the plain broadcast at the time, so the feed does not send it again.
+        /// </summary>
+        public bool Backfill { get; }
 
         public string SessionId { get; }
         public long Seq { get; }
@@ -621,13 +628,32 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
+        [ThreadStatic] private static bool t_backfill;
+
+        /// <summary>
+        /// MBA-1012: scans recorded on this thread until disposed are marked
+        /// <see cref="JournalAppendedEventArgs.Backfill"/> - a host writing what it held while no session
+        /// was open. Per thread, so another logger writing at the same time is not marked.
+        /// </summary>
+        internal static IDisposable BackfillScope()
+        {
+            return new Backfill();
+        }
+
+        private sealed class Backfill : IDisposable
+        {
+            private readonly bool _previous;
+            public Backfill() { _previous = t_backfill; t_backfill = true; }
+            public void Dispose() { t_backfill = _previous; }
+        }
+
         private void RaiseAppended(long seq, bool isSample, string line)
         {
             var handler = Appended;
             if (handler == null) return;
             try
             {
-                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line));
+                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line, isSample && t_backfill));
             }
             catch (Exception ex)
             {

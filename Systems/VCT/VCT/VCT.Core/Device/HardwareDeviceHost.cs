@@ -606,7 +606,10 @@ namespace Maba.VCT.Core.Device
                     _journalBacklog.RemoveFirst();
                     try
                     {
-                        next.Write(journal, r);
+                        using (Journal.SessionJournal.BackfillScope())
+                        {
+                            next.Write(journal, r);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -711,7 +714,9 @@ namespace Maba.VCT.Core.Device
             }, false);
             System.Threading.Volatile.Write(ref _scanJournalSession, written ? session : null);
             System.Threading.Interlocked.Exchange(ref _scanJournalSeq, written ? seq : 0);
-            _scanInJournal = written || held;
+            // Only a written scan: one merely held reaches the browsers on the plain broadcast now (the
+            // live graph must not wait for a session to open), and the feed skips it when it is written.
+            _scanInJournal = written;
             return written;
         }
 

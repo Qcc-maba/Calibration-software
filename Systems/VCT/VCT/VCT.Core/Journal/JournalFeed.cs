@@ -45,6 +45,10 @@ namespace Maba.VCT.Core.Journal
         {
             public long Seq;
             public JToken Line;
+            /// <summary>Written late from what a logger held (see <see cref="JournalAppendedEventArgs.Backfill"/>).</summary>
+            public bool Backfill;
+            /// <summary>The order lines were announced in, to tell which subscriptions existed then.</summary>
+            public long Arrival;
         }
 
         private readonly SessionJournal _journal;
@@ -55,6 +59,10 @@ namespace Maba.VCT.Core.Journal
         private string _sessionId;
         /// <summary>The last seq of the session when it was loaded from its files; later lines arrive through Appended.</summary>
         private long _loadedUpTo;
+        /// <summary>The session changed and its files are being read on a worker; nothing is built until then.</summary>
+        private bool _reloadPending;
+        private int _reloadGeneration;
+        private long _arrivals;
         private bool _disposed;
 
         private readonly int _recentLimit;
@@ -68,9 +76,13 @@ namespace Maba.VCT.Core.Journal
         {
             _journal = journal ?? throw new ArgumentNullException(nameof(journal));
             _recentLimit = Math.Max(1, recentLimit);
+            // Not subscribed to Appended yet, so reading the files here cannot hold up the writer.
+            var loaded = Load(out var upTo, out var sessionId);
             lock (_lock)
             {
-                LoadSessionLocked();
+                _builder = loaded;
+                _sessionId = sessionId;
+                _loadedUpTo = upTo;
             }
             _journal.Appended += OnAppended;
         }
@@ -83,7 +95,9 @@ namespace Maba.VCT.Core.Journal
         /// (or none) starts at 0, so a browser that held seq 500 of yesterday's session is not skipped
         /// past the start of today's. A negative <paramref name="afterSeq"/> means "from now": a page
         /// just opened wants the live readings, not the whole session replayed into its graph; it
-        /// sends its own seq only when it reconnects.
+        /// sends its own seq only when it reconnects. A cursor beyond what the open session holds - the
+        /// journal lost its unflushed tail in a crash - is brought back to the session's last seq, so
+        /// the readings written next are not skipped as already seen.
         /// </summary>
         public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink)
         {
@@ -103,9 +117,10 @@ namespace Maba.VCT.Core.Journal
             lock (_lock)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(JournalFeed));
+                long last = LastSeqLocked();
                 bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
-                long cursor = _sessionId == null ? 0 : afterSeq < 0 ? LastSeqLocked() : resumed ? afterSeq : 0;
-                subscription = new Subscription(this, sink, _sessionId, cursor, resumed);
+                long cursor = _sessionId == null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, _arrivals);
                 _subscriptions.Add(subscription);
                 onStart?.Invoke(_sessionId, cursor);
             }
@@ -134,32 +149,73 @@ namespace Maba.VCT.Core.Journal
             while (DateTime.UtcNow < until)
             {
                 List<Subscription> subscriptions;
-                long last;
-                last = _journal.LastSeq;
+                long last = _journal.LastSeq;
+                bool pending;
                 lock (_lock)
                 {
                     subscriptions = _subscriptions.ToList();
+                    pending = _reloadPending;
                 }
-                if (subscriptions.All(s => s.IsIdle(last))) return true;
+                if (!pending && subscriptions.All(s => s.IsIdle(last))) return true;
                 Thread.Sleep(10);
             }
             return false;
         }
 
-        private void LoadSessionLocked()
+        /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
+        private JournalReadingBuilder Load(out long upTo, out string sessionId)
         {
-            _recent.Clear();
-            _builder = new JournalReadingBuilder();
-            var lines = _journal.ReadSince(0, out var upTo, out var sessionId);
-            _sessionId = sessionId;
-            _loadedUpTo = upTo;
-            _builder.SessionId = sessionId;
+            var builder = new JournalReadingBuilder();
+            var lines = _journal.ReadSince(0, out upTo, out sessionId);
+            builder.SessionId = sessionId;
             foreach (var text in lines)
             {
                 if (SessionJournal.ParseLine(JournalLine.Verify(text)) is JObject evt)
                 {
-                    _builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject);
+                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject);
                 }
+            }
+            return builder;
+        }
+
+        /// <summary>
+        /// Reads the new session's files on a worker thread - the handler that noticed the change runs
+        /// inside the writer's lock and must not - then applies what was announced meanwhile and lets
+        /// the subscribers go on.
+        /// </summary>
+        private void Reload(int generation)
+        {
+            try
+            {
+                var loaded = Load(out var upTo, out var sessionId);
+                List<Subscription> wake;
+                lock (_lock)
+                {
+                    if (_disposed || generation != _reloadGeneration) return;
+                    if (!string.Equals(sessionId, _sessionId, StringComparison.Ordinal))
+                    {
+                        // Yet another change since; that one's reload follows.
+                        return;
+                    }
+                    foreach (var r in _recent)
+                    {
+                        if (r.Seq > upTo && r.Line is JObject evt)
+                        {
+                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject);
+                        }
+                    }
+                    _builder = loaded;
+                    _loadedUpTo = upTo;
+                    _reloadPending = false;
+                    wake = _subscriptions.ToList();
+                }
+                foreach (var s in wake) s.Wake();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal feed] reading session {0} failed: {1}; trying again", _sessionId, ex.Message);
+                Thread.Sleep(1000);
+                Task.Run(() => Reload(generation));
             }
         }
 
@@ -177,26 +233,35 @@ namespace Maba.VCT.Core.Journal
             if (line == null) return;
 
             List<Subscription> wake;
+            int reload = 0;
             lock (_lock)
             {
                 if (_disposed) return;
                 if (!string.Equals(e.SessionId, _sessionId, StringComparison.Ordinal))
                 {
                     // Another session: a new one, or the unfinished one resumed after the journal waited
-                    // for it. Its events so far - this line included - are read from its files (this runs
-                    // inside the writer's lock, which ReadSince takes again on the same thread).
-                    LoadSessionLocked();
+                    // for it. Its files are read on a worker; until then nothing is built from it.
+                    _recent.Clear();
+                    _builder = new JournalReadingBuilder { SessionId = e.SessionId };
+                    _sessionId = e.SessionId;
+                    _loadedUpTo = 0;
+                    _reloadPending = true;
+                    reload = ++_reloadGeneration;
                 }
-                else if (line is JObject evt)
+                else if (line is JObject evt && !_reloadPending)
                 {
                     _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject);
                 }
-                _recent.Add(new Recent { Seq = e.Seq, Line = line });
+                _recent.Add(new Recent { Seq = e.Seq, Line = line, Backfill = e.Backfill, Arrival = ++_arrivals });
                 if (_recent.Count > _recentLimit)
                 {
                     _recent.RemoveRange(0, _recent.Count - _recentLimit);
                 }
                 wake = _subscriptions.ToList();
+            }
+            if (reload != 0)
+            {
+                Task.Run(() => Reload(reload));
             }
             foreach (var s in wake) s.Wake();
         }
@@ -209,19 +274,19 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
-        /// <summary>
-        /// What comes after <paramref name="afterSeq"/> in the open session: from memory when it
-        /// reaches back that far, otherwise null (read the disk).
-        /// </summary>
         /// <summary>The last seq the feed knows of in the open session.</summary>
         private long LastSeqLocked()
         {
             return _recent.Count > 0 ? _recent[_recent.Count - 1].Seq : _loadedUpTo;
         }
 
+        /// <summary>
+        /// What comes after <paramref name="afterSeq"/> in the open session: from memory when it
+        /// reaches back that far, otherwise null (read the disk).
+        /// </summary>
         private List<Recent> RecentAfterLocked(long afterSeq)
         {
-            long last = _recent.Count > 0 ? _recent[_recent.Count - 1].Seq : _loadedUpTo;
+            long last = LastSeqLocked();
             if (afterSeq >= last) return new List<Recent>();
             if (_recent.Count == 0 || _recent[0].Seq > afterSeq + 1) return null;
             return _recent.Where(r => r.Seq > afterSeq).ToList();
@@ -233,20 +298,24 @@ namespace Maba.VCT.Core.Journal
             private readonly IJournalFeedSink _sink;
             private readonly AutoResetEvent _wake = new AutoResetEvent(true);
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+            private readonly long _subscribedAtArrival;
+            private readonly bool _resumed;
             private string _sessionId;
             private long _cursor;
             private bool _started;
-            private readonly bool _resumed;
             private Task _pump;
+            private int _failuresLogged;
 
             /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
-            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed)
+            /// <param name="subscribedAtArrival">The last line announced when it subscribed.</param>
+            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAtArrival)
             {
                 _feed = feed;
                 _sink = sink;
                 _sessionId = sessionId;
                 _cursor = cursor;
                 _resumed = resumed;
+                _subscribedAtArrival = subscribedAtArrival;
             }
 
             public void Start()
@@ -276,19 +345,40 @@ namespace Maba.VCT.Core.Journal
                 Wake();
             }
 
+            /// <summary>
+            /// The subscription's own thread. A failure never ends it: the browser would go silent
+            /// while the plain broadcast keeps skipping it. A bad line is logged and passed over (see
+            /// <see cref="Send"/>); anything else is logged and the next pass tries again.
+            /// </summary>
             private void Run()
             {
-                try
+                while (!_stop.IsCancellationRequested)
                 {
-                    while (!_stop.IsCancellationRequested)
+                    try
                     {
                         Pass();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("pass failed: " + ex.Message);
+                    }
+                    try
+                    {
                         _wake.WaitOne(TimeSpan.FromSeconds(1));
                     }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
+                    }
                 }
-                catch (Exception ex)
+            }
+
+            private void Log(string message)
+            {
+                // A fault that repeats every pass is logged a few times, not every second.
+                if (Interlocked.Increment(ref _failuresLogged) <= 20)
                 {
-                    Libs.Trace.Tracer.Info("[Journal feed] subscription stopped: {0}", ex.Message);
+                    Libs.Trace.Tracer.Info("[Journal feed] {0}", message);
                 }
             }
 
@@ -298,13 +388,18 @@ namespace Maba.VCT.Core.Journal
                 while (!_stop.IsCancellationRequested)
                 {
                     List<Recent> batch;
+                    string announceSession = null;
+                    long announceAfter = 0;
+                    bool announceResumed = false;
                     lock (_feed._lock)
                     {
                         if (!_started && string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
                         {
                             // The start point fixed at Subscribe.
                             _started = true;
-                            if (_sessionId != null) _sink.SessionStarted(_sessionId, _cursor, _resumed);
+                            announceSession = _sessionId;
+                            announceAfter = _cursor;
+                            announceResumed = _resumed;
                         }
                         else if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
                         {
@@ -312,24 +407,27 @@ namespace Maba.VCT.Core.Journal
                             _cursor = 0;
                             _sessionId = _feed._sessionId;
                             _started = true;
-                            if (_sessionId != null) _sink.SessionStarted(_sessionId, 0, false);
+                            announceSession = _sessionId;
                         }
-                        if (_sessionId == null) return;
-                        batch = _feed.RecentAfterLocked(_cursor);
+                        batch = _sessionId == null || _feed._reloadPending ? new List<Recent>() : _feed.RecentAfterLocked(_cursor);
                     }
+
+                    // Sent outside the lock: the writer waits on it to announce every line.
+                    if (announceSession != null) _sink.SessionStarted(announceSession, announceAfter, announceResumed);
+                    if (_sessionId == null) return;
 
                     if (batch == null)
                     {
                         // Older than memory reaches: from the files, capped where they were at the call.
                         var lines = _feed._journal.ReadSince(_cursor, out _, out var sessionId);
-                        if (!string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) continue;
+                        // The session closed or changed meanwhile: wait for the next pass.
+                        if (!string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return;
                         batch = new List<Recent>(lines.Count);
                         foreach (var text in lines)
                         {
                             var line = SessionJournal.ParseLine(JournalLine.Verify(text));
                             if (line != null) batch.Add(new Recent { Seq = SeqOf(line), Line = line });
                         }
-                        if (batch.Count == 0) return;
                     }
 
                     if (batch.Count == 0) return;
@@ -340,21 +438,39 @@ namespace Maba.VCT.Core.Journal
                         {
                             Thread.Sleep(20);
                         }
-
-                        if (item.Line is JArray sample)
-                        {
-                            FeedReading reading;
-                            bool built;
-                            lock (_feed._lock)
-                            {
-                                if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal)) break;
-                                built = _feed._builder.TryBuild(sample, out reading);
-                            }
-                            if (built) _sink.Reading(reading);
-                        }
+                        if (!Send(item)) return;
                         Volatile.Write(ref _cursor, item.Seq);
                     }
                 }
+            }
+
+            /// <summary>One line to the browser. False when the session changed under it (the next pass restarts).</summary>
+            private bool Send(Recent item)
+            {
+                var sample = item.Line as JArray;
+                if (sample == null) return true;
+
+                // Held while no session was open and sent on the plain broadcast then, to every browser
+                // connected at the time - this one included when it was subscribed already.
+                if (item.Backfill && item.Arrival > _subscribedAtArrival) return true;
+
+                FeedReading reading = null;
+                bool built;
+                try
+                {
+                    lock (_feed._lock)
+                    {
+                        if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal)) return false;
+                        built = _feed._builder.TryBuild(sample, out reading);
+                    }
+                    if (built) _sink.Reading(reading);
+                }
+                catch (Exception ex)
+                {
+                    // A line that cannot be built or sent is passed over; the next one still goes.
+                    Log("seq " + item.Seq + " not sent: " + ex.Message);
+                }
+                return true;
             }
 
             private static long SeqOf(JToken line)

@@ -52,9 +52,16 @@ namespace Maba.VCT.Core.Journal
         private readonly Dictionary<int, JObject> _configs = new Dictionary<int, JObject>();
         private readonly Dictionary<int, LoggerRecord> _loggers = new Dictionary<int, LoggerRecord>();
         private readonly Dictionary<int, List<ClockEntry>> _clock = new Dictionary<int, List<ClockEntry>>();
-        private readonly Dictionary<string, List<KeyValuePair<long, JToken>>> _certificates =
-            new Dictionary<string, List<KeyValuePair<long, JToken>>>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, List<CorrectionValues>> _rowsCache = new Dictionary<string, List<CorrectionValues>>();
+        /// <summary>One CertificateLoaded record, with its table converted once, on first use.</summary>
+        private sealed class CertificateEntry
+        {
+            public long Seq;
+            public JToken Certificate;
+            public List<CorrectionValues> Rows;
+        }
+
+        private readonly Dictionary<string, List<CertificateEntry>> _certificates =
+            new Dictionary<string, List<CertificateEntry>>(StringComparer.OrdinalIgnoreCase);
 
         public string SessionId { get; set; }
 
@@ -92,8 +99,8 @@ namespace Maba.VCT.Core.Journal
                 {
                     var sensor = (string)data["sensor"];
                     if (string.IsNullOrEmpty(sensor)) break;
-                    if (!_certificates.TryGetValue(sensor, out var list)) _certificates[sensor] = list = new List<KeyValuePair<long, JToken>>();
-                    list.Add(new KeyValuePair<long, JToken>(seq, data["certificate"]));
+                    if (!_certificates.TryGetValue(sensor, out var list)) _certificates[sensor] = list = new List<CertificateEntry>();
+                    list.Add(new CertificateEntry { Seq = seq, Certificate = data["certificate"] });
                     break;
                 }
             }
@@ -193,7 +200,7 @@ namespace Maba.VCT.Core.Journal
                 }
                 else
                 {
-                    var coefficients = CertificateAt(sensor, seq)?["its90"]?.ToObject<SensorCoefficients>();
+                    var coefficients = CertificateAt(sensor, seq)?.Certificate?["its90"]?.ToObject<SensorCoefficients>();
                     if (coefficients == null) return false;
                     result = CorrectionMath.ResistanceToCelsiusIts90(value, coefficients);
                 }
@@ -206,31 +213,31 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>The certificate recorded for <paramref name="sensor"/> last before <paramref name="seq"/>, or null.</summary>
-        private JToken CertificateAt(string sensor, long seq)
+        private CertificateEntry CertificateAt(string sensor, long seq)
         {
             if (string.IsNullOrEmpty(sensor) || !_certificates.TryGetValue(sensor, out var list)) return null;
-            JToken found = null;
+            CertificateEntry found = null;
             foreach (var entry in list)
             {
-                if (entry.Key > seq) break;
-                found = entry.Value;
+                if (entry.Seq > seq) break;
+                found = entry;
             }
             return found;
         }
 
+        /// <summary>The table in effect at <paramref name="seq"/>, converted once per record and kept beside it.</summary>
         private List<CorrectionValues> RowsAt(string sensor, long seq)
         {
-            var certificate = CertificateAt(sensor, seq) as JArray;
+            var entry = CertificateAt(sensor, seq);
+            var certificate = entry?.Certificate as JArray;
             if (certificate == null || certificate.Count == 0) return null;
-            var key = sensor + "@" + certificate.ToString(Newtonsoft.Json.Formatting.None).GetHashCode().ToString(CultureInfo.InvariantCulture);
-            if (!_rowsCache.TryGetValue(key, out var rows))
+            if (entry.Rows == null)
             {
-                rows = certificate.OfType<JArray>()
+                entry.Rows = certificate.OfType<JArray>()
                     .Select(r => new CorrectionValues((double)r[0], (double)r[1]) { HumidityValue = r.Count > 2 && r[2].Type != JTokenType.Null ? (double)r[2] : 0 })
                     .ToList();
-                _rowsCache[key] = rows;
             }
-            return rows;
+            return entry.Rows;
         }
 
         /// <summary>

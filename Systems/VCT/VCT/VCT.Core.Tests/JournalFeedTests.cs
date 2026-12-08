@@ -314,6 +314,112 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        private sealed class ThrowingOnceSink : IJournalFeedSink
+        {
+            public readonly ConcurrentQueue<FeedReading> Readings = new ConcurrentQueue<FeedReading>();
+            private int _calls;
+            public int PendingSends => 0;
+            public void SessionStarted(string sessionId, long afterSeq, bool resumed) { }
+            public void Reading(FeedReading reading)
+            {
+                if (System.Threading.Interlocked.Increment(ref _calls) == 1) throw new InvalidOperationException("socket gone for a moment");
+                Readings.Enqueue(reading);
+            }
+        }
+
+        [TestMethod]
+        public void AReadingThatCannotBeSent_IsPassedOver_AndTheFeedGoesOn()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j))
+            {
+                int r = StartLogger(j);
+                var sink = new ThrowingOnceSink();
+                using (feed.Subscribe(null, 0, sink))
+                {
+                    Scans(j, r, 3);
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    CollectionAssert.AreEqual(new[] { 20.5, 21.5 }, sink.Readings.Select(x => x.Values[0]).ToArray());
+                }
+            }
+        }
+
+        [TestMethod]
+        public void HeldScansWrittenLate_AreNotSentAgainToABrowserThatHadThemLive_ButAreToOneThatComesLater()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j))
+            {
+                int r = StartLogger(j);
+                var live = new Sink();
+                using (feed.Subscribe(null, 0, live))
+                {
+                    using (SessionJournal.BackfillScope())
+                    {
+                        Scans(j, r, 2); // held while no session was open: on the plain broadcast at the time
+                    }
+                    Scans(j, r, 1, start: 2);
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    CollectionAssert.AreEqual(new[] { 21.5 }, live.Readings.Select(x => x.Values[0]).ToArray());
+
+                    var later = new Sink();
+                    using (feed.Subscribe(null, 0, later))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(3, later.Readings.Count, "a browser that was not there gets the whole session");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Resume_BeyondWhatTheSessionHolds_StartsAtItsLastSeq_SoNothingNewIsSkipped()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 2);
+                long last = j.LastSeq;
+                using (var feed = new JournalFeed(j))
+                {
+                    var sink = new Sink();
+                    using (feed.Subscribe(j.SessionId, last + 50, sink)) // the crash lost lines this browser saw
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(last, sink.Sessions.Single().AfterSeq);
+                        Scans(j, r, 1, start: 5);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(24.5, sink.Readings.Single().Values[0], Tolerance);
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void SessionClosed_ASubscriberOlderThanMemory_WaitsInsteadOfSpinning()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j, recentLimit: 2))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 10);
+                j.CloseSession("done");
+                var sink = new Sink();
+                var reads = 0;
+                using (feed.Subscribe(null, 0, sink))
+                {
+                    var process = System.Diagnostics.Process.GetCurrentProcess();
+                    var cpuBefore = process.TotalProcessorTime;
+                    System.Threading.Thread.Sleep(1500);
+                    process.Refresh();
+                    var cpu = process.TotalProcessorTime - cpuBefore;
+                    reads = sink.Readings.Count;
+                    Assert.IsTrue(cpu < TimeSpan.FromMilliseconds(900), "the pump spun: " + cpu.TotalMilliseconds + " ms CPU in 1.5 s");
+                }
+                Assert.AreEqual(0, reads, "a closed session has nothing more to send");
+            }
+        }
+
         [TestMethod]
         public void NewSession_RestartsTheCursorAndSaysSo()
         {
