@@ -65,8 +65,15 @@ namespace Maba.VCT.Core.Tests
             {
             }
 
+            public bool AbortWhenEmpty;
+
             public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
             {
+                if (_toReceive.Count == 0 && AbortWhenEmpty)
+                {
+                    _state = WebSocketState.Aborted;
+                    throw new WebSocketException("connection lost");
+                }
                 if (_toReceive.Count == 0)
                 {
                     _state = WebSocketState.CloseReceived;
@@ -88,7 +95,16 @@ namespace Maba.VCT.Core.Tests
                 try
                 {
                     var text = Encoding.UTF8.GetString(buffer.Array, buffer.Offset, buffer.Count);
-                    await Task.Delay(SendDelay, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Delay(SendDelay, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Like .NET Framework's WebSocketBase: a cancelled send aborts the socket.
+                        _state = WebSocketState.Aborted;
+                        throw;
+                    }
                     if (FailSend(text))
                     {
                         throw new WebSocketException("simulated send failure");
@@ -245,6 +261,106 @@ namespace Maba.VCT.Core.Tests
             await com.RunReceiveLoopAsync();
 
             CollectionAssert.AreEqual(new[] { "CMD:\"Status\", Value:\"Start\"" }, handled);
+        }
+
+        [TestMethod]
+        public async Task SendTimeout_DisconnectsTheClientAndRaisesLayerClosedOnce()
+        {
+            var socket = new FakeWebSocket { SendDelay = TimeSpan.FromSeconds(10) };
+            var com = new WebSocketCom(socket) { SendTimeout = TimeSpan.FromMilliseconds(50) };
+            int closed = 0;
+            com.LayerClosed += (s, e) => Interlocked.Increment(ref closed);
+
+            com.SendString("stuck");
+            com.SendString("behind it");
+            await WaitIdle(com);
+            com.Close();
+
+            Assert.AreEqual(WebSocketState.Aborted, socket.State);
+            Assert.AreEqual(1, closed, "the host must hear about the disconnect, once");
+            Assert.AreEqual(0, socket.Sent.Count);
+        }
+
+        [TestMethod]
+        public async Task Receive_SocketAborted_RaisesLayerClosed()
+        {
+            var socket = new FakeWebSocket { AbortWhenEmpty = true };
+            var com = new WebSocketCom(socket);
+            int closed = 0;
+            com.LayerClosed += (s, e) => closed++;
+
+            await com.RunReceiveLoopAsync();
+
+            Assert.AreEqual(1, closed);
+        }
+
+        [TestMethod]
+        public async Task SendQueue_OverTheCap_DisconnectsTheClient()
+        {
+            var socket = new FakeWebSocket { SendDelay = TimeSpan.FromMilliseconds(200) };
+            var com = new WebSocketCom(socket) { MaxQueuedSends = 3 };
+            int closed = 0;
+            com.LayerClosed += (s, e) => closed++;
+
+            for (int i = 0; i < 10; i++)
+            {
+                com.SendString("line " + i);
+            }
+            await WaitIdle(com);
+
+            Assert.AreEqual(1, closed);
+            Assert.AreEqual(WebSocketState.Aborted, socket.State);
+            Assert.IsTrue(socket.Sent.Count <= 1, "nothing after the overflow is delivered");
+        }
+
+        [TestMethod]
+        public async Task SendBytes_CallerReusesItsBuffer_TheQueuedLineIsUnchanged()
+        {
+            var socket = new FakeWebSocket { SendDelay = TimeSpan.FromMilliseconds(30) };
+            var com = new WebSocketCom(socket);
+            var buffer = Encoding.UTF8.GetBytes("AAAA");
+
+            com.SendString("first");
+            com.SendBytes(buffer, 0, buffer.Length);
+            Encoding.UTF8.GetBytes("BBBB", 0, 4, buffer, 0);
+            await WaitIdle(com);
+
+            CollectionAssert.AreEqual(new[] { "first", "AAAA" }, socket.Sent.ToList());
+        }
+
+        [TestMethod]
+        public async Task Receive_NonTextContinuation_PartialMessageIsNotDispatched()
+        {
+            var socket = new FakeWebSocket();
+            socket.EnqueueReceive(Encoding.UTF8.GetBytes("CMD:\"Sta"), endOfMessage: false);
+            socket.EnqueueReceive(new byte[] { 1, 2 }, endOfMessage: true, type: WebSocketMessageType.Binary);
+            socket.EnqueueReceive(Encoding.UTF8.GetBytes("CMD:\"Status\", Value:\"Start\""), endOfMessage: true);
+            var com = new WebSocketCom(socket);
+            var received = new List<string>();
+            com.DataReceived += (s, e) => received.Add(e.DataString);
+
+            await com.RunReceiveLoopAsync();
+
+            CollectionAssert.AreEqual(new[] { "CMD:\"Status\", Value:\"Start\"" }, received);
+        }
+
+        [TestMethod]
+        public async Task Receive_MessageOverTheCap_ClosesWithoutDispatching()
+        {
+            var socket = new FakeWebSocket();
+            socket.EnqueueReceive(new byte[600], endOfMessage: false);
+            socket.EnqueueReceive(new byte[600], endOfMessage: true);
+            var com = new WebSocketCom(socket) { MaxMessageBytes = 1000 };
+            var received = new List<string>();
+            com.DataReceived += (s, e) => received.Add(e.DataString);
+            int closed = 0;
+            com.LayerClosed += (s, e) => closed++;
+
+            await com.RunReceiveLoopAsync();
+
+            Assert.AreEqual(0, received.Count);
+            Assert.AreEqual(1, closed);
+            Assert.AreEqual(WebSocketState.Closed, socket.State);
         }
     }
 }
