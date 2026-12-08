@@ -4,13 +4,16 @@
     dbo.ReserveStaffSignInAttempt and dbo.RecordStaffSignInResult over dbo.StaffSignInFailures.
     Limits as the app passes them: 5 per e-mail and 10 per IP within 900 seconds.
 
-    Run against a database where the three objects are deployed. Anything other than 'PASS' in
-    Result is a failure. Every case runs in a transaction of its own and is rolled back; the
-    e-mails and IPs are made up (*.mba1082.test, 192.0.2.x documentation range).
+    Run against a database where the three objects are deployed. Anything other than 'PASS' or
+    'SKIP' in Result is a failure. Every case runs in a transaction of its own and is rolled back;
+    the e-mails and IPs are made up (*.mba1082.test, 192.0.2.x documentation range).
     One batch; the last result set is the report.
 
-    Not covered here: parallel callers. The app lock that serialises them needs two sessions;
-    see the procedure header for why it is there.
+    Not covered here, because they need two sessions (run by hand when the procedure changes):
+      - parallel callers: 20 sessions reserving for one e-mail at once must let exactly 5 through;
+      - the lock timeout: while another session holds the e-mail's app lock
+        (sp_getapplock N'StaffSignIn:email:<e-mail>' inside an open transaction), a call with
+        @LockTimeoutMs = 500 must answer RetryAfterSeconds = 60, LimitedBy = 'busy', and add no row.
 */
 SET NOCOUNT ON;
 
@@ -137,13 +140,25 @@ BEGIN TRAN;
 ROLLBACK;
 
 /* ---- rows older than a day are pruned, oldest first ----------------------------------------
-   Ten years old, so it is older than any real row: the prune takes at most 1000 a call. */
-BEGIN TRAN;
-    INSERT dbo.StaffSignInFailures (Email, ClientIp, FailedAt) VALUES (@A, NULL, DATEADD(YEAR, -10, SYSUTCDATETIME()));
-    EXEC dbo.RecordStaffSignInResult @Email = @B, @ClientIp = NULL, @Succeeded = 0;
-    SELECT @N = COUNT(*) FROM dbo.StaffSignInFailures WHERE Email = @A AND FailedAt < DATEADD(YEAR, -9, SYSUTCDATETIME());
-    INSERT @Out SELECT N'a row older than a day is pruned', N'0', CONCAT(@N, N''), IIF(@N = 0, N'PASS', N'FAIL');
-ROLLBACK;
+   The prune goes by FailureId and stops at the first row still inside the day, at most 1000 rows a
+   call. A row this test inserts has the newest FailureId, so the prune reaches it only on a quiet
+   table: no row from the last day and fewer than 1000 rows. Otherwise the case reports SKIP
+   (PR #107 review), e.g. on STAGE right after testing sign-in, or on PROD. */
+DECLARE @Busy INT =
+    (SELECT COUNT(*) FROM dbo.StaffSignInFailures WHERE FailedAt >= DATEADD(DAY, -1, SYSUTCDATETIME()));
+DECLARE @Total INT = (SELECT COUNT(*) FROM dbo.StaffSignInFailures);
+IF @Busy = 0 AND @Total < 1000
+BEGIN
+    BEGIN TRAN;
+        INSERT dbo.StaffSignInFailures (Email, ClientIp, FailedAt) VALUES (@A, NULL, DATEADD(YEAR, -10, SYSUTCDATETIME()));
+        EXEC dbo.RecordStaffSignInResult @Email = @B, @ClientIp = NULL, @Succeeded = 1;
+        SELECT @N = COUNT(*) FROM dbo.StaffSignInFailures WHERE Email = @A AND FailedAt < DATEADD(YEAR, -9, SYSUTCDATETIME());
+        INSERT @Out SELECT N'a row older than a day is pruned', N'0', CONCAT(@N, N''), IIF(@N = 0, N'PASS', N'FAIL');
+    ROLLBACK;
+END
+ELSE
+    INSERT @Out SELECT N'a row older than a day is pruned', N'a quiet table',
+                       CONCAT(@Busy, N' rows from the last day, ', @Total, N' in all'), N'SKIP';
 
 /* ---- a bad limit is refused, not treated as no limit --------------------------------------- */
 SET @Err = NULL;

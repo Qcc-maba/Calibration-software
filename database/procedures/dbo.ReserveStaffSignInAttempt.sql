@@ -27,14 +27,17 @@
 
     Returns one row:
         RetryAfterSeconds INT           0 = allowed and counted
-        LimitedBy         NVARCHAR(10)  'email', 'ip' or NULL
+        LimitedBy         NVARCHAR(10)  'email', 'ip', 'busy' (no lock within @LockTimeoutMs) or NULL
 */
 CREATE OR ALTER PROCEDURE dbo.ReserveStaffSignInAttempt
     @Email              NVARCHAR(100),
     @ClientIp           VARCHAR(45) = NULL,
     @MaxEmailFailures   INT = 5,
     @MaxIpFailures      INT = 10,
-    @WindowSeconds      INT = 900
+    @WindowSeconds      INT = 900,
+    /* How long to queue behind a parallel attempt on the same e-mail or IP. The lock is held for about
+       a millisecond; a parameter so the test can make the wait run out. */
+    @LockTimeoutMs      INT = 10000
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -54,16 +57,21 @@ BEGIN
     BEGIN TRANSACTION;
 
     EXEC @Lock = sys.sp_getapplock @Resource = @EmailLock, @LockMode = 'Exclusive',
-                                   @LockOwner = 'Transaction', @LockTimeout = 10000;
-    IF @Lock < 0
-        THROW 51083, 'ReserveStaffSignInAttempt: could not lock the e-mail.', 1;
+                                   @LockOwner = 'Transaction', @LockTimeout = @LockTimeoutMs;
 
-    IF @ClientIp IS NOT NULL
-    BEGIN
+    IF @Lock >= 0 AND @ClientIp IS NOT NULL
         EXEC @Lock = sys.sp_getapplock @Resource = @IpLock, @LockMode = 'Exclusive',
-                                       @LockOwner = 'Transaction', @LockTimeout = 10000;
-        IF @Lock < 0
-            THROW 51083, 'ReserveStaffSignInAttempt: could not lock the address.', 1;
+                                       @LockOwner = 'Transaction', @LockTimeout = @LockTimeoutMs;
+
+    /* No lock within the timeout: refuse for a minute rather than throw (PR #107 review). The app lets an
+       attempt through when this procedure errors, so a throw here would let the very burst that queued
+       on the lock reach the password check unlimited. Nothing was written yet, so COMMIT only ends the
+       transaction and releases a lock already held; a ROLLBACK would also undo a caller's transaction. */
+    IF @Lock < 0
+    BEGIN
+        COMMIT TRANSACTION;
+        SELECT RetryAfterSeconds = 60, LimitedBy = N'busy';
+        RETURN;
     END
 
     DECLARE @Now   DATETIME2(3) = SYSUTCDATETIME();
