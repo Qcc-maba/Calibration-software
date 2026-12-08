@@ -124,6 +124,94 @@ if (-not $env:REMOTE_DATABASE_URL) {
     Write-Log "Resolved REMOTE_DATABASE_URL from REMOTE_DATABASE_URL_$target."
 }
 
+<#  MBA-1080: the key that signs staff sign-in sessions. The web app refuses every staff sign-in in
+    production without STAFF_SESSION_SECRET, and a station runs NODE_ENV=production.
+
+    It is NOT in the shipped .env, on purpose (scripts\New-StationEnv.ps1 leaves it out). A station's
+    sessions only ever live on this machine's localhost, so nothing else needs to know the key, and a
+    value baked into the installer would be the same on every station: whoever read it off one
+    machine could sign in as anyone on all of them. Instead each station makes its own on first
+    launch and keeps it in the launching user's profile, which only that user can read and which an
+    upgrade does not touch. Deleting the file signs everyone on this station out; that is all.  #>
+function Read-StaffSessionSecret([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    <#  ReadAllText, not Get-Content -Raw: on PS 5.1 that returns $null for a 0-byte file (a power cut
+        mid-write), even cast to [string], and the .Trim() then threw on every later launch instead of
+        regenerating the key (PR #106 review; measured). A file another launch is still writing is
+        locked, so retry briefly before giving up.  #>
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            $existing = [IO.File]::ReadAllText($Path).Trim()
+            break
+        }
+        catch [System.IO.IOException] {
+            if ($attempt -ge 15) { throw }
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    if ($existing.Length -ge 32) { return $existing }
+    return $null
+}
+
+function Get-StaffSessionSecret([string]$Path) {
+    $existing = Read-StaffSessionSecret $Path
+    if ($existing) { return @{ Value = $existing; Created = $false } }
+
+    $bytes = New-Object byte[] 48
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    $value = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+
+    if (Test-Path -LiteralPath $Path) {
+        # Another launch may have created it since the read above (PR #106 review); read again, so only
+        # a file that is still unusable (empty, truncated) gets replaced.
+        $now = Read-StaffSessionSecret $Path
+        if ($now) { return @{ Value = $now; Created = $false } }
+        [IO.File]::WriteAllText($Path, $value, [Text.Encoding]::ASCII)
+        return @{ Value = $value; Created = $true }
+    }
+
+    # First launch: create-new, so that when two launches race, the second reads the first one's key
+    # instead of overwriting the key the running node already holds (PR #106 review).
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    }
+    catch [System.IO.IOException] {
+        $winner = Read-StaffSessionSecret $Path
+        if ($winner) { return @{ Value = $winner; Created = $false } }
+        throw
+    }
+    try {
+        $data = [Text.Encoding]::ASCII.GetBytes($value)
+        $stream.Write($data, 0, $data.Length)
+    }
+    finally { $stream.Dispose() }
+    return @{ Value = $value; Created = $true }
+}
+
+if (-not $env:STAFF_SESSION_SECRET) {
+    $secretFile = '(unresolved)'
+    try {
+        # Inside the try: a stripped environment without LOCALAPPDATA must still log why it stopped.
+        $profileDir = $env:LOCALAPPDATA
+        if (-not $profileDir) { $profileDir = [Environment]::GetFolderPath('LocalApplicationData') }
+        if (-not $profileDir) { throw 'no LOCALAPPDATA for this user' }
+        $secretFile = Join-Path $profileDir 'MabaCalibration\staff-session-secret'
+        $secret = Get-StaffSessionSecret $secretFile
+        $env:STAFF_SESSION_SECRET = $secret.Value
+        # The value itself is never logged.
+        if ($secret.Created) { Write-Log ("Staff sign-in key created: {0}" -f $secretFile) }
+        else { Write-Log ("Staff sign-in key loaded: {0}" -f $secretFile) }
+    }
+    catch {
+        Write-Log ("ERROR: cannot read or create the staff sign-in key at {0} ({1}). Nobody could sign in." -f $secretFile, $_.Exception.Message)
+        Exit-WithLogs 'no staff session key'
+    }
+}
+
 # Ship the PREVIOUS run's logs before this one starts overwriting them - that is the crash case,
 # and it is the only moment the files are complete. Best effort: a station with no route to the
 # share must still start.

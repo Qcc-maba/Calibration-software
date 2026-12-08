@@ -169,6 +169,13 @@ Beware that `.optional()` and `.default(...)` are often on a *continuation line*
 over-reports. Today the only genuinely required one is `REMOTE_DATABASE_URL`, and the launcher
 derives it from `REMOTE_DATABASE_URL_PROD`.
 
+**One variable must never be added to `$keep`: `STAFF_SESSION_SECRET` (MBA-1080).** It is optional in
+`src/env.js`, but in production nobody can sign in without it. The value must differ on every station,
+so the installer does not ship it. `assets\start-webapp.ps1` creates it on first launch in
+`%LOCALAPPDATA%\MabaCalibration\staff-session-secret`. Putting it on the whitelist would ship one key
+to every station, and whoever read it off one could sign in as anyone on all of them. If a station
+says nobody can sign in, look for "Staff sign-in key" in `webapp-launcher.log`.
+
 ## Commit the source before the binary leaves
 
 A binary handed to someone else must be reproducible from the branch. Two failures this session came
