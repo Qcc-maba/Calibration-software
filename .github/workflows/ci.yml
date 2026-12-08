@@ -1,4 +1,5 @@
-# מסע 1 — build .NET + בדיקות, ו-app (format, lint, typecheck).
+# build .NET + בדיקות ל-UnifiedSystemV1.sln.
+# ה-app (Next.js) הוא repo נפרד (Qcc-maba/app) עם CI משלו — אין כאן תיקיית app/.
 # דורש GitHub Actions; להגדיר branch protection על main/develop כדי לחייב ירוק לפני merge.
 
 name: CI
@@ -13,55 +14,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  app:
-    name: App (format, lint, typecheck)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-
-      - name: Install dependencies
-        shell: bash
-        run: |
-          if [[ -f pnpm-lock.yaml ]]; then
-            pnpm install --frozen-lockfile
-          else
-            echo "::warning::app/pnpm-lock.yaml missing — commit it for reproducible CI."
-            pnpm install
-          fi
-
-      # `pnpm ci` is reserved by pnpm (not the package.json script); use `pnpm run ci`.
-      - name: CI (format, lint, typecheck)
-        run: pnpm run ci
-
   dotnet:
     name: .NET (build + test)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
+      # Two projects in the solution target net10.0 (Priority, InstructionAssistant).
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "9.0.x"
+          dotnet-version: "10.0.x"
 
+      # Most of the solution is legacy .NET Framework 4.8 csproj that `dotnet build` cannot build.
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # `dotnet restore` skips packages.config, which 26 of the solution's projects use;
+      # RestorePackagesConfig makes MSBuild restore both kinds into packages/.
       - name: Restore
-        run: dotnet restore UnifiedSystemV1.sln
+        run: msbuild UnifiedSystemV1.sln -t:restore -p:RestorePackagesConfig=true -p:Configuration=Release -v:m -nologo
 
       - name: Build
-        run: dotnet build UnifiedSystemV1.sln -c Release --no-restore
+        run: msbuild UnifiedSystemV1.sln -p:Configuration=Release -m -v:m -nologo
 
+      # Runs the SDK-style test projects (VCT.Core.Tests). The legacy Libraries/*Test projects are
+      # only compiled: they call live services (SQS, Redis, SMTP, SMS, weather) and have no adapter.
       - name: Test
         run: dotnet test UnifiedSystemV1.sln -c Release --no-build --verbosity minimal
