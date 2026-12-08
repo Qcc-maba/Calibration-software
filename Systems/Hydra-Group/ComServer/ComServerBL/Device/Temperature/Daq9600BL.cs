@@ -360,9 +360,98 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             return hasCoefficients ? ChannelCertificates.HoldReason.ConversionFailed : ChannelCertificates.HoldReason.NoCoefficients;
         }
 
+        /// <summary>
+        /// MBA-1012: the sweep on disk before it is broadcast. The DAQ-9600 has no clock of its own and
+        /// no memory, so the row carries the PC time and a gap while VCT is down cannot be recovered.
+        /// The configuration is the sweep's own channel order and function (raw units differ: degC for a
+        /// thermocouple, ohm for a PT-100, V for DC); an unchanged one keeps its version.
+        /// </summary>
+        private void JournalSweep(List<int> scan, List<double> values)
+        {
+            if (HW_Device == null) return;
+
+            var family = settings.Daq9600;
+            var sensors = family.ChannelMasters ?? ChannelMasterMap.Empty;
+            var channels = new Newtonsoft.Json.Linq.JArray();
+            var raw = new List<double?>(scan.Count);
+            var flags = new Dictionary<int, string>();
+            var sensorIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < scan.Count; i++)
+            {
+                var channel = Daq9600Readings.ToAppChannel(scan[i]);
+                var sensor = _function == Daq9600Function.VoltageDc ? null : ChannelCertificates.SensorFor(channel, sensors, family.Masters);
+                if (sensor != null) sensorIds.Add(sensor);
+                channels.Add(new Newtonsoft.Json.Linq.JObject { ["ch"] = channel, ["instrumentCh"] = scan[i], ["sensor"] = sensor });
+
+                if (i >= values.Count)
+                {
+                    raw.Add(null);
+                    flags[channel] = "M";
+                }
+                else if (Daq9600Readings.IsOverload(values[i]))
+                {
+                    raw.Add(null);
+                    flags[channel] = "D";
+                }
+                else
+                {
+                    raw.Add(values[i]);
+                }
+            }
+
+            HW_Device.JournalScanConfig(new Newtonsoft.Json.Linq.JObject
+            {
+                ["family"] = "Daq9600",
+                ["function"] = _function.ToString(),
+                ["sensorType"] = family.Sensor.ToString(),
+                ["channels"] = channels,
+                ["intervalSec"] = family.Interval,
+            });
+
+            // One record per sensor (the journal writes it only when it changes): the thermocouple
+            // table it is corrected with, or the PT-100's ITS-90 coefficients.
+            foreach (var sensor in sensorIds)
+            {
+                Newtonsoft.Json.Linq.JToken certificate = null;
+                if (_function == Daq9600Function.Thermocouple)
+                {
+                    var rows = HC.GetCorrectionValues(sensor);
+                    if (rows != null && rows.Count > 0)
+                    {
+                        certificate = new Newtonsoft.Json.Linq.JArray(
+                            rows.Select(r => new Newtonsoft.Json.Linq.JArray(r.TemperatureValue, r.Deviation, r.HumidityValue)));
+                    }
+                }
+                else
+                {
+                    var coefficients = HC.GetSensorCoefficients(sensor);
+                    if (coefficients != null)
+                    {
+                        certificate = new Newtonsoft.Json.Linq.JObject { ["its90"] = Newtonsoft.Json.Linq.JToken.FromObject(coefficients) };
+                    }
+                }
+                if (certificate != null)
+                {
+                    HW_Device.JournalCertificate(sensor, certificate);
+                }
+            }
+
+            HW_Device.JournalScan(null, DateTime.Now, raw, flags);
+        }
+
         /// <summary>One sweep to the clients, channel by channel (see the class remarks).</summary>
         private void Broadcast(List<int> scan, List<double> values)
         {
+            try
+            {
+                JournalSweep(scan, values);
+            }
+            catch (Exception ex)
+            {
+                // MBA-1012: the journal never stops a sweep from reaching the clients.
+                Libs.Trace.Tracer.Info("[Journal] DAQ-9600 sweep not journaled: {0}", ex.Message);
+            }
+
             var family = settings.Daq9600;
             var sensors = family.ChannelMasters ?? ChannelMasterMap.Empty;
             var channels = new List<int>();

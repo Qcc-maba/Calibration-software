@@ -54,6 +54,30 @@ Points that are not obvious from any single file:
   three VCT settings classes; **`Libraries/Connectors/JSON/FileReadWrite.cs` still has it**, so
   anything using that helper inherits the bug.
 
+## The session journal (MBA-1012)
+
+Every logger scan is written to disk **before** it is broadcast: `VCT.Core/Journal/SessionJournal.cs`,
+in `C:\ProgramData\MABA\Sessions\<sessionId>\` (`VCTSettings.SessionJournalRoot` overrides it - tests
+must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38694, 38696, 38697.
+
+- `samples.jsonl` rows `[seq, loggerRef, epoch, loggerTime, pcTime, configVer, [raw], {flags}, crc]`;
+  `events.jsonl` objects with a trailing `crc`; `session.json` is a snapshot rebuilt from events.
+  One seq per session for both files. Values are **raw** (correction happens when serving, from the
+  journaled `CertificateLoaded` rows). Flags: `D` disconnected, `M` missing from the reply.
+- The BL calls `HardwareDeviceHost.JournalScanConfig / JournalClockOffset / JournalCertificate /
+  JournalScan` (no-ops when `EventsBus.Journal` is null). The Hydra2 hook is `JournalEntry` in
+  `BroadcastEntry`; the DAQ-9600's is `JournalSweep` in `Broadcast`.
+- A ClockOffset with `newEpoch` is written at each init (`offsetSec` null until the clock is read),
+  since the init re-sets the logger clock; duplicates are (logger, epoch, logger time not newer).
+- An unfinished session from before a restart that is locked is retried every 30 s, up to 10 times;
+  any other fault gives it up at once, and a new session starts. While no session is open, each host
+  holds its records in memory (up to 5000) and writes them, in order, as soon as one opens. A crash
+  inside that window loses them: accepted, the window is minutes and rare.
+- A write failure or low disk never throws into a measurement loop; it is reported via
+  `StorageProblem`. A link in place of the folder or its parent is refused; the installer gives
+  `C:\ProgramData\MABA` its own ACL (SYSTEM/Administrators full, Users read).
+- Readers must open the files with `FileShare.ReadWrite` - VCT keeps them open for appending.
+
 ## Alerts are a closed contract with the web app
 
 `ServerCore.BuildAlertMessage` emits `CMD:"Alert"` lines that the app parses field by field. Two

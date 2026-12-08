@@ -70,6 +70,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
             return _repository.HasCorrectionValues(sensorID);
         }
 
+        /// <summary>MBA-1012: the loaded certificate rows of <paramref name="sensorID"/>, or null.</summary>
+        public List<CorrectionValues> GetCorrectionValues(string sensorID)
+        {
+            return _repository.GetCorrectionValues(sensorID);
+        }
+
         /// <summary>MBA-1007: whether the database answered that <paramref name="sensorID"/> has no certificate (not merely failed to say).</summary>
         public bool IsKnownToHaveNoCorrections(string sensorID)
         {
@@ -201,6 +207,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
         public bool HasSensorCoefficients(string masterID)
         {
             return _repository.TryGetSensorCoefficients(masterID, out _);
+        }
+
+        /// <summary>MBA-1012: the loaded ITS-90 coefficients of <paramref name="masterID"/>, or null.</summary>
+        public SensorCoefficients GetSensorCoefficients(string masterID)
+        {
+            return _repository.TryGetSensorCoefficients(masterID, out var coefficients) ? coefficients : null;
         }
 
         /// <summary>

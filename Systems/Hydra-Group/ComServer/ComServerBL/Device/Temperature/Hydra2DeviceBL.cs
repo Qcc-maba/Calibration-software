@@ -278,6 +278,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 }
             }
 
+            // MBA-1012: the init about to run sets the logger clock, so a new clock epoch starts here -
+            // not at the first clock read, which may fail: the first scans after the init carry logger
+            // times up to 59 s older than the last ones journaled, and in the old epoch they would be
+            // dropped as duplicates while the app was shown them. The offset follows when measured.
+            HW_Device?.JournalClockOffset(null, DateTime.Now, true);
+            _journalChannels = (settings.Hydra2type.Channels ?? new List<int>()).ToList();
+            JournalConfiguration(certificates);
+
             if (this.StateMachine_InitSystem == null)
             {
                 this.StateMachine_InitSystem = new CommonBL.SingleState(STATE_MACHINE__InitSystem, "Init System")
@@ -501,8 +509,16 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
             _loggerClockReadSucceeded = true;
             var measured = MeasureLoggerClockOffset(pcNow, loggerClock);
+            var previous = _loggerClockOffset;
             var adopted = ChooseLoggerClockOffset(_loggerClockOffset, measured);
             _loggerClockOffset = adopted;
+
+            // MBA-1012: the journal keeps logger times as read and the offset beside them.
+            // The epoch was started by the init (OnCreateStates); a first or changed offset joins it.
+            if (previous != adopted)
+            {
+                HW_Device?.JournalClockOffset(adopted.TotalSeconds, pcNow, false);
+            }
 
             Libs.Trace.Tracer.Info("[HYDRA Clock] Logger {0:HH:mm:ss}, PC {1:HH:mm:ss.fff}: measured offset {2:F1}s, using {3:F1}s",
                 loggerClock, pcNow, measured.TotalSeconds, adopted.TotalSeconds);
@@ -586,6 +602,10 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             switch (singleState.CurrentStep)
             {
                 case 0:
+                    // MBA-1012: the list programmed now is what the logger scans until the next init,
+                    // whatever reaches the settings meanwhile; the journal maps each scan with it.
+                    _journalChannels = settings.Hydra2type.Channels.ToList();
+                    JournalScanConfigNow();
                     _initChannelsPending = settings.Hydra2type.Channels.Count;
                     Libs.Trace.Tracer.Info("[HYDRA InitChannels] Queuing FUNC for {0} channels, waiting for all callbacks...", _initChannelsPending);
                     for (var i = 0; i < settings.Hydra2type.Channels.Count; i++)
@@ -999,6 +1019,123 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             return entries.OrderBy(e => e.LogDate).ToList();
         }
 
+        #region MBA-1012 session journal
+
+        /// <summary>
+        /// The channel list last programmed into the logger (OnCreateStates, then the InitChannels
+        /// state). Each scan is journaled against it rather than the live settings: a new channel
+        /// list reaches the settings before the re-init that programs it, and the scans in between
+        /// are still in the old order. Replaced whole, never changed in place.
+        /// </summary>
+        private volatile List<int> _journalChannels;
+
+        /// <summary>What this init programs into the logger, and the certificates its readings are corrected with.</summary>
+        private void JournalConfiguration(IEnumerable<string> certificates)
+        {
+            JournalScanConfigNow();
+            foreach (var sensor in certificates)
+            {
+                JournalCertificateOf(sensor);
+            }
+        }
+
+        /// <summary>
+        /// The programmed channels with the sensor now associated with each. Written at each init and
+        /// whenever the association changes (a sensor swapped in mid-run needs no re-init); the
+        /// journal keeps the same version when nothing changed.
+        /// </summary>
+        private void JournalScanConfigNow()
+        {
+            try
+            {
+                if (HW_Device == null) return;
+
+                var sensors = settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty;
+                var fileMaster = settings.Hydra2type.Masters?.FirstOrDefault();
+                var channels = new Newtonsoft.Json.Linq.JArray();
+                foreach (var channel in _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>())
+                {
+                    channels.Add(new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["ch"] = channel,
+                        ["sensor"] = sensors.IsEmpty ? fileMaster : sensors.MasterFor(channel),
+                    });
+                }
+
+                HW_Device.JournalScanConfig(new Newtonsoft.Json.Linq.JObject
+                {
+                    ["family"] = SETTINGS_FAMILY,
+                    ["channels"] = channels,
+                    ["intervalSec"] = settings.Hydra2type.Interval,
+                    ["rate"] = settings.Hydra2type.MeasurementRate.ToString(),
+                });
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Hydra configuration not journaled: {0}", ex.Message);
+            }
+        }
+
+        /// <summary>The rows of a loaded certificate, as [temperature, deviation, humidity] - what a correction reads.</summary>
+        private void JournalCertificateOf(string sensor)
+        {
+            try
+            {
+                var rows = HC.GetCorrectionValues(sensor);
+                if (rows == null || rows.Count == 0 || HW_Device == null) return;
+                HW_Device.JournalCertificate(sensor, new Newtonsoft.Json.Linq.JArray(
+                    rows.Select(r => new Newtonsoft.Json.Linq.JArray(r.TemperatureValue, r.Deviation, r.HumidityValue))));
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Certificate of '{0}' not journaled: {1}", sensor, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// The scan as read: every programmed channel in order, raw. A disconnected channel is null
+        /// with "D"; a channel the reply did not reach is null with "M". Held-back channels (no
+        /// certificate) are kept raw - the journal stores raw values and corrects when serving.
+        /// Never throws: it runs just before the broadcast.
+        /// </summary>
+        private void JournalEntry(LogsResponse entry)
+        {
+            try
+            {
+                if (HW_Device == null) return;
+
+                var configured = _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>();
+                var raw = new List<double?>(configured.Count);
+                var flags = new Dictionary<int, string>();
+                for (int i = 0; i < configured.Count; i++)
+                {
+                    if (i >= entry.Measurements.Count)
+                    {
+                        raw.Add(null);
+                        flags[configured[i]] = "M";
+                    }
+                    else if (entry.Measurements[i] >= DISCONNECTED_CHANNEL_READING)
+                    {
+                        raw.Add(null);
+                        flags[configured[i]] = "D";
+                    }
+                    else
+                    {
+                        raw.Add(entry.Measurements[i]);
+                    }
+                }
+
+                DateTime? loggerTime = entry.LogDate == default(DateTime) ? (DateTime?)null : entry.LogDate;
+                HW_Device.JournalScan(loggerTime, loggerTime.HasValue ? (DateTime?)null : DateTime.Now, raw, flags);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Hydra scan not journaled: {0}", ex.Message);
+            }
+        }
+
+        #endregion
+
         /// <summary>
         /// One logged scan to the clients, with its own time: the logger's scan time moved onto the PC
         /// clock (<see cref="ScanTimeOnPcClock"/>), and the raw scan time for the stale-data check.
@@ -1027,6 +1164,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 }
                 _lastBroadcastScanTime = entry.LogDate;
             }
+
+            // MBA-1012: on disk before anyone is sent it.
+            JournalEntry(entry);
 
             var channels = new System.Collections.Generic.List<int>();
             var values = new System.Collections.Generic.List<double>();
@@ -1127,6 +1267,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// </summary>
         private void OnChannelMastersChanged(ChannelMasterMap sensors)
         {
+            // MBA-1012: a new association re-labels the channels from the next scan on.
+            JournalScanConfigNow();
             foreach (var sensor in sensors.AllMasters())
             {
                 if (string.IsNullOrWhiteSpace(sensor) || HC.HasCorrectionValues(sensor)) continue;
@@ -1158,6 +1300,10 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 var loaded = HC.HasCorrectionValues(sensor);
                 var none = !loaded && HC.IsKnownToHaveNoCorrections(sensor);
+                if (loaded)
+                {
+                    JournalCertificateOf(sensor);
+                }
                 lock (_certificateLock)
                 {
                     _certificatesLoading.Remove(sensor);
