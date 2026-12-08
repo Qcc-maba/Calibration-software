@@ -12,7 +12,8 @@ namespace Maba.VCT.Core
     /// <summary>
     /// MBA-1012 PR 3: browsers fed from the session journal.
     /// <para>
-    /// A browser sends <c>{"op":"Subscribe","session":"&lt;id or null&gt;","fromSeq":N}</c>. VCT
+    /// A browser sends <c>{"op":"Subscribe","session":"&lt;id or null&gt;","fromSeq":N}</c> (-1: from
+    /// now, what a page that has just opened sends; its last seq when it reconnects). VCT
     /// answers <c>{"op":"Subscribed","session":"&lt;id&gt;","afterSeq":N,"resumed":true|false}</c> -
     /// again whenever a new session starts - and then sends every reading after N, oldest first, then
     /// each new one as it is written. A reading goes out as the LoggerData line the browser already
@@ -89,11 +90,12 @@ namespace Maba.VCT.Core
             }
 
             var session = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
+            // -1 (or any negative) = from now; absent = from the start of the session.
             long fromSeq = 0;
             var from = message["fromSeq"];
             if (from != null && (from.Type == JTokenType.Integer || from.Type == JTokenType.Float))
             {
-                fromSeq = Math.Max(0, (long)from);
+                fromSeq = Math.Max(-1, (long)from);
             }
 
             Libs.Trace.Tracer.Info("[Journal feed] #{0} subscribes: session {1}, after seq {2} (open: {3})",

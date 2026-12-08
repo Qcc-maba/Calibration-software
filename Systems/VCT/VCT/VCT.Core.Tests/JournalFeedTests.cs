@@ -270,6 +270,32 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void Subscribe_FromNow_SkipsWhatIsWritten_AndGetsTheNextOnes()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 3);
+                using (var feed = new JournalFeed(j))
+                {
+                    var sink = new Sink();
+                    using (feed.Subscribe(null, -1, sink))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(0, sink.Readings.Count, "a page just opened is not replayed the session");
+                        Scans(j, r, 1, start: 3);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+
+                        Assert.AreEqual(22.5, sink.Readings.Single().Values[0], Tolerance);
+                        var started = sink.Sessions.Single();
+                        Assert.AreEqual(j.SessionId, started.Session);
+                        Assert.AreEqual(sink.Readings.Single().Seq - 1, started.AfterSeq, "the cursor it starts from, for its next reconnect");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
         public void Subscribe_OlderThanMemoryReaches_IsCaughtUpFromTheFiles()
         {
             using (var j = new SessionJournal(_root))

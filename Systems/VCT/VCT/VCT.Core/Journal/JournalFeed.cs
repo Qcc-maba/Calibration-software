@@ -81,7 +81,9 @@ namespace Maba.VCT.Core.Journal
         /// <summary>
         /// Starts feeding <paramref name="sink"/>. A cursor for another session than the open one
         /// (or none) starts at 0, so a browser that held seq 500 of yesterday's session is not skipped
-        /// past the start of today's.
+        /// past the start of today's. A negative <paramref name="afterSeq"/> means "from now": a page
+        /// just opened wants the live readings, not the whole session replayed into its graph; it
+        /// sends its own seq only when it reconnects.
         /// </summary>
         public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink)
         {
@@ -196,6 +198,12 @@ namespace Maba.VCT.Core.Journal
         /// What comes after <paramref name="afterSeq"/> in the open session: from memory when it
         /// reaches back that far, otherwise null (read the disk).
         /// </summary>
+        /// <summary>The last seq the feed knows of in the open session.</summary>
+        private long LastSeqLocked()
+        {
+            return _recent.Count > 0 ? _recent[_recent.Count - 1].Seq : _loadedUpTo;
+        }
+
         private List<Recent> RecentAfterLocked(long afterSeq)
         {
             long last = _recent.Count > 0 ? _recent[_recent.Count - 1].Seq : _loadedUpTo;
@@ -220,8 +228,11 @@ namespace Maba.VCT.Core.Journal
                 _feed = feed;
                 _sink = sink;
                 _sessionId = sessionId;
+                _fromNow = afterSeq < 0;
                 _cursor = Math.Max(0, afterSeq);
             }
+
+            private readonly bool _fromNow;
 
             public void Start()
             {
@@ -276,9 +287,18 @@ namespace Maba.VCT.Core.Journal
                     {
                         if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal) || !_started)
                         {
-                            bool resumed = _started == false && _sessionId != null
+                            bool first = !_started;
+                            bool resumed = first && _sessionId != null
                                            && string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal);
-                            if (!resumed) _cursor = 0;
+                            if (first && _fromNow)
+                            {
+                                _cursor = _feed.LastSeqLocked();
+                                resumed = false;
+                            }
+                            else if (!resumed)
+                            {
+                                _cursor = 0;
+                            }
                             _sessionId = _feed._sessionId;
                             _started = true;
                             if (_sessionId != null) _sink.SessionStarted(_sessionId, _cursor, resumed);
