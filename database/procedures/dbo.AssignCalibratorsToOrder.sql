@@ -32,19 +32,30 @@
 --   5. With a @CarId, the list is that car-day's exact set. A calibrator live on the car-day but
 --      not in the list leaves it. If that was their last live row on the order, the row goes
 --      back to no car, as in dbo.RemoveCarAssignment; otherwise it is soft-deleted.
+--      If this call took someone off the car-day and nobody is left on it, the car-day itself
+--      is retired exactly as RemoveCarAssignment does (decision 2026-12-08, PR #103 review):
+--      its CarsToOrder row is soft-deleted and its equipment rows go back to no car (a device's
+--      last row on the order) or are soft-deleted. A car-day left alone by the call is never
+--      retired, even when it already had nobody on it.
 --   6. With no @CarId, the list is the order's exact set of NO-CAR calibrators, on any date. A
 --      live no-car row whose calibrator is not in the list is soft-deleted. This is how a
---      calibrator leaves the order. 5 and 6 together are right only if the app sends the
---      no-car call AFTER the car calls, once per save, and also when its list is empty: a
---      calibrator unticked entirely is put back on no car by 5, then removed by 6.
+--      calibrator leaves the order. Each call is its own transaction, so 5 and 6 together are
+--      right only if the app sends the no-car call AFTER the car calls have all SUCCEEDED, once
+--      per save, also when its list is empty, and skips it when any car call failed. Otherwise a
+--      calibrator unticked entirely can be put back on no car after the no-car call (and stay
+--      on the order), or one moved from no car to a car whose call failed loses their only row.
 --   7. Only the people actually removed (5 or 6) get "You've been unassigned", from the
---      UPDATE's OUTPUT, as in RemoveCarAssignment. A save that removes nobody notifies nobody.
+--      UPDATE's OUTPUT, as in RemoveCarAssignment, and not those who are still there: on a car
+--      the same day (car call: moved to another car), or anywhere on the order (no-car call:
+--      a legacy no-car row next to a car row). A save that removes nobody notifies nobody.
 --      Someone unticked entirely is notified twice (car-day, then order): accepted.
 --   8. With the flag, an empty or NULL list means "nobody". A list holding anything but ids,
 --      commas and spaces, or an empty piece, is refused (51000): every name not listed is
 --      removed in this mode, so a garbled list must not get through. A car call needs a date.
+--   9. With the flag, an inactive calibrator who is already live in the set being replaced is
+--      accepted, so a car-day holding someone deactivated since can still be saved.
 --
--- Validation:  THROWs 51000 if any listed id is missing or inactive in dbo.Users (unchanged),
+-- Validation:  THROWs 51000 if any listed id is missing or inactive in dbo.Users (rule 9 aside),
 --              51001 if the order number does not exist (from MBA-156),
 --              51000 for a bad list or a car call with no date under @ReplaceCalibrators = 1.
 -- =============================================
@@ -94,7 +105,18 @@ BEGIN
         SELECT 1
         FROM #CalibratorIDs AS u
         LEFT JOIN [dbo].[Users] AS ul ON u.CalibratorID = ul.ID
-        WHERE ul.ID IS NULL OR ul.IsActive = 0
+        WHERE ul.ID IS NULL
+           OR (ul.IsActive = 0
+               /* Rule 9: in replace mode, keeping someone means listing them, so an inactive
+                  calibrator already live in the set being replaced is accepted (nothing is added
+                  for them); only adding an inactive one is refused. */
+               AND NOT (@ReplaceCalibrators = 1 AND EXISTS (
+                   SELECT 1
+                   FROM dbo.CalibratorsToWorkPlan AS cur
+                   JOIN dbo.OrderWorkPlans AS owp ON owp.OrderWorkPlanId = cur.OrderWorkPlanId
+                   WHERE owp.OrderNumber = @OrderNumber AND cur.CalibratorId = u.CalibratorID AND cur.IsDeleted = 0
+                     AND ((@CarId IS NULL AND cur.CarId IS NULL)
+                          OR (cur.CarId = @CarId AND cur.AssigmentDate = @AssignDate)))))
     )
         THROW 51000, 'Incorrect or inactive calibrators were found in list.', 1;
 
@@ -240,7 +262,47 @@ BEGIN
                 ,ISNULL(@LoggedInUserId, 0)
                 ,0
                 ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'CancelOrderNotification')
-            FROM @Removed AS r;
+            FROM @Removed AS r
+            WHERE NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS still
+                              WHERE still.OrderWorkPlanId = @WorkPlanId AND still.CalibratorId = r.CalibratorID
+                                AND still.IsDeleted = 0
+                                AND (@CarId IS NULL
+                                     OR (still.CarId IS NOT NULL AND still.AssigmentDate = @AssignDate)));
+
+            /* Rule 5: a car-day this call emptied is retired, as dbo.RemoveCarAssignment does. */
+            IF @CarId IS NOT NULL AND EXISTS (SELECT 1 FROM @Removed)
+               AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS left_on
+                               WHERE left_on.OrderWorkPlanId = @WorkPlanId AND left_on.CarId = @CarId
+                                 AND left_on.AssigmentDate = @AssignDate AND left_on.IsDeleted = 0)
+            BEGIN
+                UPDATE dbo.CarsToOrder
+                SET IsDeleted    = 1,
+                    UpdatedDate  = GETDATE(),
+                    UpdateUserID = @LoggedInUserId
+                WHERE OrderWorkPlanId = @WorkPlanId AND CarId = @CarId AND AssignDate = @AssignDate
+                  AND IsDeleted = 0;
+
+                DELETE @Plan;
+
+                INSERT @Plan (Id, Keep)
+                SELECT md.MeasurementDevicesToOrderHeadersId,
+                       IIF(ROW_NUMBER() OVER (PARTITION BY md.MeasurementDeviceId ORDER BY md.MeasurementDevicesToOrderHeadersId) = 1
+                           AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS other
+                                           WHERE other.OrderWorkPlanId = @WorkPlanId AND other.MeasurementDeviceId = md.MeasurementDeviceId
+                                             AND other.IsDeleted = 0
+                                             AND (other.CarId IS NULL OR other.CarId <> @CarId OR other.AssigmentDate <> @AssignDate)), 1, 0)
+                FROM dbo.MeasurementDevicesToOrderHeaders AS md
+                WHERE md.OrderWorkPlanId = @WorkPlanId AND md.CarId = @CarId AND md.AssigmentDate = @AssignDate
+                  AND md.IsDeleted = 0;
+
+                UPDATE md
+                SET IsDeleted    = IIF(p.Keep = 1, 0, 1),
+                    CarId        = IIF(p.Keep = 1, NULL, md.CarId),
+                    UpdatedDate  = GETDATE(),
+                    UpdateUserID = @LoggedInUserId
+                FROM dbo.MeasurementDevicesToOrderHeaders AS md
+                JOIN @Plan AS p ON p.Id = md.MeasurementDevicesToOrderHeadersId;
+            END;
         END;
 
         COMMIT TRAN;

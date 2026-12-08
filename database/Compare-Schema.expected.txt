@@ -130,13 +130,14 @@ ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                |
 BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 a no-car calibrator is on the order: one live row per person, notify only the added; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 one live row per person, notify only the added + MBA-1081 @ReplaceCalibrators; neither deployed to PROD yet
 # ---- MBA-1081 untick removes: STAGE ahead of PROD once deployed ----------------------------------
 # AssignCalibratorsToOrder gains the optional @ReplaceCalibrators (exact calibrator set per car-day and
-# for the no-car list). Needs the MBA-1046 version first (block above). Delete these two lines in the
-# change that deploys MBA-1081 to PROD, before the app sends the flag there.
+# for the no-car list). Needs the MBA-1046 version first (block above). Its body difference is the
+# BODIES line above, shared with MBA-1046 because the first matching line wins: if MBA-1046 reaches
+# PROD first, keep that line with the MBA-1081 reason only. Delete the ROUTINES line below (and then
+# the BODIES line) in the change that deploys MBA-1081 to PROD, before the app sends the flag there.
 ROUTINES    | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1081 new optional @ReplaceCalibrators (exact calibrator set); not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1081 replace mode: unticked calibrators removed (last row back to no car); not deployed to PROD yet
 # ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
 # PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
 # (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
