@@ -24,8 +24,29 @@
 --   4. Only calibrators actually added (moved or inserted) are notified "Order ... was assigned."
 --      MABA-180 notified everyone in the list on every save (MBA-156 note 1).
 --
+-- MBA-1081: unticking a calibrator in the dialog and saving removed nothing, because every
+-- version of this procedure only ever added. @ReplaceCalibrators = 1 makes the list an exact set
+-- (decisions 2026-12-08, Jira MBA-1081 comment 38703). Optional and last, so a caller that does
+-- not pass it keeps the add-only behaviour above unchanged. Same pattern as
+-- AssignCarToOrder's @ReplaceQuarters (MBA-1046, CS #92).
+--   5. With a @CarId, the list is that car-day's exact set. A calibrator live on the car-day but
+--      not in the list leaves it. If that was their last live row on the order, the row goes
+--      back to no car, as in dbo.RemoveCarAssignment; otherwise it is soft-deleted.
+--   6. With no @CarId, the list is the order's exact set of NO-CAR calibrators, on any date. A
+--      live no-car row whose calibrator is not in the list is soft-deleted. This is how a
+--      calibrator leaves the order. 5 and 6 together are right only if the app sends the
+--      no-car call AFTER the car calls, once per save, and also when its list is empty: a
+--      calibrator unticked entirely is put back on no car by 5, then removed by 6.
+--   7. Only the people actually removed (5 or 6) get "You've been unassigned", from the
+--      UPDATE's OUTPUT, as in RemoveCarAssignment. A save that removes nobody notifies nobody.
+--      Someone unticked entirely is notified twice (car-day, then order): accepted.
+--   8. With the flag, an empty or NULL list means "nobody". A list holding anything but ids,
+--      commas and spaces, or an empty piece, is refused (51000): every name not listed is
+--      removed in this mode, so a garbled list must not get through. A car call needs a date.
+--
 -- Validation:  THROWs 51000 if any listed id is missing or inactive in dbo.Users (unchanged),
---              51001 if the order number does not exist (from MBA-156).
+--              51001 if the order number does not exist (from MBA-156),
+--              51000 for a bad list or a car call with no date under @ReplaceCalibrators = 1.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCalibratorsToOrder]
     @OrderNumber        NCHAR(12),
@@ -33,7 +54,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignCalibratorsToOrder]
     @CalibratorIDs      NVARCHAR(300),
     @Note               NVARCHAR(255),
     @CarId              INT           = NULL,
-    @LoggedInUserEmail  NVARCHAR(100) = NULL
+    @LoggedInUserEmail  NVARCHAR(100) = NULL,
+    @ReplaceCalibrators BIT           = 0     -- MBA-1081: 1 = the list is the exact set (rules 5-8)
 --exec dbo.AssignCalibratorsToOrder @OrderNumber = N'LA25100557', @StartDate = '2025-03-17 16:23:00', @CalibratorIDs = '2,6,7,8', @Note = N'test record'
 AS
 BEGIN
@@ -49,6 +71,16 @@ BEGIN
     FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) AS d;
 
     DECLARE @AssignDate DATE = CAST(@StartDate AS DATE);
+    SET @ReplaceCalibrators = ISNULL(@ReplaceCalibrators, 0);
+
+    /* Rule 8. dbo.ParseCSVToTable returns an empty piece for '1,,3', '1,3,' or ',1', read as 0 and
+       dropped below; in replace mode that would quietly remove a calibrator instead of failing. */
+    DECLARE @IdList NVARCHAR(300) = REPLACE(ISNULL(@CalibratorIDs, N''), N' ', N'');
+    IF @ReplaceCalibrators = 1 AND @IdList <> N''
+       AND (@IdList LIKE N'%[^0-9,]%' OR @IdList LIKE N'%,,%' OR @IdList LIKE N',%' OR @IdList LIKE N'%,')
+        THROW 51000, 'Calibrator ids must be a comma-separated list of numbers when replacing the calibrators.', 1;
+    IF @ReplaceCalibrators = 1 AND @CarId IS NOT NULL AND @AssignDate IS NULL
+        THROW 51000, 'A date is required when replacing the calibrators of a car.', 1;
 
     DROP TABLE IF EXISTS #CalibratorIDs;
     CREATE TABLE #CalibratorIDs (CalibratorID INT PRIMARY KEY);
@@ -150,6 +182,66 @@ BEGIN
             ,0
             ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'NewOrderNotification')
         FROM @Added AS a;
+
+        /* Rules 5-7 (MBA-1081). Runs after the adds, so a listed calibrator's no-car row has
+           already moved onto this car-day (rule 2) and is not a candidate. */
+        IF @ReplaceCalibrators = 1
+        BEGIN
+            DECLARE @Plan    TABLE (Id INT PRIMARY KEY, Keep BIT NOT NULL);
+            DECLARE @Removed TABLE (CalibratorID INT);
+
+            IF @CarId IS NOT NULL
+                /* Rule 5: Keep = 1 puts the row back on no car - the first row of a person whose
+                   only live rows on the order are on this car-day (RemoveCarAssignment's test). */
+                INSERT @Plan (Id, Keep)
+                SELECT ca.CalibratorsToWorkPlanId,
+                       IIF(ROW_NUMBER() OVER (PARTITION BY ca.CalibratorId ORDER BY ca.CalibratorsToWorkPlanId) = 1
+                           AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS other
+                                           WHERE other.OrderWorkPlanId = @WorkPlanId AND other.CalibratorId = ca.CalibratorId
+                                             AND other.IsDeleted = 0
+                                             AND (other.CarId IS NULL OR other.CarId <> @CarId OR other.AssigmentDate <> @AssignDate)), 1, 0)
+                FROM dbo.CalibratorsToWorkPlan AS ca
+                WHERE ca.OrderWorkPlanId = @WorkPlanId AND ca.CarId = @CarId AND ca.AssigmentDate = @AssignDate
+                  AND ca.IsDeleted = 0
+                  AND NOT EXISTS (SELECT 1 FROM #CalibratorIDs AS c WHERE c.CalibratorID = ca.CalibratorId);
+            ELSE
+                /* Rule 6: any date. */
+                INSERT @Plan (Id, Keep)
+                SELECT ca.CalibratorsToWorkPlanId, 0
+                FROM dbo.CalibratorsToWorkPlan AS ca
+                WHERE ca.OrderWorkPlanId = @WorkPlanId AND ca.CarId IS NULL AND ca.IsDeleted = 0
+                  AND NOT EXISTS (SELECT 1 FROM #CalibratorIDs AS c WHERE c.CalibratorID = ca.CalibratorId);
+
+            UPDATE ca
+            SET IsDeleted    = IIF(p.Keep = 1, 0, 1),
+                CarId        = IIF(p.Keep = 1, NULL, ca.CarId),
+                UpdatedDate  = GETDATE(),
+                UpdateUserID = @LoggedInUserId
+            OUTPUT inserted.CalibratorId INTO @Removed (CalibratorID)
+            FROM dbo.CalibratorsToWorkPlan AS ca
+            JOIN @Plan AS p ON p.Id = ca.CalibratorsToWorkPlanId;
+
+            /* Rule 7: same text and type as RemoveCarAssignment; the no-car set has no day. */
+            INSERT INTO [dbo].[CalibratorNotifications]
+                ([CalibratorId]
+                ,[OrderWorkPlanId]
+                ,[NotificationText]
+                ,[CreatedDate]
+                ,[CreateUserId]
+                ,[IsDeleted]
+                ,[NotificationTypeId])
+            SELECT DISTINCT
+                 r.CalibratorID
+                ,@WorkPlanId
+                ,IIF(@CarId IS NULL,
+                     CONCAT('You''ve been unassigned from order #', RTRIM(@OrderNumber)),
+                     CONCAT('You''ve been unassigned from order #', RTRIM(@OrderNumber), ' for ', @AssignDate))
+                ,GETDATE()
+                ,ISNULL(@LoggedInUserId, 0)
+                ,0
+                ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'CancelOrderNotification')
+            FROM @Removed AS r;
+        END;
 
         COMMIT TRAN;
     END TRY
