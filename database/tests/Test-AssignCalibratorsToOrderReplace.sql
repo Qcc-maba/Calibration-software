@@ -7,8 +7,8 @@
       - a car call: the car-day's exact set; a calibrator unticked on their LAST live row on the
         order goes back to no car (as RemoveCarAssignment does), otherwise the row is soft-deleted;
       - the no-car call: the order's exact set of no-car calibrators, any date;
-      - only the people removed are told "You've been unassigned", not those still on the order
-        (by car the same day, or anywhere for the no-car call);
+      - only people whose row was deleted are told "You've been unassigned"; not someone put
+        back on no car, nor someone still on a car that day (or anywhere, for the no-car call);
       - a car-day the call emptied is retired as RemoveCarAssignment does (PR #103 review);
       - an inactive calibrator already in the set can be kept, not added.
     The default (0) stays add-only.
@@ -94,7 +94,8 @@ BEGIN TRY
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sb OUTPUT, @w = @Wp, @cal = @B, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
     INSERT @Out VALUES (N'1 default: a car call without B leaves B on the car-day', N'car1@D1', @Sb, IIF(@Sb = N'car1@D1', N'PASS', N'FAIL'));
 
-    /* 2. Replace: B unticked on their only row goes back to no car; B notified once, A not. */
+    /* 2. Replace: B unticked on their only row goes back to no car; still on the order, so
+          nobody is notified (rule 7). */
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Na0 OUTPUT, @w = @Wp, @cal = @A, @t = @CancelType;
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nb0 OUTPUT, @w = @Wp, @cal = @B, @t = @CancelType;
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = @Ids, @Note = NULL, @CarId = @Car1, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
@@ -104,8 +105,8 @@ BEGIN TRY
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nb1 OUTPUT, @w = @Wp, @cal = @B, @t = @CancelType;
     INSERT @Out VALUES (N'2 replace: B unticked on their last row goes back to no car, A stays', N'A car1@D1, B nocar',
         CONCAT(N'A ', @Sa, N', B ', @Sb), IIF(@Sa = N'car1@D1' AND @Sb = N'nocar', N'PASS', N'FAIL'));
-    INSERT @Out VALUES (N'3 replace: only B is told "unassigned"', N'A +0, B +1',
-        CONCAT(N'A +', @Na1 - @Na0, N', B +', @Nb1 - @Nb0), IIF(@Na1 = @Na0 AND @Nb1 = @Nb0 + 1, N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'3 replace: B only put back on no car is not told "unassigned", nor A', N'A +0, B +0',
+        CONCAT(N'A +', @Na1 - @Na0, N', B +', @Nb1 - @Nb0), IIF(@Na1 = @Na0 AND @Nb1 = @Nb0, N'PASS', N'FAIL'));
 
     /* 4. The same save again changes nothing and notifies nobody. */
     EXEC sys.sp_executesql @AllNotes, N'@n INT OUTPUT, @w INT, @a INT, @b INT, @c INT', @n = @All0 OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C;
@@ -132,9 +133,12 @@ BEGIN TRY
     /* 6. Unticked on a car-day while on another one: that row is deleted, not put on no car. */
     SET @Ids = CAST(@A AS NVARCHAR(10));
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D2, @CalibratorIDs = @Ids, @Note = NULL, @CarId = @Car2, @LoggedInUserEmail = @Email;
+    EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Na0 OUTPUT, @w = @Wp, @cal = @A, @t = @CancelType;
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = N'', @Note = NULL, @CarId = @Car1, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
+    EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Na1 OUTPUT, @w = @Wp, @cal = @A, @t = @CancelType;
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sa OUTPUT, @w = @Wp, @cal = @A, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
-    INSERT @Out VALUES (N'6 unticked on car1 D1 while also on car2 D2: car1 row deleted', N'car2@D2', @Sa, IIF(@Sa = N'car2@D2', N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'6 unticked on car1 D1 while also on car2 D2: car1 row deleted, A told once', N'car2@D2, +1',
+        CONCAT(@Sa, N', +', @Na1 - @Na0), IIF(@Sa = N'car2@D2' AND @Na1 = @Na0 + 1, N'PASS', N'FAIL'));
 
     /* 7. Moved between cars on one date, the new car's call first: one row, on the new car. */
     SET @Ids = CAST(@B AS NVARCHAR(10));
@@ -148,8 +152,7 @@ BEGIN TRY
         CONCAT(@Sb, N', +', @Nb1 - @Nb0), IIF(@Sb = N'car2@D1' AND @Nb1 = @Nb0, N'PASS', N'FAIL'));
 
     /* 8. ...and the old car's call first: back on no car, then the new car adopts that row. */
-    /*    The procedure cannot see the next call, so C is told "unassigned" once here (header,
-          rule 7); the app avoids it by sending the gaining car's call first (test 7). */
+    /*    C is only put back on no car in between, so is not told "unassigned" (rule 7). */
     SET @Ids = CAST(@C AS NVARCHAR(10));
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = @Ids, @Note = NULL, @CarId = @Car1, @LoggedInUserEmail = @Email;
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc0 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
@@ -159,8 +162,8 @@ BEGIN TRY
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sb OUTPUT, @w = @Wp, @cal = @B, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sc OUTPUT, @w = @Wp, @cal = @C, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc1 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
-    INSERT @Out VALUES (N'8 moved car1 -> car2 on D1, car1 call first (B stays): C told once (known, rule 7)', N'B car2@D1, C car2@D1, C +1',
-        CONCAT(N'B ', @Sb, N', C ', @Sc, N', C +', @Nc1 - @Nc0), IIF(@Sb = N'car2@D1' AND @Sc = N'car2@D1' AND @Nc1 = @Nc0 + 1, N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'8 moved car1 -> car2 on D1, car1 call first (B stays): C not told', N'B car2@D1, C car2@D1, C +0',
+        CONCAT(N'B ', @Sb, N', C ', @Sc, N', C +', @Nc1 - @Nc0), IIF(@Sb = N'car2@D1' AND @Sc = N'car2@D1' AND @Nc1 = @Nc0, N'PASS', N'FAIL'));
 
     /* 9. Moved from a car to no car, the car call first and the no-car call after (decision 3). */
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc0 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
@@ -170,8 +173,8 @@ BEGIN TRY
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = @Ids, @Note = NULL, @CarId = NULL, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sc OUTPUT, @w = @Wp, @cal = @C, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc1 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
-    INSERT @Out VALUES (N'9 moved car2 -> no car: on no car, told once (car-day)', N'nocar, +1',
-        CONCAT(@Sc, N', +', @Nc1 - @Nc0), IIF(@Sc = N'nocar' AND @Nc1 = @Nc0 + 1, N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'9 moved car2 -> no car: on no car, not told (still on the order)', N'nocar, +0',
+        CONCAT(@Sc, N', +', @Nc1 - @Nc0), IIF(@Sc = N'nocar' AND @Nc1 = @Nc0, N'PASS', N'FAIL'));
 
     /* Now: A car2@D2, B car2@D1, C nocar. */
 

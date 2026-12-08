@@ -44,16 +44,14 @@
 --      per save, also when its list is empty, and skips it when any car call failed. Otherwise a
 --      calibrator unticked entirely can be put back on no car after the no-car call (and stay
 --      on the order), or one moved from no car to a car whose call failed loses their only row.
---   7. Only the people actually removed (5 or 6) get "You've been unassigned", from the
---      UPDATE's OUTPUT, as in RemoveCarAssignment, and not those who are still there: on a car
---      the same day (car call: moved to another car), or anywhere on the order (no-car call:
---      a legacy no-car row next to a car row). A save that removes nobody notifies nobody.
---      Someone unticked entirely is notified twice (car-day, then order): accepted.
---      A move between cars on one day is silent only when the NEW car's call runs first. If the
---      old car's call runs first and it was their last row, rule 5 puts them on no car and they
---      are notified; the new car's call then adopts the row (test 8 pins this). The procedure
---      cannot see the next call; the app avoids it by sending the calls for cars that gain
---      someone before those for cars that lose someone.
+--   7. "You've been unassigned" goes only to people whose row this call DELETED (from the
+--      UPDATE's OUTPUT), and not to those still there: on a car the same day (car call: moved to
+--      another car), or anywhere on the order (no-car call: a legacy no-car row next to a car
+--      row). A row only put back on no car (rule 5) is not notified: that person is still on
+--      the order (decision 2026-12-08, PR #103 re-check). So someone unticked entirely is told
+--      once, by the no-car call that removes them; a move between cars, or from a car to no
+--      car, is silent whatever the order of the calls. Unlike RemoveCarAssignment, which still
+--      notifies a row it puts back on no car. A save that removes nobody notifies nobody.
 --   8. With the flag, an empty or NULL list means "nobody". A list holding anything but ids,
 --      commas and spaces, or an empty piece, is refused (51000): every name not listed is
 --      removed in this mode, so a garbled list must not get through. A car call needs a date.
@@ -215,7 +213,7 @@ BEGIN
         IF @ReplaceCalibrators = 1
         BEGIN
             DECLARE @Plan    TABLE (Id INT PRIMARY KEY, Keep BIT NOT NULL);
-            DECLARE @Removed TABLE (CalibratorID INT);
+            DECLARE @Removed TABLE (CalibratorID INT, Deleted BIT);
 
             IF @CarId IS NOT NULL
                 /* Rule 5: Keep = 1 puts the row back on no car - the first row of a person whose
@@ -244,7 +242,7 @@ BEGIN
                 CarId        = IIF(p.Keep = 1, NULL, ca.CarId),
                 UpdatedDate  = GETDATE(),
                 UpdateUserID = @LoggedInUserId
-            OUTPUT inserted.CalibratorId INTO @Removed (CalibratorID)
+            OUTPUT inserted.CalibratorId, inserted.IsDeleted INTO @Removed (CalibratorID, Deleted)
             FROM dbo.CalibratorsToWorkPlan AS ca
             JOIN @Plan AS p ON p.Id = ca.CalibratorsToWorkPlanId;
 
@@ -268,7 +266,8 @@ BEGIN
                 ,0
                 ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'CancelOrderNotification')
             FROM @Removed AS r
-            WHERE NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS still
+            WHERE r.Deleted = 1
+              AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS still
                               WHERE still.OrderWorkPlanId = @WorkPlanId AND still.CalibratorId = r.CalibratorID
                                 AND still.IsDeleted = 0
                                 AND (@CarId IS NULL
