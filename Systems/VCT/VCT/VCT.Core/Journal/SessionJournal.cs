@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -23,20 +24,21 @@ namespace Maba.VCT.Core.Journal
     /// <summary>One line just made durable; handed to listeners after the flush.</summary>
     public sealed class JournalAppendedEventArgs : EventArgs
     {
-        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line, bool backfill = false)
+        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line, long heldAt = 0)
         {
             SessionId = sessionId;
             Seq = seq;
             IsSample = isSample;
             Line = line;
-            Backfill = backfill;
+            HeldAt = heldAt;
         }
 
         /// <summary>
-        /// A scan written late, from the records a logger held while no session was open. Browsers
-        /// connected then got it on the plain broadcast at the time, so the feed does not send it again.
+        /// A scan written late, from the records a logger held while no session was open: when it went
+        /// out on the plain broadcast (<see cref="SessionJournal.HoldStamp"/>), else 0. Browsers that
+        /// were subscribed at that moment had it then; the feed does not send it to them again.
         /// </summary>
-        public bool Backfill { get; }
+        public long HeldAt { get; }
 
         public string SessionId { get; }
         public long Seq { get; }
@@ -504,6 +506,11 @@ namespace Maba.VCT.Core.Journal
                         }
                     }
                     w.WriteEndObject();
+                    if (t_heldAt != 0)
+                    {
+                        // MBA-1012: when this held scan went out on the plain broadcast (see BackfillScope).
+                        w.WriteValue(t_heldAt);
+                    }
                     w.WriteEndArray();
                 }
 
@@ -628,23 +635,41 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
-        [ThreadStatic] private static bool t_backfill;
+        [ThreadStatic] private static long t_heldAt;
+        private static long s_lastStamp;
 
         /// <summary>
-        /// MBA-1012: scans recorded on this thread until disposed are marked
-        /// <see cref="JournalAppendedEventArgs.Backfill"/> - a host writing what it held while no session
-        /// was open. Per thread, so another logger writing at the same time is not marked.
+        /// MBA-1012: a moment on one clock shared by the plain broadcast and the feed - UTC ticks, made
+        /// strictly increasing. A held scan is stamped when it is broadcast; a subscription when it is
+        /// made. Ticks, not a counter, so a stamp written to the journal still orders against the
+        /// subscriptions of a later VCT run.
         /// </summary>
-        internal static IDisposable BackfillScope()
+        public static long HoldStamp()
         {
-            return new Backfill();
+            while (true)
+            {
+                long last = Interlocked.Read(ref s_lastStamp);
+                long next = Math.Max(DateTime.UtcNow.Ticks, last + 1);
+                if (Interlocked.CompareExchange(ref s_lastStamp, next, last) == last) return next;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012: scans recorded on this thread until disposed were held and broadcast at
+        /// <paramref name="heldAt"/>: the row keeps the stamp (a 9th element) and the announcement
+        /// carries it (<see cref="JournalAppendedEventArgs.HeldAt"/>). Per thread, so another logger
+        /// writing at the same time is not marked. 0 marks nothing.
+        /// </summary>
+        internal static IDisposable BackfillScope(long heldAt)
+        {
+            return new Backfill(heldAt);
         }
 
         private sealed class Backfill : IDisposable
         {
-            private readonly bool _previous;
-            public Backfill() { _previous = t_backfill; t_backfill = true; }
-            public void Dispose() { t_backfill = _previous; }
+            private readonly long _previous;
+            public Backfill(long heldAt) { _previous = t_heldAt; t_heldAt = heldAt; }
+            public void Dispose() { t_heldAt = _previous; }
         }
 
         private void RaiseAppended(long seq, bool isSample, string line)
@@ -653,7 +678,7 @@ namespace Maba.VCT.Core.Journal
             if (handler == null) return;
             try
             {
-                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line, isSample && t_backfill));
+                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line, isSample ? t_heldAt : 0));
             }
             catch (Exception ex)
             {

@@ -354,19 +354,87 @@ namespace Maba.VCT.Core.Tests
                 var live = new Sink();
                 using (feed.Subscribe(null, 0, live))
                 {
-                    using (SessionJournal.BackfillScope())
+                    long broadcastAt = SessionJournal.HoldStamp(); // the held scans went out on the plain broadcast here
+
+                    // A browser that connects after that, but before the scans are written, did not get them.
+                    var reconnected = new Sink();
+                    using (feed.Subscribe(null, 0, reconnected))
                     {
-                        Scans(j, r, 2); // held while no session was open: on the plain broadcast at the time
+                        using (SessionJournal.BackfillScope(broadcastAt))
+                        {
+                            Scans(j, r, 2);
+                        }
+                        Scans(j, r, 1, start: 2);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+
+                        CollectionAssert.AreEqual(new[] { 21.5 }, live.Readings.Select(x => x.Values[0]).ToArray(), "had them live");
+                        Assert.AreEqual(3, reconnected.Readings.Count, "subscribed after the broadcast: gets them from the journal");
                     }
-                    Scans(j, r, 1, start: 2);
-                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
-                    CollectionAssert.AreEqual(new[] { 21.5 }, live.Readings.Select(x => x.Values[0]).ToArray());
 
                     var later = new Sink();
                     using (feed.Subscribe(null, 0, later))
                     {
                         Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
                         Assert.AreEqual(3, later.Readings.Count, "a browser that was not there gets the whole session");
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void HeldScansWrittenLate_KeepTheirMarkOnDisk_SoACatchUpFromTheFilesSkipsThemToo()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j, recentLimit: 2))
+            {
+                int r = StartLogger(j);
+                var live = new Sink();
+                using (feed.Subscribe(null, 0, live))
+                {
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    long broadcastAt = SessionJournal.HoldStamp();
+                    using (SessionJournal.BackfillScope(broadcastAt))
+                    {
+                        Scans(j, r, 3);
+                    }
+                    Scans(j, r, 3, start: 3);
+
+                    // A browser that had them live and catches up from the files (memory holds 2 lines).
+                    var resumed = new Sink();
+                    using (feed.Subscribe(j.SessionId, 0, resumed))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    }
+                    CollectionAssert.AreEqual(new[] { 22.5, 23.5, 24.5 }, live.Readings.Select(x => x.Values[0]).ToArray());
+                    Assert.AreEqual(6, resumed.Readings.Count, "subscribed after the broadcast, from the files: all of them");
+
+                    var row = (JArray)SessionJournal.ParseLine(JournalLine.Verify(j.ReadSince(0).First(l => l.StartsWith("[", StringComparison.Ordinal))));
+                    Assert.AreEqual(broadcastAt, (long)row[8], "a held scan's row keeps its broadcast stamp");
+                }
+            }
+        }
+
+        [TestMethod]
+        public void HeldScansWrittenLate_FromTheFiles_AreSkippedForASubscriptionOlderThanTheBroadcast()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 1);
+                using (var feed = new JournalFeed(j, recentLimit: 1))
+                {
+                    var sink = new Sink();
+                    // Subscribed before the broadcast. With one line of memory it reads most of them from the files.
+                    using (feed.Subscribe(j.SessionId, 0, sink))
+                    {
+                        long broadcastAt = SessionJournal.HoldStamp();
+                        using (SessionJournal.BackfillScope(broadcastAt))
+                        {
+                            Scans(j, r, 3, start: 1);
+                        }
+                        Scans(j, r, 2, start: 4);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        CollectionAssert.AreEqual(new[] { 19.5, 23.5, 24.5 }, sink.Readings.Select(x => x.Values[0]).ToArray());
                     }
                 }
             }

@@ -45,10 +45,11 @@ namespace Maba.VCT.Core.Journal
         {
             public long Seq;
             public JToken Line;
-            /// <summary>Written late from what a logger held (see <see cref="JournalAppendedEventArgs.Backfill"/>).</summary>
-            public bool Backfill;
-            /// <summary>The order lines were announced in, to tell which subscriptions existed then.</summary>
-            public long Arrival;
+            /// <summary>
+            /// When this scan, held while no session was open, went out on the plain broadcast
+            /// (<see cref="JournalAppendedEventArgs.HeldAt"/>), else 0.
+            /// </summary>
+            public long HeldAt;
         }
 
         private readonly SessionJournal _journal;
@@ -62,7 +63,6 @@ namespace Maba.VCT.Core.Journal
         /// <summary>The session changed and its files are being read on a worker; nothing is built until then.</summary>
         private bool _reloadPending;
         private int _reloadGeneration;
-        private long _arrivals;
         private bool _disposed;
 
         private readonly int _recentLimit;
@@ -120,7 +120,7 @@ namespace Maba.VCT.Core.Journal
                 long last = LastSeqLocked();
                 bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
                 long cursor = _sessionId == null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
-                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, _arrivals);
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, SessionJournal.HoldStamp());
                 _subscriptions.Add(subscription);
                 onStart?.Invoke(_sessionId, cursor);
             }
@@ -252,7 +252,7 @@ namespace Maba.VCT.Core.Journal
                 {
                     _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject);
                 }
-                _recent.Add(new Recent { Seq = e.Seq, Line = line, Backfill = e.Backfill, Arrival = ++_arrivals });
+                _recent.Add(new Recent { Seq = e.Seq, Line = line, HeldAt = e.HeldAt });
                 if (_recent.Count > _recentLimit)
                 {
                     _recent.RemoveRange(0, _recent.Count - _recentLimit);
@@ -298,7 +298,8 @@ namespace Maba.VCT.Core.Journal
             private readonly IJournalFeedSink _sink;
             private readonly AutoResetEvent _wake = new AutoResetEvent(true);
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
-            private readonly long _subscribedAtArrival;
+            /// <summary>When it subscribed, on the clock held scans are stamped with.</summary>
+            private readonly long _subscribedAt;
             private readonly bool _resumed;
             private string _sessionId;
             private long _cursor;
@@ -307,15 +308,15 @@ namespace Maba.VCT.Core.Journal
             private int _failuresLogged;
 
             /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
-            /// <param name="subscribedAtArrival">The last line announced when it subscribed.</param>
-            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAtArrival)
+            /// <param name="subscribedAt">When it subscribed (<see cref="SessionJournal.HoldStamp"/>).</param>
+            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAt)
             {
                 _feed = feed;
                 _sink = sink;
                 _sessionId = sessionId;
                 _cursor = cursor;
                 _resumed = resumed;
-                _subscribedAtArrival = subscribedAtArrival;
+                _subscribedAt = subscribedAt;
             }
 
             public void Start()
@@ -426,7 +427,7 @@ namespace Maba.VCT.Core.Journal
                         foreach (var text in lines)
                         {
                             var line = SessionJournal.ParseLine(JournalLine.Verify(text));
-                            if (line != null) batch.Add(new Recent { Seq = SeqOf(line), Line = line });
+                            if (line != null) batch.Add(new Recent { Seq = SeqOf(line), Line = line, HeldAt = HeldAtOf(line) });
                         }
                     }
 
@@ -451,8 +452,8 @@ namespace Maba.VCT.Core.Journal
                 if (sample == null) return true;
 
                 // Held while no session was open and sent on the plain broadcast then, to every browser
-                // connected at the time - this one included when it was subscribed already.
-                if (item.Backfill && item.Arrival > _subscribedAtArrival) return true;
+                // connected at that moment: this subscription existed then, so it has it.
+                if (item.HeldAt != 0 && item.HeldAt > _subscribedAt) return true;
 
                 FeedReading reading = null;
                 bool built;
@@ -476,6 +477,12 @@ namespace Maba.VCT.Core.Journal
             private static long SeqOf(JToken line)
             {
                 return line is JArray a ? (long)a[0] : (long)line["seq"];
+            }
+
+            /// <summary>The held-scan stamp a sample row carries as its 9th element, else 0.</summary>
+            private static long HeldAtOf(JToken line)
+            {
+                return line is JArray a && a.Count > 8 && a[8].Type == JTokenType.Integer ? (long)a[8] : 0;
             }
         }
     }
