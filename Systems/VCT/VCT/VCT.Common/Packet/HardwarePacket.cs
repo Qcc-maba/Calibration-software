@@ -37,6 +37,12 @@ namespace Maba.VCT.Common
         /// <summary>MBA-1012: the session <see cref="JournalSeq"/> belongs to.</summary>
         public string JournalSession { get; set; }
 
+        /// <summary>
+        /// MBA-1012: a scan held while no session was open - its hold stamp, which the journal keeps with it
+        /// and the browser sees on both copies (Held:"..."); else 0.
+        /// </summary>
+        public long HeldAt { get; set; }
+
         public bool Wait4Respons { get; private set; }
         public bool OK
         {

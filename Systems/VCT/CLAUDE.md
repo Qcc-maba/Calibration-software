@@ -82,6 +82,9 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   the old parser). `JournalFeed` gives it its own cursor and sends every reading after N as the usual
   LoggerData line plus `Seq` and `Session`; the plain broadcast then skips it for readings that are in
   the journal (`HardwarePacket.InJournal`). No journal = `{"op":"Subscribed","journal":false}`.
+  Plain lines of a journaled reading carry `Seq`/`Session` too. A scan held while no session was open
+  has no seq yet: it is stamped when held (`SessionJournal.HoldStamp`, kept as the row's 9th element)
+  and both its plain line and its fed line carry `Held:"<stamp>"`, so the browser keys it by that.
 - Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
   through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
   there only, never in one path.

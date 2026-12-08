@@ -34,8 +34,8 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
-        /// A scan written late, from the records a logger held while no session was open: when it went
-        /// out on the plain broadcast (<see cref="SessionJournal.HoldStamp"/>), else 0. Browsers that
+        /// A scan written late, from the records a logger held while no session was open: when it was held,
+        /// just before its plain broadcast (<see cref="SessionJournal.HoldStamp"/>), else 0. Browsers that
         /// were subscribed at that moment had it then; the feed does not send it to them again.
         /// </summary>
         public long HeldAt { get; }
@@ -508,7 +508,7 @@ namespace Maba.VCT.Core.Journal
                     w.WriteEndObject();
                     if (t_heldAt != 0)
                     {
-                        // MBA-1012: when this held scan went out on the plain broadcast (see BackfillScope).
+                        // MBA-1012: when this scan was held, just before its plain broadcast (see BackfillScope).
                         w.WriteValue(t_heldAt);
                     }
                     w.WriteEndArray();

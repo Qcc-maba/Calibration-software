@@ -430,6 +430,8 @@ namespace Maba.VCT.Core.Tests
                     }
                     CollectionAssert.AreEqual(new[] { 22.5, 23.5, 24.5 }, live.Readings.Select(x => x.Values[0]).ToArray());
                     Assert.AreEqual(6, resumed.Readings.Count, "subscribed after the broadcast, from the files: all of them");
+                    CollectionAssert.AreEqual(new[] { broadcastAt, broadcastAt, broadcastAt, 0L, 0L, 0L }, resumed.Readings.Select(x => x.HeldAt).ToArray(),
+                        "the fed copy of a held scan carries its stamp, so the browser knows it from the plain copy");
 
                     var row = (JArray)SessionJournal.ParseLine(JournalLine.Verify(j.ReadSince(0).First(l => l.StartsWith("[", StringComparison.Ordinal))));
                     Assert.AreEqual(broadcastAt, (long)row[8], "a held scan's row keeps its broadcast stamp");

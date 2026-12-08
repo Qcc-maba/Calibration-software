@@ -46,7 +46,7 @@ namespace Maba.VCT.Core.Journal
             public long Seq;
             public JToken Line;
             /// <summary>
-            /// When this scan, held while no session was open, went out on the plain broadcast
+            /// When this scan was held while no session was open, just before it went out on the plain broadcast
             /// (<see cref="JournalAppendedEventArgs.HeldAt"/>), else 0.
             /// </summary>
             public long HeldAt;

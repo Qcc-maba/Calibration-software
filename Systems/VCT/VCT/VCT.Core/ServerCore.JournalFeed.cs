@@ -149,6 +149,11 @@ namespace Maba.VCT.Core
             }
 
             var suffix = string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", reading.Seq, reading.SessionId);
+            if (reading.HeldAt != 0)
+            {
+                // The same stamp the plain broadcast carried when the scan was held.
+                suffix += string.Format(CultureInfo.InvariantCulture, ", Held:\"{0}\"", reading.HeldAt);
+            }
             var lines = BuildLoggerDataLines(parts, client.ChannelLabels, fallback, defaults,
                 FormatLoggerDataTime(reading.Time, DateTime.Now));
             for (int i = 0; i < lines.Count; i++)

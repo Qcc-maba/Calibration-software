@@ -354,9 +354,14 @@ namespace Maba.VCT.Core
                         // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
                         // too, so a browser fed from the journal can tell a replay from a reading it has.
                         var hw = packet as HardwarePacket;
+                        // A held scan has no seq yet; its hold stamp marks it instead.
                         var position = hw != null && hw.JournalSeq > 0 && hw.JournalSession != null
                             ? string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", hw.JournalSeq, hw.JournalSession)
                             : string.Empty;
+                        if (hw != null && hw.HeldAt != 0)
+                        {
+                            position += string.Format(CultureInfo.InvariantCulture, ", Held:\"{0}\"", hw.HeldAt);
+                        }
 
                         // MBA-967: one line per sensor, each labelled with its own association.
                         foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))

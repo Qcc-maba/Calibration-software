@@ -21,6 +21,8 @@ namespace Maba.VCT.Core.Journal
         public DateTime Time;
         public List<int> Channels = new List<int>();
         public List<double> Values = new List<double>();
+        /// <summary>A scan held while no session was open: its hold stamp (the row's 9th element), else 0.</summary>
+        public long HeldAt;
     }
 
     /// <summary>
@@ -147,6 +149,7 @@ namespace Maba.VCT.Core.Journal
                 Serial = logger?.Serial,
                 MabaId = logger?.MabaId,
                 Time = time,
+                HeldAt = row.Count > 8 && row[8].Type == JTokenType.Integer ? (long)row[8] : 0,
             };
 
             for (int i = 0; i < channels.Count && i < raw.Count; i++)

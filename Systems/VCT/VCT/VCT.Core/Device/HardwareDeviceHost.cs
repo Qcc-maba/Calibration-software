@@ -552,11 +552,14 @@ namespace Maba.VCT.Core.Device
         {
             public bool IsScan;
             public Func<Journal.SessionJournal, int, bool> Write;
-            /// <summary>When a held scan went out on the plain broadcast (SessionJournal.HoldStamp), else 0.</summary>
+            /// <summary>
+            /// A held scan's stamp (SessionJournal.HoldStamp), taken when it is held, under _journalLock, so it
+            /// is set before anything can write the record; else 0. The broadcast that follows carries it.
+            /// </summary>
             public long HeldAt;
         }
 
-        /// <summary>The scan just held, stamped by the broadcast that follows it. Under _journalLock.</summary>
+        /// <summary>The scan just held, for the broadcast that follows it to carry its stamp. Under _journalLock.</summary>
         private HeldRecord _lastHeldScan;
 
         private readonly System.Collections.Generic.LinkedList<HeldRecord> _journalBacklog =
@@ -596,7 +599,7 @@ namespace Maba.VCT.Core.Device
                 {
                     DropOldestHeld();
                 }
-                var held = new HeldRecord { IsScan = isScan, Write = write };
+                var held = new HeldRecord { IsScan = isScan, Write = write, HeldAt = isScan ? Journal.SessionJournal.HoldStamp() : 0 };
                 _journalBacklog.AddLast(held);
                 if (isScan) _lastHeldScan = held;
                 _lastRecordHeld = true;
@@ -613,7 +616,7 @@ namespace Maba.VCT.Core.Device
                     _journalBacklog.RemoveFirst();
                     try
                     {
-                        using (Journal.SessionJournal.BackfillScope(System.Threading.Interlocked.Read(ref next.HeldAt)))
+                        using (Journal.SessionJournal.BackfillScope(next.HeldAt))
                         {
                             next.Write(journal, r);
                         }
@@ -1047,20 +1050,18 @@ namespace Maba.VCT.Core.Device
             // reading of a BL that does not journal is never marked by mistake.
             var inJournal = _scanInJournal;
             _scanInJournal = false;
-            // MBA-1012: a held scan goes out on the plain broadcast now; the browsers subscribed at this
-            // moment get it here, so the feed will not send it to them again once it is written.
-            HeldRecord held;
+            // MBA-1012: a held scan goes out on the plain broadcast now, with the stamp it was held under.
+            // The feed does not send it again to a connection already open at that stamp, and the line
+            // carries it (Held:"...") so a browser can tell the feed's copy from the one it has.
+            long heldAt = 0;
             lock (_journalLock)
             {
-                held = _lastHeldScan;
+                if (_lastHeldScan != null) heldAt = _lastHeldScan.HeldAt;
                 _lastHeldScan = null;
-            }
-            if (held != null)
-            {
-                System.Threading.Interlocked.Exchange(ref held.HeldAt, Journal.SessionJournal.HoldStamp());
             }
             var packet = new HardwarePacket(rawPacket, false)
             {
+                HeldAt = heldAt,
                 MeasuredAt = measuredAt,
                 InJournal = inJournal,
                 JournalSeq = inJournal ? System.Threading.Interlocked.Read(ref _scanJournalSeq) : 0,
