@@ -38,7 +38,20 @@ jobs:
       - name: Build
         run: msbuild UnifiedSystemV1.sln -p:Configuration=Release -m -v:m -nologo
 
-      # Runs the SDK-style test projects (VCT.Core.Tests). The legacy Libraries/*Test projects are
-      # only compiled: they call live services (SQS, Redis, SMTP, SMS, weather) and have no adapter.
-      - name: Test
+      # Runs the SDK-style test projects in the solution (VCT.Core.Tests). The legacy Libraries/*Test
+      # projects are only compiled: they call live services (SQS, Redis, SMTP, SMS, weather). They
+      # list MSTest.TestAdapter in packages.config, but their csproj never import its build props,
+      # so the adapter is not copied to the output and VSTest finds no tests in them. Adding that
+      # import would start running live-service tests here.
+      - name: Test (solution)
         run: dotnet test UnifiedSystemV1.sln -c Release --no-build --verbosity minimal
+
+      # The net10 services are not in UnifiedSystemV1.sln, so the solution build above skips them.
+      - name: Test (net10 services)
+        run: |
+          dotnet test Systems/OrderAttachments.Tests -c Release --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test Systems/ReportArchiveSync.Tests -c Release --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test Systems/CustomerPortalApi.Tests -c Release --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
