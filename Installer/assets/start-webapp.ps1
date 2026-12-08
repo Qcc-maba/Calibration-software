@@ -166,7 +166,10 @@ function Get-StaffSessionSecret([string]$Path) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 
     if (Test-Path -LiteralPath $Path) {
-        # The file is there but unusable (empty, truncated): replace it.
+        # Another launch may have created it since the read above (PR #106 review); read again, so only
+        # a file that is still unusable (empty, truncated) gets replaced.
+        $now = Read-StaffSessionSecret $Path
+        if ($now) { return @{ Value = $now; Created = $false } }
         [IO.File]::WriteAllText($Path, $value, [Text.Encoding]::ASCII)
         return @{ Value = $value; Created = $true }
     }
