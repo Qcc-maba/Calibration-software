@@ -110,7 +110,7 @@ namespace Maba.VCT.Core
                 startSession = s;
                 startSeq = seq;
                 client.SetJournalSubscription(pending, s, seq);
-            });
+            }, client.ConnectedAt);
             pending.Inner = subscription;
             client.SetJournalSubscription(subscription, startSession, startSeq, disposePrevious: false);
         }

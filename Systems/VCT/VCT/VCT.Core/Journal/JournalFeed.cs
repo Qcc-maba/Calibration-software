@@ -104,13 +104,22 @@ namespace Maba.VCT.Core.Journal
             return Subscribe(sessionId, afterSeq, sink, null);
         }
 
+        /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink, Action{string, long}, long)"/>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart)
+        {
+            return Subscribe(sessionId, afterSeq, sink, onStart, 0);
+        }
+
         /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink)"/>
         /// <param name="onStart">Told the session the feed starts in (or null) and the seq it starts after -
         /// everything later in that session is sent. Called under the lock the writer takes to announce a
         /// line, so the caller can record the start point before any later line is announced: every line
         /// is then either at or before it (written before the subscription) or after it (the feed sends it).
         /// Must not block.</param>
-        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart)
+        /// <param name="connectedAt">When the browser's connection opened (<see cref="SessionJournal.HoldStamp"/>):
+        /// it has had the plain broadcast since, so a scan held and broadcast after that is not sent to it
+        /// again. 0 = now.</param>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart, long connectedAt)
         {
             if (sink == null) throw new ArgumentNullException(nameof(sink));
             Subscription subscription;
@@ -120,7 +129,7 @@ namespace Maba.VCT.Core.Journal
                 long last = LastSeqLocked();
                 bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
                 long cursor = _sessionId == null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
-                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, SessionJournal.HoldStamp());
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, connectedAt != 0 ? connectedAt : SessionJournal.HoldStamp());
                 _subscriptions.Add(subscription);
                 onStart?.Invoke(_sessionId, cursor);
             }
@@ -298,7 +307,7 @@ namespace Maba.VCT.Core.Journal
             private readonly IJournalFeedSink _sink;
             private readonly AutoResetEvent _wake = new AutoResetEvent(true);
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
-            /// <summary>When it subscribed, on the clock held scans are stamped with.</summary>
+            /// <summary>When its connection opened, on the clock held scans are stamped with.</summary>
             private readonly long _subscribedAt;
             private readonly bool _resumed;
             private string _sessionId;
@@ -452,7 +461,7 @@ namespace Maba.VCT.Core.Journal
                 if (sample == null) return true;
 
                 // Held while no session was open and sent on the plain broadcast then, to every browser
-                // connected at that moment: this subscription existed then, so it has it.
+                // connected at that moment: this one was, so it has it.
                 if (item.HeldAt != 0 && item.HeldAt > _subscribedAt) return true;
 
                 FeedReading reading = null;

@@ -351,9 +351,17 @@ namespace Maba.VCT.Core
                         // by that id, not by the serial, before it has sent its setup again.
                         ResolveAndRememberLoggerId(wsHost, device);
 
+                        // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
+                        // too, so a browser fed from the journal can tell a replay from a reading it has.
+                        var hw = packet as HardwarePacket;
+                        var position = hw != null && hw.JournalSeq > 0 && hw.JournalSession != null
+                            ? string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", hw.JournalSeq, hw.JournalSession)
+                            : string.Empty;
+
                         // MBA-967: one line per sensor, each labelled with its own association.
-                        foreach (var wsMessage in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
                         {
+                            var wsMessage = line + position;
                             com.SendString(wsMessage);
                             Libs.Trace.Tracer.Info("[WS TX] {0}", wsMessage);
                         }

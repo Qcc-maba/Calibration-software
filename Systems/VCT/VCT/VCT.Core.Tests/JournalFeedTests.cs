@@ -382,6 +382,29 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HeldScansWrittenLate_AreSkippedForAConnectionOpenBeforeTheBroadcast_EvenIfItSubscribedAfter()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j))
+            {
+                int r = StartLogger(j);
+                long connectedAt = SessionJournal.HoldStamp(); // the page connects: plain readings from here
+                long broadcastAt = SessionJournal.HoldStamp(); // a held scan goes out plain, before it subscribes
+                var sink = new Sink();
+                using (feed.Subscribe(null, 0, sink, null, connectedAt))
+                {
+                    using (SessionJournal.BackfillScope(broadcastAt))
+                    {
+                        Scans(j, r, 1);
+                    }
+                    Scans(j, r, 1, start: 1);
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    CollectionAssert.AreEqual(new[] { 20.5 }, sink.Readings.Select(x => x.Values[0]).ToArray(), "had the held one plain already");
+                }
+            }
+        }
+
+        [TestMethod]
         public void HeldScansWrittenLate_KeepTheirMarkOnDisk_SoACatchUpFromTheFilesSkipsThemToo()
         {
             using (var j = new SessionJournal(_root))
@@ -565,8 +588,10 @@ namespace Maba.VCT.Core.Tests
                 var plainLines = plain.SentStrings.Where(l => l.StartsWith("CMD:\"LoggerData\"", StringComparison.Ordinal)).ToList();
                 var fedLines = fed.SentStrings.Where(l => l.StartsWith("CMD:\"LoggerData\"", StringComparison.Ordinal)).ToList();
 
-                Assert.AreEqual(1, plainLines.Count);
-                Assert.IsFalse(plainLines[0].Contains("Seq:"), "a browser that did not subscribe gets the plain line");
+                Assert.AreEqual(1, plainLines.Count, "a browser that did not subscribe gets the plain line");
+                StringAssert.Contains(plainLines[0], "Session:\"" + journal.SessionId + "\"", "the plain line says where the reading is in the journal too");
+                var plainSeq = Regex.Match(plainLines[0], "Seq:\"([0-9]+)\"").Groups[1].Value;
+                StringAssert.Contains(fedLines.Single(), "Seq:\"" + plainSeq + "\"", "the same reading, the same seq on both paths");
                 Assert.AreEqual(1, fedLines.Count, "the subscribed browser gets it once, from the journal");
                 StringAssert.Contains(fedLines[0], "Seq:\"");
                 StringAssert.Contains(fedLines[0], "Session:\"" + journal.SessionId + "\"");

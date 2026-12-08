@@ -414,6 +414,12 @@ namespace Maba.VCT.Core.Device
         /// <summary>Handles a JSON-envelope message (<c>{"op": ...}</c>) from this client. Set by ServerCore.</summary>
         internal Action<WebSocketDeviceHost, Newtonsoft.Json.Linq.JObject> EnvelopeHandler { get; set; }
 
+        /// <summary>
+        /// MBA-1012: when this connection opened (SessionJournal.HoldStamp). From then on it gets the plain
+        /// broadcast, held scans included, so the feed does not send it a held scan broadcast after this.
+        /// </summary>
+        internal long ConnectedAt { get; } = Journal.SessionJournal.HoldStamp();
+
         private readonly object _subscriptionLock = new object();
         private IDisposable _journalSubscription;
         private string _feedSession;
