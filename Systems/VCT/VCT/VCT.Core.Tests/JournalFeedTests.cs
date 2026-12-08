@@ -430,6 +430,26 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HandOver_EachReadingGoesOneWayOnly_ByWhereTheFeedStarted()
+        {
+            var host = new WebSocketDeviceHost(new EventsBus(), new MockComLayer(), "c");
+            Common.HardwarePacket Packet(bool inJournal, long seq, string session) =>
+                new Common.HardwarePacket("E,X,1,20", false) { InJournal = inJournal, JournalSeq = seq, JournalSession = session };
+
+            Assert.IsFalse(host.FeedSends(Packet(true, 7, "S")), "not subscribed: the plain broadcast");
+
+            host.SetJournalSubscription(new MemoryStream(), "S", 10);
+            Assert.IsFalse(host.FeedSends(Packet(true, 10, "S")), "written before the subscription: the feed never sends it");
+            Assert.IsTrue(host.FeedSends(Packet(true, 11, "S")), "after the start point: the feed sends it");
+            Assert.IsTrue(host.FeedSends(Packet(true, 3, "T")), "another session: the feed restarts at 0 and sends it");
+            Assert.IsTrue(host.FeedSends(Packet(true, 0, null)), "held for a session: the feed sends it once written");
+            Assert.IsFalse(host.FeedSends(Packet(false, 0, null)), "not in the journal: the plain broadcast");
+
+            host.SetJournalSubscription(null);
+            Assert.IsFalse(host.FeedSends(Packet(true, 11, "S")));
+        }
+
+        [TestMethod]
         public void Subscribe_WithoutAJournal_SaysSo_AndUnknownOpsAreAnswered()
         {
             var server = new ServerCore();

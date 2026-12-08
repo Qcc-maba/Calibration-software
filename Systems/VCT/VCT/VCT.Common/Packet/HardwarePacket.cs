@@ -28,6 +28,15 @@ namespace Maba.VCT.Common
         /// </summary>
         public bool InJournal { get; set; }
 
+        /// <summary>
+        /// MBA-1012: the scan's seq in the journal, with <see cref="JournalSession"/>; 0 while it is held
+        /// for a session that is not open yet (the feed sends it once it is written).
+        /// </summary>
+        public long JournalSeq { get; set; }
+
+        /// <summary>MBA-1012: the session <see cref="JournalSeq"/> belongs to.</summary>
+        public string JournalSession { get; set; }
+
         public bool Wait4Respons { get; private set; }
         public bool OK
         {

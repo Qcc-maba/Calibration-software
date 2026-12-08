@@ -570,6 +570,8 @@ namespace Maba.VCT.Core.Device
         /// broadcast, as every browser did before.
         /// </summary>
         private volatile bool _scanInJournal;
+        private long _scanJournalSeq;
+        private string _scanJournalSession;
 
         /// <summary>Number of records waiting for a session. For tests.</summary>
         internal int JournalBacklogCount { get { lock (_journalLock) { return _journalBacklog.Count; } } }
@@ -699,12 +701,16 @@ namespace Maba.VCT.Core.Device
             System.Collections.Generic.IDictionary<int, string> flags)
         {
             bool held = false;
+            long seq = 0;
+            string session = null;
             bool written = JournalGuarded(journal =>
             {
-                var ok = JournalRecord(journal, (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags), isScan: true);
+                var ok = JournalRecord(journal, (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags, out seq, out session), isScan: true);
                 held = _lastRecordHeld;
                 return ok;
             }, false);
+            System.Threading.Volatile.Write(ref _scanJournalSession, written ? session : null);
+            System.Threading.Interlocked.Exchange(ref _scanJournalSeq, written ? seq : 0);
             _scanInJournal = written || held;
             return written;
         }
@@ -1029,7 +1035,13 @@ namespace Maba.VCT.Core.Device
             // reading of a BL that does not journal is never marked by mistake.
             var inJournal = _scanInJournal;
             _scanInJournal = false;
-            var packet = new HardwarePacket(rawPacket, false) { MeasuredAt = measuredAt, InJournal = inJournal };
+            var packet = new HardwarePacket(rawPacket, false)
+            {
+                MeasuredAt = measuredAt,
+                InJournal = inJournal,
+                JournalSeq = inJournal ? System.Threading.Interlocked.Read(ref _scanJournalSeq) : 0,
+                JournalSession = inJournal ? System.Threading.Volatile.Read(ref _scanJournalSession) : null,
+            };
             IncomingEvents(packet);
         }
 

@@ -100,7 +100,19 @@ namespace Maba.VCT.Core
 
             Libs.Trace.Tracer.Info("[Journal feed] #{0} subscribes: session {1}, after seq {2} (open: {3})",
                 client.SN, session ?? "none", fromSeq, feed.SessionId ?? "none");
-            client.SetJournalSubscription(feed.Subscribe(session, fromSeq, new ClientFeedSink(this, client)));
+            client.SetJournalSubscription(null);
+            var pending = new PendingSubscription();
+            string startSession = null;
+            long startSeq = 0;
+            var subscription = feed.Subscribe(session, fromSeq, new ClientFeedSink(this, client), (s, seq) =>
+            {
+                // Inside the feed's lock: from here on the plain broadcast skips what the feed sends.
+                startSession = s;
+                startSeq = seq;
+                client.SetJournalSubscription(pending, s, seq);
+            });
+            pending.Inner = subscription;
+            client.SetJournalSubscription(subscription, startSession, startSeq, disposePrevious: false);
         }
 
         private static void Reply(WebSocketDeviceHost client, JObject message)
@@ -144,6 +156,13 @@ namespace Maba.VCT.Core
                 lines[i] += suffix;
             }
             return lines;
+        }
+
+        /// <summary>Stands for the subscription while Subscribe is still returning it.</summary>
+        private sealed class PendingSubscription : IDisposable
+        {
+            public IDisposable Inner;
+            public void Dispose() => Inner?.Dispose();
         }
 
         private sealed class ClientFeedSink : Journal.IJournalFeedSink

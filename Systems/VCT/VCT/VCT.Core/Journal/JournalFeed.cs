@@ -87,12 +87,27 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink)
         {
+            return Subscribe(sessionId, afterSeq, sink, null);
+        }
+
+        /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink)"/>
+        /// <param name="onStart">Told the session the feed starts in (or null) and the seq it starts after -
+        /// everything later in that session is sent. Called under the lock the writer takes to announce a
+        /// line, so the caller can record the start point before any later line is announced: every line
+        /// is then either at or before it (written before the subscription) or after it (the feed sends it).
+        /// Must not block.</param>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart)
+        {
             if (sink == null) throw new ArgumentNullException(nameof(sink));
-            var subscription = new Subscription(this, sink, sessionId, afterSeq);
+            Subscription subscription;
             lock (_lock)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(JournalFeed));
+                bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
+                long cursor = _sessionId == null ? 0 : afterSeq < 0 ? LastSeqLocked() : resumed ? afterSeq : 0;
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed);
                 _subscriptions.Add(subscription);
+                onStart?.Invoke(_sessionId, cursor);
             }
             subscription.Start();
             return subscription;
@@ -221,18 +236,18 @@ namespace Maba.VCT.Core.Journal
             private string _sessionId;
             private long _cursor;
             private bool _started;
+            private readonly bool _resumed;
             private Task _pump;
 
-            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long afterSeq)
+            /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
+            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed)
             {
                 _feed = feed;
                 _sink = sink;
                 _sessionId = sessionId;
-                _fromNow = afterSeq < 0;
-                _cursor = Math.Max(0, afterSeq);
+                _cursor = cursor;
+                _resumed = resumed;
             }
-
-            private readonly bool _fromNow;
 
             public void Start()
             {
@@ -285,23 +300,19 @@ namespace Maba.VCT.Core.Journal
                     List<Recent> batch;
                     lock (_feed._lock)
                     {
-                        if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal) || !_started)
+                        if (!_started && string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
                         {
-                            bool first = !_started;
-                            bool resumed = first && _sessionId != null
-                                           && string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal);
-                            if (first && _fromNow)
-                            {
-                                _cursor = _feed.LastSeqLocked();
-                                resumed = false;
-                            }
-                            else if (!resumed)
-                            {
-                                _cursor = 0;
-                            }
+                            // The start point fixed at Subscribe.
+                            _started = true;
+                            if (_sessionId != null) _sink.SessionStarted(_sessionId, _cursor, _resumed);
+                        }
+                        else if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
+                        {
+                            // A session opened (or another one) since: it is followed from its start.
+                            _cursor = 0;
                             _sessionId = _feed._sessionId;
                             _started = true;
-                            if (_sessionId != null) _sink.SessionStarted(_sessionId, _cursor, resumed);
+                            if (_sessionId != null) _sink.SessionStarted(_sessionId, 0, false);
                         }
                         if (_sessionId == null) return;
                         batch = _feed.RecentAfterLocked(_cursor);

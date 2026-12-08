@@ -315,7 +315,7 @@ namespace Maba.VCT.Core
                         }
 
                         // MBA-1012 PR 3: a browser fed from the journal gets this reading from there.
-                        if (wsHost.JournalSubscribed && (packet as HardwarePacket)?.InJournal == true)
+                        if (wsHost.FeedSends(packet as HardwarePacket))
                         {
                             continue;
                         }

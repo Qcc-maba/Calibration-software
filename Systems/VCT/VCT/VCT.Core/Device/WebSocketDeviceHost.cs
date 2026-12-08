@@ -416,6 +416,8 @@ namespace Maba.VCT.Core.Device
 
         private readonly object _subscriptionLock = new object();
         private IDisposable _journalSubscription;
+        private string _feedSession;
+        private long _feedStartSeq;
 
         /// <summary>
         /// This client is fed from the session journal (it sent Subscribe and VCT has a journal): its
@@ -426,22 +428,45 @@ namespace Maba.VCT.Core.Device
             get { lock (_subscriptionLock) { return _journalSubscription != null; } }
         }
 
-        /// <summary>Replaces this client's journal subscription (null ends it).</summary>
-        internal void SetJournalSubscription(IDisposable subscription)
+        /// <summary>
+        /// Replaces this client's journal subscription (null ends it). <paramref name="session"/> and
+        /// <paramref name="startSeq"/> are where its feed starts: it sends everything after that seq.
+        /// </summary>
+        internal void SetJournalSubscription(IDisposable subscription, string session = null, long startSeq = 0, bool disposePrevious = true)
         {
             IDisposable previous;
             lock (_subscriptionLock)
             {
                 previous = _journalSubscription;
                 _journalSubscription = subscription;
+                _feedSession = session;
+                _feedStartSeq = startSeq;
             }
             try
             {
-                previous?.Dispose();
+                if (disposePrevious) previous?.Dispose();
             }
             catch (Exception ex)
             {
                 Libs.Trace.Tracer.Info("[Journal feed] #{0} ending a subscription: {1}", SN, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Whether this client's journal feed sends the reading in <paramref name="packet"/>, so the plain
+        /// broadcast must not: it is subscribed, the reading is in the journal (or held for it), and it
+        /// comes after the point the feed started from. A reading at or before that point the feed will
+        /// never send - it was written before the subscription - so it goes out the old way, once.
+        /// </summary>
+        internal bool FeedSends(Common.HardwarePacket packet)
+        {
+            if (packet == null || !packet.InJournal) return false;
+            lock (_subscriptionLock)
+            {
+                if (_journalSubscription == null) return false;
+                if (packet.JournalSeq == 0) return true; // held: written later, after any start point
+                if (!string.Equals(packet.JournalSession, _feedSession, StringComparison.Ordinal)) return true; // a session the feed restarts at 0
+                return packet.JournalSeq > _feedStartSeq;
             }
         }
 

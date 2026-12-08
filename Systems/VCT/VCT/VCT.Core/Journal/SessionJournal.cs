@@ -440,6 +440,17 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public bool RecordScan(int loggerRef, DateTime? loggerTime, DateTime? pcTime, IList<double?> raw, IDictionary<int, string> flags)
         {
+            return RecordScan(loggerRef, loggerTime, pcTime, raw, flags, out _, out _);
+        }
+
+        /// <inheritdoc cref="RecordScan(int, DateTime?, DateTime?, IList{double?}, IDictionary{int, string})"/>
+        /// <param name="writtenSeq">The scan's seq when it was written, else 0.</param>
+        /// <param name="sessionId">The session it was written to, else null.</param>
+        public bool RecordScan(int loggerRef, DateTime? loggerTime, DateTime? pcTime, IList<double?> raw, IDictionary<int, string> flags,
+            out long writtenSeq, out string sessionId)
+        {
+            writtenSeq = 0;
+            sessionId = null;
             lock (_lock)
             {
                 if (_state == null || loggerRef < 0) return false;
@@ -502,6 +513,8 @@ namespace Maba.VCT.Core.Journal
                     _state.LastLoggerTime[loggerRef] = loggerTime.Value;
                 }
                 CheckSpace();
+                writtenSeq = seq;
+                sessionId = _state.SessionId;
                 RaiseAppended(seq, true, line);
                 return true;
             }
