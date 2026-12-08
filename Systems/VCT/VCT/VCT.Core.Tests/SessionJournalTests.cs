@@ -449,26 +449,40 @@ namespace Maba.VCT.Core.Tests
             }
 
             var problems = new List<string>();
-            // Another process holds the file for reading and refuses writers.
-            using (new FileStream(Path.Combine(dir, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var j = NewJournal())
             {
                 j.StorageProblem += (kind, message) => problems.Add(kind);
 
-                string id = null;
-                try
+                // Another process holds the file for reading and refuses writers.
+                using (new FileStream(Path.Combine(dir, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    id = j.OpenLatest();
-                }
-                catch (Exception ex)
-                {
-                    Assert.Fail("OpenLatest threw " + ex.GetType().Name + ": " + ex.Message);
+                    string id = null;
+                    try
+                    {
+                        id = j.OpenLatest();
+                    }
+                    catch (Exception ex)
+                    {
+                        Assert.Fail("OpenLatest threw " + ex.GetType().Name + ": " + ex.Message);
+                    }
+
+                    Assert.IsNull(id);
+                    Assert.IsNull(j.SessionId, "no half-open session");
+                    Assert.AreEqual(-1, j.BindLogger("FLUKE,2625A", "Hydra2", null));
+                    Assert.AreEqual(1, problems.Count);
+
+                    // Scans keep arriving: no new session is started in place of the unclosed one,
+                    // and no attempt is made on every scan.
+                    Assert.IsNull(j.EnsureSession("scan"));
+                    _clock.Now += TimeSpan.FromSeconds(31);
+                    Assert.IsNull(j.EnsureSession("scan"));
+                    Assert.AreEqual(1, Directory.GetDirectories(_root).Length, "no extra session folders");
                 }
 
-                Assert.IsNull(id);
-                Assert.IsNull(j.SessionId, "no half-open session");
-                Assert.AreEqual(-1, j.BindLogger("FLUKE,2625A", "Hydra2", null));
-                Assert.AreEqual(1, problems.Count);
+                // The lock is gone: after the back-off the same session continues.
+                _clock.Now += TimeSpan.FromSeconds(31);
+                Assert.AreEqual(Path.GetFileName(dir), j.EnsureSession("scan"));
+                Assert.AreEqual(1, Directory.GetDirectories(_root).Length);
             }
         }
     }

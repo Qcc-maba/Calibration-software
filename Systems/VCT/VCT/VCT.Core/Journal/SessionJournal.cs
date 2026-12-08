@@ -85,6 +85,16 @@ namespace Maba.VCT.Core.Journal
         private FileStream _events;
 
         private DateTimeOffset _lastSpaceCheck = DateTimeOffset.MinValue;
+
+        /// <summary>After the session files could not be opened, no new attempt before this.</summary>
+        private DateTimeOffset _openRetryAt = DateTimeOffset.MinValue;
+        private static readonly TimeSpan OpenRetryEvery = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// An unclosed session found at start-up whose files could not be opened. It is retried
+        /// instead of starting a new session, which would leave it behind (resume after a crash).
+        /// </summary>
+        private string _resumeDir;
         private readonly Dictionary<string, DateTimeOffset> _lastProblem = new Dictionary<string, DateTimeOffset>();
 
         public SessionJournal(string root, IJournalClock clock = null, Func<string, long?> freeBytes = null)
@@ -125,6 +135,8 @@ namespace Maba.VCT.Core.Journal
                 CloseFiles();
                 _state = null;
                 _sessionDir = null;
+                _resumeDir = null;
+                _openRetryAt = DateTimeOffset.MinValue;
 
                 if (!PrepareRoot())
                 {
@@ -133,19 +145,16 @@ namespace Maba.VCT.Core.Journal
 
                 foreach (var dir in Directory.GetDirectories(Root).OrderByDescending(d => Path.GetFileName(d), StringComparer.Ordinal))
                 {
-                    var state = Recover(dir);
+                    if (!TryRecover(dir, out var state))
+                    {
+                        // Unreadable now (locked, access denied): keep it for EnsureSession to retry.
+                        _resumeDir = dir;
+                        _openRetryAt = _clock.Now + OpenRetryEvery;
+                        return null;
+                    }
                     if (state != null && !state.Closed)
                     {
-                        _state = state;
-                        _sessionDir = dir;
-                        if (!TryOpenFiles())
-                        {
-                            _state = null;
-                            _sessionDir = null;
-                            return null;
-                        }
-                        WriteSnapshot();
-                        return state.SessionId;
+                        return Resume(dir, state);
                     }
                 }
                 return null;
@@ -161,9 +170,28 @@ namespace Maba.VCT.Core.Journal
                 {
                     return _state.SessionId;
                 }
+                if (_clock.Now < _openRetryAt)
+                {
+                    // The last attempt failed moments ago; a scan every few seconds must not retry each time.
+                    return null;
+                }
                 if (!PrepareRoot())
                 {
                     return null;
+                }
+
+                if (_resumeDir != null)
+                {
+                    if (!TryRecover(_resumeDir, out var resumed))
+                    {
+                        _openRetryAt = _clock.Now + OpenRetryEvery;
+                        return null;
+                    }
+                    if (resumed != null && !resumed.Closed)
+                    {
+                        return Resume(_resumeDir, resumed);
+                    }
+                    _resumeDir = null;
                 }
 
                 var now = _clock.Now;
@@ -190,11 +218,51 @@ namespace Maba.VCT.Core.Journal
                 {
                     _state = null;
                     _sessionDir = null;
+                    _openRetryAt = _clock.Now + OpenRetryEvery;
+                    // Nothing was written: remove the folder rather than leave one empty session per attempt.
+                    try { Directory.Delete(dir, true); } catch { }
                     return null;
                 }
                 AppendEventLocked("SessionStarted", new JObject { ["schema"] = SchemaVersion, ["reason"] = reason });
                 return _state.SessionId;
             }
+        }
+
+        /// <summary>
+        /// Recovers a session folder. False (reported) when it cannot be read now; true with a null
+        /// state when the folder holds no session.
+        /// </summary>
+        private bool TryRecover(string dir, out SessionState state)
+        {
+            try
+            {
+                state = Recover(dir);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Report("write", "Cannot read the open session in " + dir + ": " + ex.Message);
+                state = null;
+                return false;
+            }
+        }
+
+        /// <summary>Continues an unclosed session. Null (and retried later) when its files cannot be opened.</summary>
+        private string Resume(string dir, SessionState state)
+        {
+            _state = state;
+            _sessionDir = dir;
+            if (!TryOpenFiles())
+            {
+                _state = null;
+                _sessionDir = null;
+                _resumeDir = dir;
+                _openRetryAt = _clock.Now + OpenRetryEvery;
+                return null;
+            }
+            _resumeDir = null;
+            WriteSnapshot();
+            return state.SessionId;
         }
 
         /// <summary>Closes the open session. Its files stay until the server confirms it has them.</summary>
