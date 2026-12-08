@@ -133,11 +133,29 @@ if (-not $env:REMOTE_DATABASE_URL) {
     machine could sign in as anyone on all of them. Instead each station makes its own on first
     launch and keeps it in the launching user's profile, which only that user can read and which an
     upgrade does not touch. Deleting the file signs everyone on this station out; that is all.  #>
-function Get-StaffSessionSecret([string]$Path) {
-    if (Test-Path -LiteralPath $Path) {
-        $existing = (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop).Trim()
-        if ($existing.Length -ge 32) { return @{ Value = $existing; Created = $false } }
+function Read-StaffSessionSecret([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    <#  ReadAllText, not Get-Content -Raw: on PS 5.1 that returns $null for a 0-byte file (a power cut
+        mid-write), even cast to [string], and the .Trim() then threw on every later launch instead of
+        regenerating the key (PR #106 review; measured). A file another launch is still writing is
+        locked, so retry briefly before giving up.  #>
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            $existing = [IO.File]::ReadAllText($Path).Trim()
+            break
+        }
+        catch [System.IO.IOException] {
+            if ($attempt -ge 15) { throw }
+            Start-Sleep -Milliseconds 200
+        }
     }
+    if ($existing.Length -ge 32) { return $existing }
+    return $null
+}
+
+function Get-StaffSessionSecret([string]$Path) {
+    $existing = Read-StaffSessionSecret $Path
+    if ($existing) { return @{ Value = $existing; Created = $false } }
 
     $bytes = New-Object byte[] 48
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -146,13 +164,39 @@ function Get-StaffSessionSecret([string]$Path) {
 
     $dir = Split-Path -Parent $Path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    Set-Content -LiteralPath $Path -Value $value -Encoding ascii -NoNewline -ErrorAction Stop
+
+    if (Test-Path -LiteralPath $Path) {
+        # The file is there but unusable (empty, truncated): replace it.
+        [IO.File]::WriteAllText($Path, $value, [Text.Encoding]::ASCII)
+        return @{ Value = $value; Created = $true }
+    }
+
+    # First launch: create-new, so that when two launches race, the second reads the first one's key
+    # instead of overwriting the key the running node already holds (PR #106 review).
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    }
+    catch [System.IO.IOException] {
+        $winner = Read-StaffSessionSecret $Path
+        if ($winner) { return @{ Value = $winner; Created = $false } }
+        throw
+    }
+    try {
+        $data = [Text.Encoding]::ASCII.GetBytes($value)
+        $stream.Write($data, 0, $data.Length)
+    }
+    finally { $stream.Dispose() }
     return @{ Value = $value; Created = $true }
 }
 
 if (-not $env:STAFF_SESSION_SECRET) {
-    $secretFile = Join-Path $env:LOCALAPPDATA 'MabaCalibration\staff-session-secret'
+    $secretFile = '(unresolved)'
     try {
+        # Inside the try: a stripped environment without LOCALAPPDATA must still log why it stopped.
+        $profileDir = $env:LOCALAPPDATA
+        if (-not $profileDir) { $profileDir = [Environment]::GetFolderPath('LocalApplicationData') }
+        if (-not $profileDir) { throw 'no LOCALAPPDATA for this user' }
+        $secretFile = Join-Path $profileDir 'MabaCalibration\staff-session-secret'
         $secret = Get-StaffSessionSecret $secretFile
         $env:STAFF_SESSION_SECRET = $secret.Value
         # The value itself is never logged.
