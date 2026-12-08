@@ -911,6 +911,7 @@ namespace Maba.VCT.Core
         /// </summary>
         internal Journal.SessionJournal StartJournal(string root)
         {
+            DisposeJournal();
             try
             {
                 var journal = new Journal.SessionJournal(root);
@@ -1374,6 +1375,24 @@ namespace Maba.VCT.Core
             }
 
             #endregion
+
+            // MBA-1012: release the session files, so a Start in the same process can reopen them
+            // (they are held for append with FileShare.Read). The session itself stays open.
+            DisposeJournal();
+        }
+
+        private void DisposeJournal()
+        {
+            var journal = MainEventsBus.Journal;
+            MainEventsBus.Journal = null;
+            try
+            {
+                journal?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Dispose: {0}", ex.Message);
+            }
         }
 
         private DeviceSettings Lookup4Settings(string name)

@@ -106,6 +106,107 @@ namespace Maba.VCT.Core.Tests
 
                 var bound = Events(journal, "LoggerBound").Single();
                 Assert.AreEqual("FLUKE,2625A", (string)bound["data"]["serial"]);
+                Assert.AreEqual("Hydra2", (string)bound["data"]["family"], "the same family name as the ScanConfig");
+            }
+        }
+
+        [TestMethod]
+        public void HydraReinit_StartsANewEpoch_EvenWhenTheClockReadFails()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                var po = new PrivateObject(bl);
+                po.Invoke("OnCreateStates");
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+                int epochsBefore = Events(journal, "ClockOffset").Count(e => (bool)e["data"]["newEpoch"]);
+
+                // Re-init: the logger clock is set back; no clock read follows (or it fails).
+                po.Invoke("OnCreateStates");
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,52,10,9,29,26,23.5,23.6,0,0,0\r\n"));
+
+                Assert.AreEqual(2, Samples(journal).Count, "the first scan after the re-init is older on the logger clock, and still journaled");
+                var epochs = Events(journal, "ClockOffset").Where(e => (bool)e["data"]["newEpoch"]).ToList();
+                Assert.AreEqual(epochsBefore + 1, epochs.Count, "one epoch per init");
+                Assert.AreEqual(JTokenType.Null, epochs.Last()["data"]["offsetSec"].Type, "offset not measured yet");
+                Assert.AreNotEqual((long)Samples(journal)[0][2], (long)Samples(journal)[1][2], "the two scans are in different epochs");
+            }
+        }
+
+        [TestMethod]
+        public void HydraChannelListChangedBeforeTheReinit_ScanIsJournaledWithTheProgrammedList()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                var po = new PrivateObject(bl);
+                po.Invoke("OnCreateStates");
+                int programmedVer = (int)Events(journal, "ScanConfig").Last()["data"]["ver"];
+
+                // A new channel list reaches the settings; the logger still scans 1, 2 until its re-init.
+                HardwareBL_Settings._settings.Hydra2type.Channels = new List<int> { 3, 4, 5 };
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+
+                var sample = Samples(journal).Single();
+                Assert.AreEqual(programmedVer, (int)sample[5]);
+                Assert.AreEqual("[23.3,23.4]", sample[6].ToString(Newtonsoft.Json.Formatting.None));
+                Assert.AreEqual(0, ((JObject)sample[7]).Count, "no channel reported missing");
+            }
+        }
+
+        [TestMethod]
+        public void HydraSensorAssociationChanged_LaterScansNameTheNewSensor()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                var po = new PrivateObject(bl);
+                po.Invoke("OnCreateStates");
+                int before = (int)Events(journal, "ScanConfig").Last()["data"]["ver"];
+
+                // A SensorsAssociation with the same channels: no re-init. Set without the event,
+                // which would also start a certificate load from the database.
+                new PrivateObject(HardwareBL_Settings._settings.Hydra2type)
+                    .SetField("_channelMasters", ChannelMasterMap.Empty.With(new[] { 1 }, "31-98", false));
+                po.Invoke("JournalScanConfigNow");
+
+                var config = Events(journal, "ScanConfig").Last();
+                Assert.AreNotEqual(before, (int)config["data"]["ver"]);
+                Assert.AreEqual("31-98", (string)config["data"]["config"]["channels"][0]["sensor"]);
+
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+                Assert.AreEqual((int)config["data"]["ver"], (int)Samples(journal).Single()[5]);
+            }
+        }
+
+        [TestMethod]
+        public void ServerCoreStop_ReleasesTheSessionFiles_SoAStartCanReopenThem()
+        {
+            string id;
+            using (var first = new SessionJournal(_root))
+            {
+                id = first.EnsureSession("before restart");
+            }
+
+            var core = new ServerCore();
+            core.StartJournal(_root);
+            core.Stop();
+            Assert.IsNull(core.MainEventsBus.Journal);
+
+            var again = core.StartJournal(_root);
+            try
+            {
+                Assert.IsNotNull(again);
+                Assert.AreEqual(id, again.SessionId);
+                Assert.IsTrue(again.AppendEvent("Marker", new JObject()) > 0, "the reopened session is writable");
+            }
+            finally
+            {
+                again?.Dispose();
             }
         }
 

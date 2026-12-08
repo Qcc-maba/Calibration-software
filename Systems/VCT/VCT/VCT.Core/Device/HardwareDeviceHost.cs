@@ -476,10 +476,10 @@ namespace Maba.VCT.Core.Device
             {
                 var previous = System.Threading.Volatile.Read(ref _lastKnownLoggerId);
                 System.Threading.Volatile.Write(ref _lastKnownLoggerId, value);
-                if (value != previous && !string.IsNullOrEmpty(value) && _journalLoggerRef >= 0)
+                if (value != previous && !string.IsNullOrEmpty(value))
                 {
                     // MBA-1012: the journal learns the logger's MABA id (LoggerBound).
-                    MainEventsBus?.Journal?.BindLogger(SN, JournalFamily, value);
+                    JournalLoggerId(value);
                 }
             }
         }
@@ -492,12 +492,37 @@ namespace Maba.VCT.Core.Device
             journal writes it to disk BEFORE the scan is broadcast. With no journal on the bus
             (tests, GUIMonitor) every call does nothing. */
 
+        private readonly object _journalLock = new object();
         private int _journalLoggerRef = -1;
         private string _journalSessionId;
 
-        private string JournalFamily => BL?.GetType().Name;
+        // The family name the BLs write into ScanConfig ("Hydra2", "Daq9600"), not the class name.
+        private string JournalFamily => BL?.SettingsFamily;
 
-        /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is no journal.</summary>
+        /// <summary>
+        /// Runs one journal call under the host's journal lock and never lets it throw: these run on
+        /// the poll thread, the WebSocket thread and the certificate load, and a journal problem must
+        /// not stop a scan from being broadcast or an init from finishing.
+        /// </summary>
+        private T JournalGuarded<T>(Func<Journal.SessionJournal, T> call, T fallback)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null) return fallback;
+            try
+            {
+                lock (_journalLock)
+                {
+                    return call(journal);
+                }
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} journal call failed: {1}", SN, ex.Message);
+                return fallback;
+            }
+        }
+
+        /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is none. Call under _journalLock.</summary>
         private int JournalLoggerRef(Journal.SessionJournal journal)
         {
             var sessionId = journal.EnsureSession("scan");
@@ -517,30 +542,49 @@ namespace Maba.VCT.Core.Device
             return _journalLoggerRef;
         }
 
+        /// <summary>The logger's MABA id became known: LoggerBound, when the logger is already in the session.</summary>
+        private void JournalLoggerId(string mabaId)
+        {
+            JournalGuarded(journal =>
+            {
+                if (_journalLoggerRef >= 0) journal.BindLogger(SN, JournalFamily, mabaId);
+                return true;
+            }, false);
+        }
+
         /// <summary>What the BL programmed into the logger: channel order, sensor per channel, interval ...</summary>
         public void JournalScanConfig(Newtonsoft.Json.Linq.JObject config)
         {
-            var journal = MainEventsBus?.Journal;
-            if (journal == null) return;
-            int r = JournalLoggerRef(journal);
-            if (r >= 0) journal.RecordScanConfig(r, config);
+            JournalGuarded(journal =>
+            {
+                int r = JournalLoggerRef(journal);
+                if (r >= 0) journal.RecordScanConfig(r, config);
+                return true;
+            }, false);
         }
 
-        /// <summary>PC clock minus logger clock, just measured. <paramref name="newEpoch"/>: the logger's clock was just set.</summary>
-        public void JournalClockOffset(double pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch)
+        /// <summary>
+        /// PC clock minus logger clock, just measured (null: not measured yet). <paramref name="newEpoch"/>:
+        /// the logger's clock is being set, so later scan times are not comparable with earlier ones.
+        /// </summary>
+        public void JournalClockOffset(double? pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch)
         {
-            var journal = MainEventsBus?.Journal;
-            if (journal == null) return;
-            int r = JournalLoggerRef(journal);
-            if (r >= 0) journal.RecordClockOffset(r, pcMinusLoggerSeconds, measuredAtPc, newEpoch);
+            JournalGuarded(journal =>
+            {
+                int r = JournalLoggerRef(journal);
+                if (r >= 0) journal.RecordClockOffset(r, pcMinusLoggerSeconds, measuredAtPc, newEpoch);
+                return true;
+            }, false);
         }
 
         /// <summary>The correction rows a sensor's readings are corrected with.</summary>
         public void JournalCertificate(string sensor, Newtonsoft.Json.Linq.JToken certificate)
         {
-            var journal = MainEventsBus?.Journal;
-            if (journal == null) return;
-            if (JournalLoggerRef(journal) >= 0) journal.RecordCertificate(sensor, certificate);
+            JournalGuarded(journal =>
+            {
+                if (JournalLoggerRef(journal) >= 0) journal.RecordCertificate(sensor, certificate);
+                return true;
+            }, false);
         }
 
         /// <summary>
@@ -551,22 +595,25 @@ namespace Maba.VCT.Core.Device
         public bool JournalScan(DateTime? loggerTime, DateTime? pcTime, System.Collections.Generic.IList<double?> raw,
             System.Collections.Generic.IDictionary<int, string> flags)
         {
-            var journal = MainEventsBus?.Journal;
-            if (journal == null) return false;
-            int r = JournalLoggerRef(journal);
-            return r >= 0 && journal.RecordScan(r, loggerTime, pcTime, raw, flags);
+            return JournalGuarded(journal =>
+            {
+                int r = JournalLoggerRef(journal);
+                return r >= 0 && journal.RecordScan(r, loggerTime, pcTime, raw, flags);
+            }, false);
         }
 
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
         public void JournalEvent(string type, Newtonsoft.Json.Linq.JObject data = null)
         {
-            var journal = MainEventsBus?.Journal;
-            if (journal == null) return;
-            int r = JournalLoggerRef(journal);
-            if (r < 0) return;
-            data = data ?? new Newtonsoft.Json.Linq.JObject();
-            data["logger"] = r;
-            journal.AppendEvent(type, data);
+            JournalGuarded(journal =>
+            {
+                int r = JournalLoggerRef(journal);
+                if (r < 0) return false;
+                data = data ?? new Newtonsoft.Json.Linq.JObject();
+                data["logger"] = r;
+                journal.AppendEvent(type, data);
+                return true;
+            }, false);
         }
 
         #endregion

@@ -37,7 +37,7 @@ namespace Maba.VCT.Core.Journal
         public readonly Dictionary<int, int> CurrentConfig = new Dictionary<int, int>();
         /// <summary>loggerRef → seq of its latest ClockOffset (its clock epoch).</summary>
         public readonly Dictionary<int, long> CurrentEpoch = new Dictionary<int, long>();
-        /// <summary>loggerRef → offset of its current epoch, logger minus PC, seconds.</summary>
+        /// <summary>loggerRef → offset of its current epoch, PC minus logger, seconds (PC time = logger time + offset). Absent until measured.</summary>
         public readonly Dictionary<int, double> CurrentOffset = new Dictionary<int, double>();
         /// <summary>loggerRef → newest logger time journaled in its current epoch (duplicate check).</summary>
         public readonly Dictionary<int, DateTime> LastLoggerTime = new Dictionary<int, DateTime>();
@@ -78,7 +78,9 @@ namespace Maba.VCT.Core.Journal
                 case "ClockOffset":
                 {
                     int r = (int)data["logger"];
-                    CurrentOffset[r] = (double)data["offsetSec"];
+                    var offset = (double?)data["offsetSec"];
+                    if (offset.HasValue) CurrentOffset[r] = offset.Value;
+                    else CurrentOffset.Remove(r);
                     if ((bool?)data["newEpoch"] ?? true)
                     {
                         // Logger times of a new epoch are not comparable with the old ones: each init
@@ -112,7 +114,8 @@ namespace Maba.VCT.Core.Journal
                     if (CurrentEpoch.TryGetValue(l.Ref, out epoch))
                     {
                         j["epoch"] = epoch;
-                        j["offsetSec"] = CurrentOffset[l.Ref];
+                        double offset;
+                        j["offsetSec"] = CurrentOffset.TryGetValue(l.Ref, out offset) ? new JValue(offset) : JValue.CreateNull();
                     }
                     return j;
                 })),

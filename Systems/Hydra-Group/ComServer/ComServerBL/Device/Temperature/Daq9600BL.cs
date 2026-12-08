@@ -442,7 +442,15 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// <summary>One sweep to the clients, channel by channel (see the class remarks).</summary>
         private void Broadcast(List<int> scan, List<double> values)
         {
-            JournalSweep(scan, values);
+            try
+            {
+                JournalSweep(scan, values);
+            }
+            catch (Exception ex)
+            {
+                // MBA-1012: the journal never stops a sweep from reaching the clients.
+                Libs.Trace.Tracer.Info("[Journal] DAQ-9600 sweep not journaled: {0}", ex.Message);
+            }
 
             var family = settings.Daq9600;
             var sensors = family.ChannelMasters ?? ChannelMasterMap.Empty;

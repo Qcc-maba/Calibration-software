@@ -437,5 +437,39 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(JournalLine.Verify(""));
             Assert.IsNull(JournalLine.Verify("garbage"));
         }
+
+        [TestMethod]
+        public void OpenLatest_FilesCannotBeOpenedForWriting_ReportsAndLeavesNoSessionOpen()
+        {
+            string dir;
+            using (var first = NewJournal())
+            {
+                StartWithLogger(first);
+                dir = Path.Combine(_root, first.SessionId);
+            }
+
+            var problems = new List<string>();
+            // Another process holds the file for reading and refuses writers.
+            using (new FileStream(Path.Combine(dir, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var j = NewJournal())
+            {
+                j.StorageProblem += (kind, message) => problems.Add(kind);
+
+                string id = null;
+                try
+                {
+                    id = j.OpenLatest();
+                }
+                catch (Exception ex)
+                {
+                    Assert.Fail("OpenLatest threw " + ex.GetType().Name + ": " + ex.Message);
+                }
+
+                Assert.IsNull(id);
+                Assert.IsNull(j.SessionId, "no half-open session");
+                Assert.AreEqual(-1, j.BindLogger("FLUKE,2625A", "Hydra2", null));
+                Assert.AreEqual(1, problems.Count);
+            }
+        }
     }
 }

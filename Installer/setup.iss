@@ -809,16 +809,22 @@ begin
       ExpandConstant('{cmd}'),
       '/c fsutil reparsepoint query "' + ExpandConstant('{commonappdata}\MABA') + '" >nul 2>&1 && rmdir "' +
       ExpandConstant('{commonappdata}\MABA') + '"');
+    { The journal refuses a link as its folder, so one at Sessions would keep it off for good. }
+    RunAndLog('Remove a link in place of the session journal folder',
+      ExpandConstant('{cmd}'),
+      '/c fsutil reparsepoint query "' + ExpandConstant('{commonappdata}\MABA\Sessions') + '" >nul 2>&1 && rmdir "' +
+      ExpandConstant('{commonappdata}\MABA\Sessions') + '"');
     ForceDirectories(ExpandConstant('{commonappdata}\MABA\Sessions'));
+    { /L: a link deeper in the tree has its own permissions changed, never its target's. }
     RunAndLog('Own the MABA data folder',
       'icacls.exe',
-      '"' + ExpandConstant('{commonappdata}\MABA') + '" /setowner *S-1-5-32-544 /T /C');
+      '"' + ExpandConstant('{commonappdata}\MABA') + '" /setowner *S-1-5-32-544 /T /C /L');
     RunAndLog('Reset the MABA data folder permissions',
       'icacls.exe',
-      '"' + ExpandConstant('{commonappdata}\MABA') + '" /reset /T /C');
+      '"' + ExpandConstant('{commonappdata}\MABA') + '" /reset /T /C /L');
     RunAndLog('Set the MABA data folder permissions',
       'icacls.exe',
-      '"' + ExpandConstant('{commonappdata}\MABA') + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C');
+      '"' + ExpandConstant('{commonappdata}\MABA') + '" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C /L');
 
     // Step 1: Verify critical files exist
     SetInstallStatus('Verifying installed files...', 20);

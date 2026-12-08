@@ -138,7 +138,12 @@ namespace Maba.VCT.Core.Journal
                     {
                         _state = state;
                         _sessionDir = dir;
-                        OpenFiles();
+                        if (!TryOpenFiles())
+                        {
+                            _state = null;
+                            _sessionDir = null;
+                            return null;
+                        }
                         WriteSnapshot();
                         return state.SessionId;
                     }
@@ -181,7 +186,12 @@ namespace Maba.VCT.Core.Journal
 
                 _sessionDir = dir;
                 _state = new SessionState { SessionId = Path.GetFileName(dir) };
-                OpenFiles();
+                if (!TryOpenFiles())
+                {
+                    _state = null;
+                    _sessionDir = null;
+                    return null;
+                }
                 AppendEventLocked("SessionStarted", new JObject { ["schema"] = SchemaVersion, ["reason"] = reason });
                 return _state.SessionId;
             }
@@ -263,9 +273,10 @@ namespace Maba.VCT.Core.Journal
         /// <paramref name="newEpoch"/> (the logger's clock was just set, at its init) it starts a new
         /// clock epoch: scan times are only comparable within one epoch, because setting the clock
         /// moves it by up to 59 s backwards. A re-measure of an unchanged clock keeps the epoch.
-        /// Returns the event's seq.
+        /// A null offset starts the epoch before the clock could be read (the read may fail); the
+        /// offset follows, in the same epoch, once it is measured. Returns the event's seq.
         /// </summary>
-        public long RecordClockOffset(int loggerRef, double pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch = true)
+        public long RecordClockOffset(int loggerRef, double? pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch = true)
         {
             lock (_lock)
             {
@@ -273,7 +284,7 @@ namespace Maba.VCT.Core.Journal
                 var data = new JObject
                 {
                     ["logger"] = loggerRef,
-                    ["offsetSec"] = pcMinusLoggerSeconds,
+                    ["offsetSec"] = pcMinusLoggerSeconds.HasValue ? new JValue(pcMinusLoggerSeconds.Value) : JValue.CreateNull(),
                     ["measuredAtPc"] = measuredAtPc.ToString(TimeFormat, CultureInfo.InvariantCulture),
                     ["newEpoch"] = newEpoch,
                 };
@@ -485,6 +496,25 @@ namespace Maba.VCT.Core.Journal
         {
             if (time.HasValue) w.WriteValue(time.Value.ToString(TimeFormat, CultureInfo.InvariantCulture));
             else w.WriteNull();
+        }
+
+        /// <summary>
+        /// <see cref="OpenFiles"/> that reports instead of throwing: it runs on the measurement path
+        /// (the first scan starts a session), which a journal problem must never stop.
+        /// </summary>
+        private bool TryOpenFiles()
+        {
+            try
+            {
+                OpenFiles();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                CloseFiles();
+                Report("write", "Cannot open the session files in " + _sessionDir + ": " + ex.Message);
+                return false;
+            }
         }
 
         private void OpenFiles()
