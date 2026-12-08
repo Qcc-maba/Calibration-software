@@ -148,15 +148,19 @@ BEGIN TRY
         CONCAT(@Sb, N', +', @Nb1 - @Nb0), IIF(@Sb = N'car2@D1' AND @Nb1 = @Nb0, N'PASS', N'FAIL'));
 
     /* 8. ...and the old car's call first: back on no car, then the new car adopts that row. */
+    /*    The procedure cannot see the next call, so C is told "unassigned" once here (header,
+          rule 7); the app avoids it by sending the gaining car's call first (test 7). */
     SET @Ids = CAST(@C AS NVARCHAR(10));
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = @Ids, @Note = NULL, @CarId = @Car1, @LoggedInUserEmail = @Email;
+    EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc0 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = N'', @Note = NULL, @CarId = @Car1, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
     SET @Ids = CONCAT(@B, N', ', @C);   /* spaces are allowed */
     EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = @Ids, @Note = NULL, @CarId = @Car2, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sb OUTPUT, @w = @Wp, @cal = @B, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
     EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sc OUTPUT, @w = @Wp, @cal = @C, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
-    INSERT @Out VALUES (N'8 moved car1 -> car2 on D1, car1 call first (B stays)', N'B car2@D1, C car2@D1',
-        CONCAT(N'B ', @Sb, N', C ', @Sc), IIF(@Sb = N'car2@D1' AND @Sc = N'car2@D1', N'PASS', N'FAIL'));
+    EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc1 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;
+    INSERT @Out VALUES (N'8 moved car1 -> car2 on D1, car1 call first (B stays): C told once (known, rule 7)', N'B car2@D1, C car2@D1, C +1',
+        CONCAT(N'B ', @Sb, N', C ', @Sc, N', C +', @Nc1 - @Nc0), IIF(@Sb = N'car2@D1' AND @Sc = N'car2@D1' AND @Nc1 = @Nc0 + 1, N'PASS', N'FAIL'));
 
     /* 9. Moved from a car to no car, the car call first and the no-car call after (decision 3). */
     EXEC sys.sp_executesql @Unassigned, N'@n INT OUTPUT, @w INT, @cal INT, @t INT', @n = @Nc0 OUTPUT, @w = @Wp, @cal = @C, @t = @CancelType;

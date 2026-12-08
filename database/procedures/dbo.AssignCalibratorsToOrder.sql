@@ -49,6 +49,11 @@
 --      the same day (car call: moved to another car), or anywhere on the order (no-car call:
 --      a legacy no-car row next to a car row). A save that removes nobody notifies nobody.
 --      Someone unticked entirely is notified twice (car-day, then order): accepted.
+--      A move between cars on one day is silent only when the NEW car's call runs first. If the
+--      old car's call runs first and it was their last row, rule 5 puts them on no car and they
+--      are notified; the new car's call then adopts the row (test 8 pins this). The procedure
+--      cannot see the next call; the app avoids it by sending the calls for cars that gain
+--      someone before those for cars that lose someone.
 --   8. With the flag, an empty or NULL list means "nobody". A list holding anything but ids,
 --      commas and spaces, or an empty piece, is refused (51000): every name not listed is
 --      removed in this mode, so a garbled list must not get through. A car call needs a date.
