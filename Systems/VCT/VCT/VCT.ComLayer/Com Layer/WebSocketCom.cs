@@ -16,7 +16,6 @@ namespace Maba.VCT.ComLayer.Com_Layer
         #region properties
         public string Title { get; set; }
         public DateTime CreationTime { get; set; }
-        public bool ReceiveFlag = true;
         #endregion
 
         #region WebSocket members
@@ -72,13 +71,29 @@ namespace Maba.VCT.ComLayer.Com_Layer
             same scan (one per sensor), or an alert arriving with a reading, threw
             InvalidOperationException. The exception went only to the console and the line was lost.
             The queue also keeps lines in the order they were sent, which the journal feed relies on. */
-        private readonly Queue<ArraySegment<byte>> _sendQueue = new Queue<ArraySegment<byte>>();
+        private readonly Queue<byte[]> _sendQueue = new Queue<byte[]>();
         private readonly object _sendQueueLock = new object();
         private Task _sendDrain = Task.CompletedTask;
         private bool _sendDraining;
+        private int _layerClosedRaised;
 
-        /// <summary>How long one SendAsync may take before the line is given up on.</summary>
+        /// <summary>
+        /// How long one SendAsync may take. Expiry is a DISCONNECT, not a skipped line: cancelling a
+        /// pending SendAsync aborts the HttpListener socket, so the client is closed and
+        /// <see cref="LayerClosed"/> raised. A browser that reads nothing for this long is gone or
+        /// hung; it reconnects and the journal feed resumes from its last seq.
+        /// </summary>
         internal TimeSpan SendTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Lines waiting for one client. Above this the client is not keeping up (each send finishes,
+        /// but slower than lines arrive) and is disconnected instead of growing memory and falling
+        /// further behind live.
+        /// </summary>
+        internal int MaxQueuedSends { get; set; } = 5000;
+
+        /// <summary>Largest incoming message accepted; a longer one closes the socket with MessageTooBig.</summary>
+        internal int MaxMessageBytes { get; set; } = 1024 * 1024;
 
         /// <summary>Completes when every send queued so far has been attempted. For tests and shutdown.</summary>
         internal Task SendsIdle
@@ -90,24 +105,35 @@ namespace Maba.VCT.ComLayer.Com_Layer
         {
             if (WebSocket == null || WebSocket.State != WebSocketState.Open)
             {
-                Console.WriteLine($"[WS Send] SKIP - socket not open (state={WebSocket?.State})");
+                LogLine("[WS Send] SKIP - socket not open (state=" + WebSocket?.State + ")");
                 return;
             }
 
-            /*  Every frame the server sends is printed, the mirror of the [WS RX] line in
-                RunReceiveLoopAsync. Without this only one direction was visible, so a
-                silent graph could not be told apart from a graph that was never sent
-                anything - the first question asked whenever readings do not appear. */
-            LogFrame("TX", Encoding.UTF8.GetString(b, offset, count));
+            // Copied: the send now happens later, and a caller may reuse its buffer once this returns.
+            var copy = new byte[count];
+            Buffer.BlockCopy(b, offset, copy, 0, count);
 
+            bool overflow = false;
             lock (_sendQueueLock)
             {
-                _sendQueue.Enqueue(new ArraySegment<byte>(b, offset, count));
-                if (!_sendDraining)
+                if (_sendQueue.Count >= MaxQueuedSends)
                 {
-                    _sendDraining = true;
-                    _sendDrain = Task.Run(DrainSendQueueAsync);
+                    overflow = true;
                 }
+                else
+                {
+                    _sendQueue.Enqueue(copy);
+                    if (!_sendDraining)
+                    {
+                        _sendDraining = true;
+                        _sendDrain = Task.Run(DrainSendQueueAsync);
+                    }
+                }
+            }
+
+            if (overflow)
+            {
+                Disconnect("client is not keeping up (" + MaxQueuedSends + " lines queued)");
             }
         }
 
@@ -115,7 +141,7 @@ namespace Maba.VCT.ComLayer.Com_Layer
         {
             while (true)
             {
-                ArraySegment<byte> next;
+                byte[] next;
                 lock (_sendQueueLock)
                 {
                     if (_sendQueue.Count == 0)
@@ -132,11 +158,18 @@ namespace Maba.VCT.ComLayer.Com_Layer
                     continue;
                 }
 
+                /*  Every frame the server sends is printed, the mirror of the [WS RX] line in
+                    RunReceiveLoopAsync. Without this only one direction was visible, so a
+                    silent graph could not be told apart from a graph that was never sent
+                    anything - the first question asked whenever readings do not appear.
+                    Logged here, by the one drain, so the log order is the wire order. */
+                LogFrame("TX", Encoding.UTF8.GetString(next));
+
                 try
                 {
                     using (var timeout = new CancellationTokenSource(SendTimeout))
                     {
-                        await WebSocket.SendAsync(next, WebSocketMessageType.Text, true, timeout.Token)
+                        await WebSocket.SendAsync(new ArraySegment<byte>(next), WebSocketMessageType.Text, true, timeout.Token)
                             .ConfigureAwait(false);
                     }
                     LastTX_Time = DateTime.Now;
@@ -144,8 +177,29 @@ namespace Maba.VCT.ComLayer.Com_Layer
                 catch (Exception ex)
                 {
                     LogLine("[WS Send] ERROR: " + ex.GetType().Name + ": " + ex.Message);
+                    if (WebSocket == null || WebSocket.State != WebSocketState.Open)
+                    {
+                        // A cancelled (timed-out) send aborts the socket; tell the host now.
+                        Disconnect("send failed and the socket is " + WebSocket?.State);
+                    }
                 }
             }
+        }
+
+        /// <summary>Aborts the socket, drops what is queued and raises <see cref="LayerClosed"/> once.</summary>
+        private void Disconnect(string reason)
+        {
+            LogLine("[WS] Disconnecting client - " + reason);
+            try
+            {
+                WebSocket?.Abort();
+            }
+            catch (Exception ex)
+            {
+                Tracer.Info("[WS] Abort: {0}", ex.Message);
+            }
+            DropQueuedSends(0, reason);
+            Close();
         }
 
         /// <summary>Empties the queue once the socket is gone; nothing queued can be delivered any more.</summary>
@@ -216,49 +270,6 @@ namespace Maba.VCT.ComLayer.Com_Layer
         }
 
 
-        /// <summary>
-        /// Polls one incoming frame (legacy). Prefer <see cref="RunReceiveLoopAsync"/> so client messages are processed immediately.
-        /// </summary>
-        public async void WebSoketDataReceived()
-        {
-            try
-            {
-                if (IsConnected && ReceiveFlag)
-                {
-                    ReceiveFlag = false;
-                    WebSocketReceiveResult result = await WebSocket.ReceiveAsync(
-                               new ArraySegment<byte>(_Buffer), CancellationToken.None);
-                    if (result.Count > 0)
-                    {
-                        LastRX_Time = DateTime.Now;
-
-                        if (result.MessageType == WebSocketMessageType.Close)
-                        {
-                            Console.WriteLine("[WS RX] Client requested close");
-                            await WebSocket.CloseAsync(WebSocketCloseStatus.NormalClosure,
-                                "Closing", CancellationToken.None);
-                            Close();
-                        }
-                        else
-                        {
-                            var message = Encoding.UTF8.GetString(_Buffer, 0, result.Count);
-                            Console.WriteLine($"[WS RX] {message}");
-                            if (DataReceived != null)
-                            {
-                                DataReceived(this, new DataReceivedEventArgs(message));
-                            }
-                        }
-                    }
-                    ReceiveFlag = true;
-                }
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine($"[WS RX] ERROR: {e.Message}");
-                Close();
-            }
-        }
-
         /// <summary>Reads WebSocket text frames until close/cancel and raises <see cref="DataReceived"/> for each message.</summary>
         public async Task RunReceiveLoopAsync(CancellationToken cancellationToken = default)
         {
@@ -319,10 +330,28 @@ namespace Maba.VCT.ComLayer.Com_Layer
                             edge into two replacement characters. */
                         var bytes = new MemoryStream();
                         WebSocketReceiveResult r = result;
+                        bool incomplete = false;
                         while (true)
                         {
                             if (r.Count > 0)
                             {
+                                if (bytes.Length + r.Count > MaxMessageBytes)
+                                {
+                                    LogLine("[WS RX] Message over " + MaxMessageBytes + " bytes - closing the socket (MessageTooBig).");
+                                    try
+                                    {
+                                        await WebSocket.CloseAsync(
+                                            WebSocketCloseStatus.MessageTooBig,
+                                            "Message too big",
+                                            CancellationToken.None).ConfigureAwait(false);
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        Tracer.Info("[WS] CloseAsync (too big): {0}", ex.Message);
+                                    }
+                                    Close();
+                                    return;
+                                }
                                 bytes.Write(_Buffer, 0, r.Count);
                             }
 
@@ -359,9 +388,15 @@ namespace Maba.VCT.ComLayer.Com_Layer
 
                             if (r.MessageType != WebSocketMessageType.Text)
                             {
-                                Console.WriteLine($"[WS RX] Non-text continuation (type={r.MessageType}) — dropping partial message.");
+                                LogLine("[WS RX] Non-text continuation (type=" + r.MessageType + ") - dropping partial message.");
+                                incomplete = true;
                                 break;
                             }
+                        }
+
+                        if (incomplete)
+                        {
+                            continue;
                         }
 
                         var message = Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length);
@@ -379,17 +414,16 @@ namespace Maba.VCT.ComLayer.Com_Layer
             }
             finally
             {
-                if (WebSocket != null &&
-                    (WebSocket.State == WebSocketState.Open || WebSocket.State == WebSocketState.CloseReceived))
+                /*  Always: an Aborted socket (a timed-out send, a network drop) used to skip this,
+                    so LayerClosed never fired and the host never ran OnDisconnection.
+                    Close() raises LayerClosed only once. */
+                try
                 {
-                    try
-                    {
-                        Close();
-                    }
-                    catch (Exception ex)
-                    {
-                        Tracer.Info("[WS] Close in RunReceiveLoopAsync finally: {0}", ex.Message);
-                    }
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    Tracer.Info("[WS] Close in RunReceiveLoopAsync finally: {0}", ex.Message);
                 }
             }
         }
@@ -430,6 +464,10 @@ namespace Maba.VCT.ComLayer.Com_Layer
             catch (Exception ex)
             {
                 Console.WriteLine($"[WS Close] ERROR: {ex.Message}");
+            }
+            if (Interlocked.Exchange(ref _layerClosedRaised, 1) != 0)
+            {
+                return;
             }
             try
             {
