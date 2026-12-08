@@ -237,6 +237,7 @@ namespace Maba.VCT.Core.Device
         }
         public void Timer()
         {
+            JournalFlushHeld();
             if (Sessions != null)
             {
                 for (int i = 0; i < Sessions.Length; i++)
@@ -547,8 +548,14 @@ namespace Maba.VCT.Core.Device
             held here in order and written as soon as a session opens, before the record that opened
             it. Kept in memory only, so a crash inside that window still loses them; capped so a disk
             that never comes back does not grow the service without limit. */
-        private readonly System.Collections.Generic.Queue<Func<Journal.SessionJournal, int, bool>> _journalBacklog =
-            new System.Collections.Generic.Queue<Func<Journal.SessionJournal, int, bool>>();
+        private sealed class HeldRecord
+        {
+            public bool IsScan;
+            public Func<Journal.SessionJournal, int, bool> Write;
+        }
+
+        private readonly System.Collections.Generic.LinkedList<HeldRecord> _journalBacklog =
+            new System.Collections.Generic.LinkedList<HeldRecord>();
         internal const int JournalBacklogLimit = 5000;
         private int _journalBacklogDropped;
 
@@ -557,22 +564,20 @@ namespace Maba.VCT.Core.Device
 
         /// <summary>
         /// Writes one record for this logger, or holds it until a session opens. Call inside
-        /// <see cref="JournalGuarded{T}"/>. False when it was held or not written.
+        /// <see cref="JournalGuarded{T}"/>. False when it was held or not written. A null
+        /// <paramref name="write"/> only writes what is held, when a session can be opened.
         /// </summary>
-        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write)
+        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write, bool isScan = false)
         {
             int r = JournalLoggerRef(journal);
             if (r < 0)
             {
+                if (write == null) return false;
                 if (_journalBacklog.Count >= JournalBacklogLimit)
                 {
-                    _journalBacklog.Dequeue();
-                    if (_journalBacklogDropped++ == 0)
-                    {
-                        Libs.Trace.Tracer.Info("[Journal] #{0} no session for a while: {1} records held; the oldest are being dropped", SN, JournalBacklogLimit);
-                    }
+                    DropOldestHeld();
                 }
-                _journalBacklog.Enqueue(write);
+                _journalBacklog.AddLast(new HeldRecord { IsScan = isScan, Write = write });
                 return false;
             }
 
@@ -581,21 +586,50 @@ namespace Maba.VCT.Core.Device
                 int held = _journalBacklog.Count;
                 while (_journalBacklog.Count > 0)
                 {
-                    var next = _journalBacklog.Dequeue();
+                    var next = _journalBacklog.First.Value;
+                    _journalBacklog.RemoveFirst();
                     try
                     {
-                        next(journal, r);
+                        next.Write(journal, r);
                     }
                     catch (Exception ex)
                     {
                         Libs.Trace.Tracer.Info("[Journal] #{0} a held record could not be written: {1}", SN, ex.Message);
                     }
                 }
-                Libs.Trace.Tracer.Info("[Journal] #{0} session {1} open: wrote {2} record(s) held while there was none ({3} dropped)",
+                Libs.Trace.Tracer.Info("[Journal] #{0} session {1} open: wrote {2} record(s) held while there was none ({3} scans dropped)",
                     SN, _journalSessionId, held, _journalBacklogDropped);
                 _journalBacklogDropped = 0;
             }
-            return write(journal, r);
+            return write == null || write(journal, r);
+        }
+
+        /// <summary>
+        /// The backlog is full: the oldest SCAN goes. The configuration, clock and certificate records
+        /// stay - they are few, and the scans still held cannot be read or corrected without them.
+        /// </summary>
+        private void DropOldestHeld()
+        {
+            var node = _journalBacklog.First;
+            while (node != null && !node.Value.IsScan)
+            {
+                node = node.Next;
+            }
+            _journalBacklog.Remove(node ?? _journalBacklog.First);
+            if (_journalBacklogDropped++ == 0)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} no session for a while: {1} records held; the oldest scans are being dropped", SN, JournalBacklogLimit);
+            }
+        }
+
+        /// <summary>
+        /// Writes the held records once a session can be opened, without waiting for this logger's
+        /// next record - one unplugged or stopped right after the lock cleared sends none. Called from
+        /// the device timer; does nothing when nothing is held.
+        /// </summary>
+        internal void JournalFlushHeld()
+        {
+            JournalGuarded(journal => _journalBacklog.Count > 0 && JournalRecord(journal, null), false);
         }
 
         /// <summary>The logger's MABA id became known: LoggerBound, when the logger is already in the session.</summary>
@@ -651,7 +685,7 @@ namespace Maba.VCT.Core.Device
             System.Collections.Generic.IDictionary<int, string> flags)
         {
             return JournalGuarded(journal => JournalRecord(journal,
-                (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags)), false);
+                (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags), isScan: true), false);
         }
 
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>

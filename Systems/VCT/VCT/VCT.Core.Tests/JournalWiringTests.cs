@@ -227,6 +227,65 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HeldRecords_AreWrittenByTheDeviceTimer_WithoutANewRecord()
+        {
+            string id;
+            using (var before = new SessionJournal(_root))
+            {
+                id = before.EnsureSession("before restart");
+            }
+
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                var po = new PrivateObject(bl);
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    po.Invoke("OnCreateStates");
+                    po.SetField("_pendingLogEntries", 1);
+                    po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+                }
+
+                // The logger is unplugged right after: nothing more is journaled for it.
+                clock.Now += TimeSpan.FromSeconds(31);
+                host.JournalFlushHeld();
+
+                Assert.AreEqual(0, host.JournalBacklogCount);
+                Assert.AreEqual(1, Samples(journal).Count);
+            }
+        }
+
+        [TestMethod]
+        public void HeldRecordsOverflow_DropsTheOldestScans_KeepsTheConfiguration()
+        {
+            var clock = new StepClock();
+            var blocked = Path.Combine(_root, "blocked");
+            Directory.CreateDirectory(_root);
+            File.WriteAllText(blocked, "");
+            // A file where the root should be: no session can be opened at all.
+            using (var journal = new SessionJournal(blocked, clock))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                new PrivateObject(bl).Invoke("OnCreateStates");
+                int configAndClock = host.JournalBacklogCount;
+                Assert.IsTrue(configAndClock > 0);
+
+                var t0 = new DateTime(2026, 12, 8, 10, 0, 0);
+                for (int i = 0; i < HardwareDeviceHost.JournalBacklogLimit + 10; i++)
+                {
+                    host.JournalScan(t0.AddSeconds(i), null, new List<double?> { 20.0, 21.0 }, new Dictionary<int, string>());
+                }
+                Assert.AreEqual(HardwareDeviceHost.JournalBacklogLimit, host.JournalBacklogCount);
+
+                var held = (System.Collections.IEnumerable)new PrivateObject(host).GetField("_journalBacklog");
+                var kinds = held.Cast<object>().Select(h => (bool)new PrivateObject(h).GetField("IsScan")).ToList();
+                Assert.AreEqual(configAndClock, kinds.TakeWhile(isScan => !isScan).Count(), "config, clock and certificates are still first");
+            }
+        }
+
+        [TestMethod]
         public void ServerCoreStop_ReleasesTheSessionFiles_SoAStartCanReopenThem()
         {
             string id;
