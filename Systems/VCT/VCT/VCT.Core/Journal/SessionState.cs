@@ -78,11 +78,14 @@ namespace Maba.VCT.Core.Journal
                 case "ClockOffset":
                 {
                     int r = (int)data["logger"];
-                    CurrentEpoch[r] = seq;
                     CurrentOffset[r] = (double)data["offsetSec"];
-                    // Logger times of a new epoch are not comparable with the old ones: each init
-                    // re-sets the logger's clock, by up to 59 s backwards.
-                    LastLoggerTime.Remove(r);
+                    if ((bool?)data["newEpoch"] ?? true)
+                    {
+                        // Logger times of a new epoch are not comparable with the old ones: each init
+                        // re-sets the logger's clock, by up to 59 s backwards.
+                        CurrentEpoch[r] = seq;
+                        LastLoggerTime.Remove(r);
+                    }
                     break;
                 }
 

@@ -338,6 +338,20 @@ namespace ComServerBL.Hydra2.DAL.Calibration
                 && values != null && values.Count > 0;
         }
 
+        /// <summary>
+        /// MBA-1012: a copy of the cached certificate rows for <paramref name="mabaID"/>, in the order
+        /// corrections use them, or null when none is cached. The station journal records them, so a
+        /// reading can be corrected later exactly as it was the day it was taken.
+        /// </summary>
+        public List<CorrectionValues> GetCorrectionValues(string mabaID)
+        {
+            if (string.IsNullOrEmpty(mabaID) || !_correctionValuesDic.TryGetValue(mabaID, out var values) || values == null)
+            {
+                return null;
+            }
+            return values.ToList();
+        }
+
         /// <summary>Puts a certificate straight into the cache, without the database, ordered as a load orders it.</summary>
         public void SetCorrectionValues(string mabaID, List<CorrectionValues> values)
         {

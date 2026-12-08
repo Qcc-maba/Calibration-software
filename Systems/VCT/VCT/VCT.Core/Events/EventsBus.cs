@@ -11,6 +11,12 @@ namespace Maba.VCT.Core.Events
         #region properties
 
         public bool AutoHandleNewDevices { get; set; } = false;
+
+        /// <summary>
+        /// MBA-1012: the station's session journal, set by ServerCore.Start. Null in tests and tools,
+        /// where every journal call on a device host does nothing.
+        /// </summary>
+        public Journal.SessionJournal Journal { get; set; }
         #endregion
 
         #region events

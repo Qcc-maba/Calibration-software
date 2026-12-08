@@ -205,6 +205,9 @@ namespace Maba.VCT.Core.Tests
             // Create minimal settings with no tunnels to avoid I/O
             var settings = VCTSettings.CreateDefaultSettings();
             settings.Tunnels = new Maba.VCT.ComLayer.Tunnel[0];
+            // MBA-1012: never the station's real journal folder.
+            var journalRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mba1012-start-" + Guid.NewGuid().ToString("N"));
+            settings.SessionJournalRoot = journalRoot;
 
             server.Start(settings);
 
@@ -212,6 +215,8 @@ namespace Maba.VCT.Core.Tests
             System.Threading.Thread.Sleep(100);
 
             server.Stop();
+            server.MainEventsBus.Journal?.Dispose();
+            try { System.IO.Directory.Delete(journalRoot, true); } catch { }
         }
 
         private static Maba.VCT.Accessories.MyReaderWriterLockSlim<ConcurrentDictionary<string, HardwareDeviceHost>> GetDeviceHostSlim(ServerCore server)

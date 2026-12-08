@@ -904,6 +904,37 @@ namespace Maba.VCT.Core
             Libs.Trace.Tracer.Info("[STARTUP] Hardware identification enabled — *IDN? / identification packets will be sent to pending devices.");
         }
 
+        /// <summary>
+        /// MBA-1012: opens the station's session journal - the open session from before a restart, if
+        /// any - and puts it on the bus, where every logger's host writes to it. A journal that cannot
+        /// be opened is logged and left off; the station still measures and broadcasts.
+        /// </summary>
+        internal Journal.SessionJournal StartJournal(string root)
+        {
+            try
+            {
+                var journal = new Journal.SessionJournal(root);
+                journal.StorageProblem += (kind, message) =>
+                {
+                    Console.WriteLine("[Journal] " + message);
+                    Libs.Trace.Tracer.Info("[Journal] STORAGE PROBLEM ({0}): {1}", kind, message);
+                };
+                var reopened = journal.OpenLatest();
+                Libs.Trace.Tracer.Info(reopened != null
+                    ? "[STARTUP] Session journal: continuing session {0} at seq {1} ({2})"
+                    : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
+                    reopened, journal.LastSeq, root);
+                MainEventsBus.Journal = journal;
+                return journal;
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[STARTUP] Session journal NOT started ({0}): {1}", root, ex.Message);
+                MainEventsBus.Journal = null;
+                return null;
+            }
+        }
+
         [ExcludeFromCodeCoverage]
         public void Start()
         {
@@ -931,6 +962,10 @@ namespace Maba.VCT.Core
             Libs.Trace.Tracer.Info($"[STARTUP] Loaded {Dic_DeviceSettings.Count} device settings");
 
             #endregion
+
+            StartJournal(string.IsNullOrWhiteSpace(_Settings?.SessionJournalRoot)
+                ? Journal.SessionJournal.DefaultRoot
+                : _Settings.SessionJournalRoot);
 
             Device_MainSockets = new List<Socket>();
 

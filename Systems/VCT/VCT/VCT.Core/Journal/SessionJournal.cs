@@ -55,7 +55,7 @@ namespace Maba.VCT.Core.Journal
     /// its checksum and is cut off when the journal is opened again.</item>
     /// <item>Samples are RAW values in the channel order of their configVer. A channel with no reading
     /// is null with a flag (<c>"D"</c> disconnected). <c>loggerTime</c> is the logger's own clock as read;
-    /// PC time = loggerTime + the ClockOffset event of <c>epoch</c>. <c>pcTime</c> is written only
+    /// PC time = loggerTime + the offset of the logger's latest ClockOffset at or before the sample's seq. <c>pcTime</c> is written only
     /// when the logger has no clock of its own (DAQ-9600).</item>
     /// <item>A write failure never throws into a measurement loop: it is reported through
     /// <see cref="StorageProblem"/> and the next append tries again.</item>
@@ -259,11 +259,13 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
-        /// Logger clock minus PC clock, measured now. Starts a new clock epoch for the logger: its
-        /// scan times are only comparable within one epoch (each init re-sets the logger clock).
-        /// Returns the epoch (the event's seq).
+        /// PC clock minus logger clock, measured now: PC time = logger time + offset. With
+        /// <paramref name="newEpoch"/> (the logger's clock was just set, at its init) it starts a new
+        /// clock epoch: scan times are only comparable within one epoch, because setting the clock
+        /// moves it by up to 59 s backwards. A re-measure of an unchanged clock keeps the epoch.
+        /// Returns the event's seq.
         /// </summary>
-        public long RecordClockOffset(int loggerRef, double loggerMinusPcSeconds, DateTime measuredAtPc)
+        public long RecordClockOffset(int loggerRef, double pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch = true)
         {
             lock (_lock)
             {
@@ -271,8 +273,9 @@ namespace Maba.VCT.Core.Journal
                 var data = new JObject
                 {
                     ["logger"] = loggerRef,
-                    ["offsetSec"] = loggerMinusPcSeconds,
+                    ["offsetSec"] = pcMinusLoggerSeconds,
                     ["measuredAtPc"] = measuredAtPc.ToString(TimeFormat, CultureInfo.InvariantCulture),
+                    ["newEpoch"] = newEpoch,
                 };
                 return AppendEventLocked("ClockOffset", data);
             }
@@ -671,14 +674,19 @@ namespace Maba.VCT.Core.Journal
         {
             try
             {
-                Directory.CreateDirectory(Root);
-                if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0)
+                // Default ProgramData permissions let any user create folders; a junction planted as
+                // the session folder or its parent (MABA) would redirect what the service writes.
+                // Checked before creating anything, so nothing is created through a link.
+                var parent = Path.GetDirectoryName(Path.GetFullPath(Root));
+                foreach (var dir in new[] { parent, Root })
                 {
-                    // Default ProgramData permissions let any user create folders; a junction planted
-                    // here would redirect what the service (LocalSystem) writes.
-                    Report("write", "The session folder " + Root + " is a link, not a folder. Readings are not being saved on the station.");
-                    return false;
+                    if (dir != null && Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        Report("write", "The session folder " + dir + " is a link, not a folder. Readings are not being saved on the station.");
+                        return false;
+                    }
                 }
+                Directory.CreateDirectory(Root);
                 return true;
             }
             catch (Exception ex)
