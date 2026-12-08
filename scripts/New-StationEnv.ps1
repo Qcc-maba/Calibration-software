@@ -44,6 +44,8 @@ if (-not $OutFile)   { $OutFile   = Join-Path $root 'Installer\assets\.env.stati
 
 if (-not (Test-Path $SourceEnv)) { throw "Source env not found: $SourceEnv" }
 
+# STAFF_SESSION_SECRET (MBA-1080) is deliberately NOT kept: a value shipped in the installer would be
+# the same on every station. Installer\assets\start-webapp.ps1 makes a key per station on first launch.
 $keep = @(
     'REMOTE_DATABASE_URL_PROD',
     'NODE_ENV',

@@ -37,6 +37,9 @@ Things that cost a day each and will not be obvious:
   the settings a station actually reads, because shipping `app\.env` verbatim put staging DB
   passwords, SMTP credentials and test accounts on every customer machine. **Adding a required env
   var to the app means adding it to that whitelist**, or the station starts and fails every request.
+  The one exception is a secret that must differ per station: `STAFF_SESSION_SECRET` (MBA-1080) is
+  made on first launch by `assets\start-webapp.ps1` and kept in `%LOCALAPPDATA%\MabaCalibration\`,
+  never shipped. Without it no one can sign in to the station's web app.
 - **`start-all.bat` must launch the web app through `assets\start-webapp.ps1`, never `node
   server.js` directly.** The shipped `.env` carries only `REMOTE_DATABASE_URL_PROD` / `_STAGE`, and
   that script is what derives the plain `REMOTE_DATABASE_URL` the app requires. Bypassing it gives a
