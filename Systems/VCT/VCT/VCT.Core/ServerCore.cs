@@ -30,7 +30,7 @@ namespace Maba.VCT.Core
     /// WebSocket listener that streams measurements to the web app.
     /// See docs/architecture.md for the end-to-end pipeline.
     /// </summary>
-    public class ServerCore
+    public partial class ServerCore
     {
         #region members
 
@@ -314,6 +314,12 @@ namespace Maba.VCT.Core
                             continue;
                         }
 
+                        // MBA-1012 PR 3: a browser fed from the journal gets this reading from there.
+                        if (wsHost.FeedSends(packet as HardwarePacket))
+                        {
+                            continue;
+                        }
+
                         // Parse E,SN,CH1,VAL1[,CH2,VAL2,...] format from device
                         // SN may contain commas (e.g. "FLUKE,2625A"), so use device.SN to find where channels start
                         var raw = packet.ToString().Replace("\r", "").Replace("\n", "").Trim();
@@ -345,9 +351,22 @@ namespace Maba.VCT.Core
                         // by that id, not by the serial, before it has sent its setup again.
                         ResolveAndRememberLoggerId(wsHost, device);
 
-                        // MBA-967: one line per sensor, each labelled with its own association.
-                        foreach (var wsMessage in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
+                        // too, so a browser fed from the journal can tell a replay from a reading it has.
+                        var hw = packet as HardwarePacket;
+                        // A held scan has no seq yet; its hold stamp marks it instead.
+                        var position = hw != null && hw.JournalSeq > 0 && hw.JournalSession != null
+                            ? string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", hw.JournalSeq, hw.JournalSession)
+                            : string.Empty;
+                        if (hw != null && hw.HeldAt != 0)
                         {
+                            position += string.Format(CultureInfo.InvariantCulture, ", Held:\"{0}\"", hw.HeldAt);
+                        }
+
+                        // MBA-967: one line per sensor, each labelled with its own association.
+                        foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        {
+                            var wsMessage = line + position;
                             com.SendString(wsMessage);
                             Libs.Trace.Tracer.Info("[WS TX] {0}", wsMessage);
                         }
@@ -926,6 +945,8 @@ namespace Maba.VCT.Core
                     : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
                     reopened, journal.LastSeq, root);
                 MainEventsBus.Journal = journal;
+                // MBA-1012 PR 3: browsers that subscribe are fed from it.
+                StartJournalFeed(journal);
                 return journal;
             }
             catch (Exception ex)
@@ -1270,6 +1291,8 @@ namespace Maba.VCT.Core
                 {
                     list.TryRemove(wsKey, out _);
                 });
+                // MBA-1012: its journal cursor goes with it; a reconnect subscribes again from its seq.
+                wsdh?.SetJournalSubscription(null);
                 Libs.Trace.Tracer.Info("[WS] Client session ended (key={0}, state={1})", wsKey, webSocket?.State.ToString());
             }
         }
@@ -1277,6 +1300,7 @@ namespace Maba.VCT.Core
         /// <summary>Adds a connected client to the broadcast list (LoggerData and alerts go to every one).</summary>
         internal void RegisterWebSocketClient(string key, WebSocketDeviceHost host)
         {
+            host.EnvelopeHandler = HandleEnvelope;
             WSDeviceHost_Slim.MyWriteLock(list =>
             {
                 list[key] = host;
@@ -1383,6 +1407,7 @@ namespace Maba.VCT.Core
 
         private void DisposeJournal()
         {
+            StopJournalFeed();
             var journal = MainEventsBus.Journal;
             MainEventsBus.Journal = null;
             try

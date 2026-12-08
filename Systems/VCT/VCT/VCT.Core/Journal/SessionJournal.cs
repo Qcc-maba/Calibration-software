@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -23,13 +24,21 @@ namespace Maba.VCT.Core.Journal
     /// <summary>One line just made durable; handed to listeners after the flush.</summary>
     public sealed class JournalAppendedEventArgs : EventArgs
     {
-        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line)
+        public JournalAppendedEventArgs(string sessionId, long seq, bool isSample, string line, long heldAt = 0)
         {
             SessionId = sessionId;
             Seq = seq;
             IsSample = isSample;
             Line = line;
+            HeldAt = heldAt;
         }
+
+        /// <summary>
+        /// A scan written late, from the records a logger held while no session was open: when it was held,
+        /// just before its plain broadcast (<see cref="SessionJournal.HoldStamp"/>), else 0. Browsers that
+        /// were subscribed at that moment had it then; the feed does not send it to them again.
+        /// </summary>
+        public long HeldAt { get; }
 
         public string SessionId { get; }
         public long Seq { get; }
@@ -440,6 +449,17 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public bool RecordScan(int loggerRef, DateTime? loggerTime, DateTime? pcTime, IList<double?> raw, IDictionary<int, string> flags)
         {
+            return RecordScan(loggerRef, loggerTime, pcTime, raw, flags, out _, out _);
+        }
+
+        /// <inheritdoc cref="RecordScan(int, DateTime?, DateTime?, IList{double?}, IDictionary{int, string})"/>
+        /// <param name="writtenSeq">The scan's seq when it was written, else 0.</param>
+        /// <param name="sessionId">The session it was written to, else null.</param>
+        public bool RecordScan(int loggerRef, DateTime? loggerTime, DateTime? pcTime, IList<double?> raw, IDictionary<int, string> flags,
+            out long writtenSeq, out string sessionId)
+        {
+            writtenSeq = 0;
+            sessionId = null;
             lock (_lock)
             {
                 if (_state == null || loggerRef < 0) return false;
@@ -486,6 +506,11 @@ namespace Maba.VCT.Core.Journal
                         }
                     }
                     w.WriteEndObject();
+                    if (t_heldAt != 0)
+                    {
+                        // MBA-1012: when this scan was held, just before its plain broadcast (see BackfillScope).
+                        w.WriteValue(t_heldAt);
+                    }
                     w.WriteEndArray();
                 }
 
@@ -502,6 +527,8 @@ namespace Maba.VCT.Core.Journal
                     _state.LastLoggerTime[loggerRef] = loggerTime.Value;
                 }
                 CheckSpace();
+                writtenSeq = seq;
+                sessionId = _state.SessionId;
                 RaiseAppended(seq, true, line);
                 return true;
             }
@@ -511,15 +538,32 @@ namespace Maba.VCT.Core.Journal
 
         #region Reading (for the feed and for tests)
 
-        /// <summary>Every verified line of the open session with seq greater than <paramref name="afterSeq"/>, in seq order.</summary>
+        /// <summary>
+        /// Every verified line of the open session with seq greater than <paramref name="afterSeq"/>, in
+        /// seq order, up to the last seq written when the call began. The cap keeps the result gap-free:
+        /// events and samples are two files read one after the other while VCT appends, so without it a
+        /// sample written after the events file was read could come back without the event before it,
+        /// and a cursor moved past that sample would skip the event for good.
+        /// </summary>
         public IList<string> ReadSince(long afterSeq)
+        {
+            return ReadSince(afterSeq, out _, out _);
+        }
+
+        /// <inheritdoc cref="ReadSince(long)"/>
+        /// <param name="upToSeq">The cap: everything up to it is in the result. 0 with no open session.</param>
+        /// <param name="sessionId">The session read, or null.</param>
+        public IList<string> ReadSince(long afterSeq, out long upToSeq, out string sessionId)
         {
             string dir;
             lock (_lock)
             {
                 dir = _sessionDir;
+                upToSeq = _state?.LastSeq ?? 0;
+                sessionId = _state?.SessionId;
             }
             if (dir == null) return new List<string>();
+            long cap = upToSeq;
 
             var lines = new List<KeyValuePair<long, string>>();
             foreach (var file in new[] { EventsFile, SamplesFile })
@@ -527,7 +571,7 @@ namespace Maba.VCT.Core.Journal
                 foreach (var line in ReadVerifiedLines(Path.Combine(dir, file), out _))
                 {
                     long seq = SeqOf(line.Value);
-                    if (seq > afterSeq)
+                    if (seq > afterSeq && seq <= cap)
                     {
                         lines.Add(new KeyValuePair<long, string>(seq, line.Key));
                     }
@@ -591,13 +635,50 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
+        [ThreadStatic] private static long t_heldAt;
+        private static long s_lastStamp;
+
+        /// <summary>
+        /// MBA-1012: a moment on one clock shared by the plain broadcast and the feed - UTC ticks, made
+        /// strictly increasing. A held scan is stamped when it is broadcast; a subscription when it is
+        /// made. Ticks, not a counter, so a stamp written to the journal still orders against the
+        /// subscriptions of a later VCT run.
+        /// </summary>
+        public static long HoldStamp()
+        {
+            while (true)
+            {
+                long last = Interlocked.Read(ref s_lastStamp);
+                long next = Math.Max(DateTime.UtcNow.Ticks, last + 1);
+                if (Interlocked.CompareExchange(ref s_lastStamp, next, last) == last) return next;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012: scans recorded on this thread until disposed were held and broadcast at
+        /// <paramref name="heldAt"/>: the row keeps the stamp (a 9th element) and the announcement
+        /// carries it (<see cref="JournalAppendedEventArgs.HeldAt"/>). Per thread, so another logger
+        /// writing at the same time is not marked. 0 marks nothing.
+        /// </summary>
+        internal static IDisposable BackfillScope(long heldAt)
+        {
+            return new Backfill(heldAt);
+        }
+
+        private sealed class Backfill : IDisposable
+        {
+            private readonly long _previous;
+            public Backfill(long heldAt) { _previous = t_heldAt; t_heldAt = heldAt; }
+            public void Dispose() { t_heldAt = _previous; }
+        }
+
         private void RaiseAppended(long seq, bool isSample, string line)
         {
             var handler = Appended;
             if (handler == null) return;
             try
             {
-                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line));
+                handler(this, new JournalAppendedEventArgs(_state.SessionId, seq, isSample, line, isSample ? t_heldAt : 0));
             }
             catch (Exception ex)
             {

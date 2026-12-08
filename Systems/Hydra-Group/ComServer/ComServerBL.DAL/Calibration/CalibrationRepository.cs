@@ -394,47 +394,9 @@ namespace ComServerBL.Hydra2.DAL.Calibration
             {
                 return new Tuple<double, ResultStatus>(9999, ResultStatus.WrongValue);
             }
-            var sortedList = _correctionValuesDic[sensorID];
-            if (sortedList == null || sortedList.Count == 0)
-            {
-                return new Tuple<double, ResultStatus>(9999, ResultStatus.WrongValue);
-            }
-
-            var minTemp = sortedList[0].TemperatureValue;
-            var maxTemp = sortedList[sortedList.Count - 1].TemperatureValue;
-
-            if (value < minTemp)
-            {
-                return new Tuple<double, ResultStatus>(value - sortedList.First().Deviation, ResultStatus.LowValue);
-            }
-            if (value > maxTemp)
-            {
-                return new Tuple<double, ResultStatus>(value - sortedList.Last().Deviation, ResultStatus.HighValue);
-            }
-
-            for (int c = 0; c < sortedList.Count - 1; c++)
-            {
-                if (value == sortedList[c].TemperatureValue)
-                {
-                    return new Tuple<double, ResultStatus>(value - sortedList[c].Deviation, ResultStatus.OK);
-                }
-                // Linear interpolation between two surrounding points
-                if (sortedList[c].TemperatureValue < value && sortedList[c + 1].TemperatureValue > value)
-                {
-                    var y31 = sortedList[c + 1].Deviation - sortedList[c].Deviation;
-                    var x31 = sortedList[c + 1].TemperatureValue - sortedList[c].TemperatureValue;
-                    var x21 = value - sortedList[c].TemperatureValue;
-                    var deviation = ((y31 / x31) * x21) + sortedList[c].Deviation;
-                    return new Tuple<double, ResultStatus>(value - deviation, ResultStatus.OK);
-                }
-            }
-
-            if (value == sortedList.Last().TemperatureValue)
-            {
-                return new Tuple<double, ResultStatus>(sortedList.Last().Deviation, ResultStatus.OK);
-            }
-
-            return new Tuple<double, ResultStatus>(9999, ResultStatus.WrongValue);
+            // MBA-1012: the arithmetic lives in CorrectionMath, shared with the session journal's feed.
+            var result = CorrectionMath.TemperatureTable(_correctionValuesDic[sensorID], value);
+            return new Tuple<double, ResultStatus>(result.Item1, (ResultStatus)(int)result.Item2);
         }
 
         public Tuple<double, ResultStatus> CalcDeviationForTemperatureAndHumidity(double temperature, double humidity, string sensorID)

@@ -22,6 +22,26 @@ namespace Maba.VCT.Common
         /// </summary>
         public DateTime? MeasuredAt { get; set; }
 
+        /// <summary>
+        /// MBA-1012: this reading is in the session journal (or held for it), so a browser fed from the
+        /// journal gets it from there and the plain broadcast skips that browser.
+        /// </summary>
+        public bool InJournal { get; set; }
+
+        /// <summary>
+        /// MBA-1012: the scan's seq in the journal, with <see cref="JournalSession"/>; 0 while it is held
+        /// for a session that is not open yet (the feed sends it once it is written).
+        /// </summary>
+        public long JournalSeq { get; set; }
+
+        /// <summary>MBA-1012: the session <see cref="JournalSeq"/> belongs to.</summary>
+        public string JournalSession { get; set; }
+
+        /// <summary>
+        /// MBA-1012: a scan held while no session was open - its hold stamp, which the journal keeps with it
+        /// and the browser sees on both copies (Held:"..."); else 0.
+        /// </summary>
+        public long HeldAt { get; set; }
 
         public bool Wait4Respons { get; private set; }
         public bool OK

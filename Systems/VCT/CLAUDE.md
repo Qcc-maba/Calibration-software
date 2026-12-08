@@ -77,6 +77,19 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   `StorageProblem`. A link in place of the folder or its parent is refused; the installer gives
   `C:\ProgramData\MABA` its own ACL (SYSTEM/Administrators full, Users read).
 - Readers must open the files with `FileShare.ReadWrite` - VCT keeps them open for appending.
+- **Browsers fed from the journal (PR 3):** a browser sends `{"op":"Subscribe","session":...,"fromSeq":N}`
+  (a JSON envelope: an object with a string `op` and no `CMD`; JSON-shaped `{"CMD":...}` lines stay on
+  the old parser). `JournalFeed` gives it its own cursor and sends every reading after N as the usual
+  LoggerData line plus `Seq` and `Session`; the plain broadcast then skips it for readings that are in
+  the journal (`HardwarePacket.InJournal`). No journal = `{"op":"Subscribed","journal":false}`.
+  Plain lines of a journaled reading carry `Seq`/`Session` too. A scan held while no session was open
+  has no seq yet: it is stamped when held (`SessionJournal.HoldStamp`, kept as the row's 9th element)
+  and both its plain line and its fed line carry `Held:"<stamp>"`, so the browser keys it by that.
+- Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
+  through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
+  there only, never in one path.
+- The `Appended` handler runs inside the journal's lock: parse, keep, wake - never read the files or
+  send from it. Lock order is journal then feed; nothing may take them the other way round.
 
 ## Alerts are a closed contract with the web app
 

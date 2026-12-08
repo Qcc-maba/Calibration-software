@@ -258,6 +258,46 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HeldScan_FlushedBeforeItsBroadcast_KeepsItsStamp_AndTheBroadcastCarriesTheSameOne()
+        {
+            string id;
+            using (var before = new SessionJournal(_root))
+            {
+                id = before.EnsureSession("before restart");
+            }
+
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    new PrivateObject(bl).Invoke("OnCreateStates");
+                    host.JournalScan(new DateTime(2026, 12, 8, 10, 0, 0), null, new List<double?> { 20.0, 21.0 }, new Dictionary<int, string>());
+                }
+
+                // The device timer opens the session and writes the held scan before its broadcast has gone out.
+                clock.Now += TimeSpan.FromSeconds(31);
+                host.JournalFlushHeld();
+                var sample = Samples(journal).Single();
+                Assert.IsTrue(sample.Count > 8 && (long)sample[8] != 0, "stamped when held, so written with it");
+
+                HardwarePacket sent = null;
+                bus.DeviceOnIncomingEvent += (o, e) => sent = e.Packet as HardwarePacket;
+                host.BroadcastAllMeasurements(new List<int> { 1, 2 }, new List<double> { 20.0, 21.0 });
+
+                Assert.IsNotNull(sent);
+                Assert.IsFalse(sent.InJournal, "a held scan goes out plain");
+                Assert.AreEqual((long)sample[8], sent.HeldAt, "the plain copy carries the stamp the row keeps");
+
+                sent = null;
+                host.BroadcastAllMeasurements(new List<int> { 1, 2 }, new List<double> { 20.0, 21.0 });
+                Assert.AreEqual(0, sent.HeldAt, "the stamp is consumed by one broadcast");
+            }
+        }
+
+        [TestMethod]
         public void HeldRecordsOverflow_DropsTheOldestScans_KeepsTheConfiguration()
         {
             var clock = new StepClock();

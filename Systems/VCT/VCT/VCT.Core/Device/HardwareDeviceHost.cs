@@ -552,12 +552,34 @@ namespace Maba.VCT.Core.Device
         {
             public bool IsScan;
             public Func<Journal.SessionJournal, int, bool> Write;
+            /// <summary>
+            /// A held scan's stamp (SessionJournal.HoldStamp), taken when it is held, under _journalLock, so it
+            /// is set before anything can write the record; else 0. The broadcast that follows carries it.
+            /// </summary>
+            public long HeldAt;
         }
+
+        /// <summary>The scan just held, for the broadcast that follows it to carry its stamp. Under _journalLock.</summary>
+        private HeldRecord _lastHeldScan;
 
         private readonly System.Collections.Generic.LinkedList<HeldRecord> _journalBacklog =
             new System.Collections.Generic.LinkedList<HeldRecord>();
         internal const int JournalBacklogLimit = 5000;
         private int _journalBacklogDropped;
+
+        /// <summary>The last <see cref="JournalRecord"/> held its record (no session yet). Under _journalLock.</summary>
+        private bool _lastRecordHeld;
+
+        /// <summary>
+        /// MBA-1012 PR 3: the scan just passed to <see cref="JournalScan"/> is in the journal or held
+        /// for it - so the next <see cref="BroadcastAllMeasurements"/> marks its packet
+        /// <see cref="HardwarePacket.InJournal"/> and the browsers fed from the journal are not sent it
+        /// twice. False when the journal is off or the write failed: those browsers then get the plain
+        /// broadcast, as every browser did before.
+        /// </summary>
+        private volatile bool _scanInJournal;
+        private long _scanJournalSeq;
+        private string _scanJournalSession;
 
         /// <summary>Number of records waiting for a session. For tests.</summary>
         internal int JournalBacklogCount { get { lock (_journalLock) { return _journalBacklog.Count; } } }
@@ -577,9 +599,13 @@ namespace Maba.VCT.Core.Device
                 {
                     DropOldestHeld();
                 }
-                _journalBacklog.AddLast(new HeldRecord { IsScan = isScan, Write = write });
+                var held = new HeldRecord { IsScan = isScan, Write = write, HeldAt = isScan ? Journal.SessionJournal.HoldStamp() : 0 };
+                _journalBacklog.AddLast(held);
+                if (isScan) _lastHeldScan = held;
+                _lastRecordHeld = true;
                 return false;
             }
+            _lastRecordHeld = false;
 
             if (_journalBacklog.Count > 0)
             {
@@ -590,7 +616,10 @@ namespace Maba.VCT.Core.Device
                     _journalBacklog.RemoveFirst();
                     try
                     {
-                        next.Write(journal, r);
+                        using (Journal.SessionJournal.BackfillScope(next.HeldAt))
+                        {
+                            next.Write(journal, r);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -684,8 +713,21 @@ namespace Maba.VCT.Core.Device
         public bool JournalScan(DateTime? loggerTime, DateTime? pcTime, System.Collections.Generic.IList<double?> raw,
             System.Collections.Generic.IDictionary<int, string> flags)
         {
-            return JournalGuarded(journal => JournalRecord(journal,
-                (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags), isScan: true), false);
+            bool held = false;
+            long seq = 0;
+            string session = null;
+            bool written = JournalGuarded(journal =>
+            {
+                var ok = JournalRecord(journal, (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags, out seq, out session), isScan: true);
+                held = _lastRecordHeld;
+                return ok;
+            }, false);
+            System.Threading.Volatile.Write(ref _scanJournalSession, written ? session : null);
+            System.Threading.Interlocked.Exchange(ref _scanJournalSeq, written ? seq : 0);
+            // Only a written scan: one merely held reaches the browsers on the plain broadcast now (the
+            // live graph must not wait for a session to open), and the feed skips it when it is written.
+            _scanInJournal = written;
+            return written;
         }
 
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
@@ -1004,7 +1046,27 @@ namespace Maba.VCT.Core.Device
             }
 
             Libs.Trace.Tracer.Info("[BroadcastAllMeasurements] SN={0}, {1} channels, raw packet: {2}", SN, channels.Count, rawPacket);
-            var packet = new HardwarePacket(rawPacket, false) { MeasuredAt = measuredAt };
+            // MBA-1012: the scan the BL journaled just before this broadcast; consumed, so the next
+            // reading of a BL that does not journal is never marked by mistake.
+            var inJournal = _scanInJournal;
+            _scanInJournal = false;
+            // MBA-1012: a held scan goes out on the plain broadcast now, with the stamp it was held under.
+            // The feed does not send it again to a connection already open at that stamp, and the line
+            // carries it (Held:"...") so a browser can tell the feed's copy from the one it has.
+            long heldAt = 0;
+            lock (_journalLock)
+            {
+                if (_lastHeldScan != null) heldAt = _lastHeldScan.HeldAt;
+                _lastHeldScan = null;
+            }
+            var packet = new HardwarePacket(rawPacket, false)
+            {
+                HeldAt = heldAt,
+                MeasuredAt = measuredAt,
+                InJournal = inJournal,
+                JournalSeq = inJournal ? System.Threading.Interlocked.Read(ref _scanJournalSeq) : 0,
+                JournalSession = inJournal ? System.Threading.Volatile.Read(ref _scanJournalSession) : null,
+            };
             IncomingEvents(packet);
         }
 
