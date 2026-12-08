@@ -1,8 +1,10 @@
 /*
     dbo.StaffSignInFailures                                                               MBA-1082
     ---------------------------------------------------------------------------------------------
-    One row per failed staff sign-in on the internal app's public host (cal.qcc.co.il / Vercel),
-    read by dbo.CheckStaffSignInThrottle and written by dbo.RecordStaffSignInResult.
+    One row per staff sign-in attempt on the internal app's public host (cal.qcc.co.il / Vercel)
+    that was not followed by a success. dbo.ReserveStaffSignInAttempt counts the rows and adds one
+    in the same locked step, before the password is checked; dbo.RecordStaffSignInResult deletes
+    the e-mail's rows after a success. So every row is a failure, or an attempt still in flight.
 
     Why it exists: users.signIn had no limit at all, and staff passwords are compared in plaintext
     (SEC-4); in the local copy of PROD data 2,133 of 2,146 users shared one 4-character password.
@@ -13,7 +15,8 @@
     attack on cal.qcc.co.il cannot lock a calibrator out of their own station.
 
     Email is stored trimmed and lower-cased. ClientIp is the first x-forwarded-for hop Vercel
-    sets, or NULL when there is none. A successful sign-in deletes that e-mail's rows; rows older
+    sets (an IPv6 address cut to its /64, which one client normally controls whole), or NULL when
+    there is none. A successful sign-in deletes that e-mail's rows; rows older
     than a day are pruned by dbo.RecordStaffSignInResult. Nothing else reads it.
 
     Read it with:
