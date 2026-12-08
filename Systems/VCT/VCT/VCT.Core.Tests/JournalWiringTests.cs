@@ -183,6 +183,49 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        private sealed class StepClock : IJournalClock
+        {
+            public DateTimeOffset Now { get; set; } = new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.FromHours(2));
+        }
+
+        [TestMethod]
+        public void UnfinishedSessionLockedAtStartup_ScansAreHeld_AndWrittenOnceItReopens()
+        {
+            string id;
+            using (var before = new SessionJournal(_root))
+            {
+                id = before.EnsureSession("before restart");
+            }
+
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var bl = ConnectedHydra(journal, out var host, out var bus);
+                var po = new PrivateObject(bl);
+
+                // Antivirus (say) holds the session at start-up: the journal waits for it.
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    po.Invoke("OnCreateStates");
+                    po.SetField("_pendingLogEntries", 1);
+                    po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+                    Assert.IsTrue(host.JournalBacklogCount > 0, "held, not lost");
+                }
+
+                clock.Now += TimeSpan.FromSeconds(31);
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,53,14,9,29,26,23.5,23.6,0,0,0\r\n"));
+
+                Assert.AreEqual(id, journal.SessionId, "the unfinished session continued");
+                Assert.AreEqual(0, host.JournalBacklogCount);
+                var samples = Samples(journal);
+                Assert.AreEqual(2, samples.Count, "the held scan and the new one");
+                Assert.AreEqual("2026-09-29T22:52:44", (string)samples[0][3], "in the order they were read");
+                Assert.IsTrue(Events(journal, "ScanConfig").Count > 0, "the configuration was held too");
+            }
+        }
+
         [TestMethod]
         public void ServerCoreStop_ReleasesTheSessionFiles_SoAStartCanReopenThem()
         {

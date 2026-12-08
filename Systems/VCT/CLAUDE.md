@@ -67,8 +67,12 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
 - The BL calls `HardwareDeviceHost.JournalScanConfig / JournalClockOffset / JournalCertificate /
   JournalScan` (no-ops when `EventsBus.Journal` is null). The Hydra2 hook is `JournalEntry` in
   `BroadcastEntry`; the DAQ-9600's is `JournalSweep` in `Broadcast`.
-- A ClockOffset with `newEpoch` (set at each init, which re-sets the logger clock) starts a new epoch;
-  duplicates are (logger, epoch, logger time not newer).
+- A ClockOffset with `newEpoch` is written at each init (`offsetSec` null until the clock is read),
+  since the init re-sets the logger clock; duplicates are (logger, epoch, logger time not newer).
+- An unfinished session from before a restart that is locked is retried every 30 s, up to 10 times;
+  any other fault gives it up at once, and a new session starts. While no session is open, each host
+  holds its records in memory (up to 5000) and writes them, in order, as soon as one opens. A crash
+  inside that window loses them: accepted, the window is minutes and rare.
 - A write failure or low disk never throws into a measurement loop; it is reported via
   `StorageProblem`. A link in place of the folder or its parent is refused; the installer gives
   `C:\ProgramData\MABA` its own ACL (SYSTEM/Administrators full, Users read).

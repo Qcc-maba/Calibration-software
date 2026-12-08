@@ -542,6 +542,62 @@ namespace Maba.VCT.Core.Device
             return _journalLoggerRef;
         }
 
+        /*  Records made while no session can be opened - the unfinished session from before a
+            restart is locked and being retried (up to ~5 min), or the disk refuses a new one - are
+            held here in order and written as soon as a session opens, before the record that opened
+            it. Kept in memory only, so a crash inside that window still loses them; capped so a disk
+            that never comes back does not grow the service without limit. */
+        private readonly System.Collections.Generic.Queue<Func<Journal.SessionJournal, int, bool>> _journalBacklog =
+            new System.Collections.Generic.Queue<Func<Journal.SessionJournal, int, bool>>();
+        internal const int JournalBacklogLimit = 5000;
+        private int _journalBacklogDropped;
+
+        /// <summary>Number of records waiting for a session. For tests.</summary>
+        internal int JournalBacklogCount { get { lock (_journalLock) { return _journalBacklog.Count; } } }
+
+        /// <summary>
+        /// Writes one record for this logger, or holds it until a session opens. Call inside
+        /// <see cref="JournalGuarded{T}"/>. False when it was held or not written.
+        /// </summary>
+        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write)
+        {
+            int r = JournalLoggerRef(journal);
+            if (r < 0)
+            {
+                if (_journalBacklog.Count >= JournalBacklogLimit)
+                {
+                    _journalBacklog.Dequeue();
+                    if (_journalBacklogDropped++ == 0)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} no session for a while: {1} records held; the oldest are being dropped", SN, JournalBacklogLimit);
+                    }
+                }
+                _journalBacklog.Enqueue(write);
+                return false;
+            }
+
+            if (_journalBacklog.Count > 0)
+            {
+                int held = _journalBacklog.Count;
+                while (_journalBacklog.Count > 0)
+                {
+                    var next = _journalBacklog.Dequeue();
+                    try
+                    {
+                        next(journal, r);
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} a held record could not be written: {1}", SN, ex.Message);
+                    }
+                }
+                Libs.Trace.Tracer.Info("[Journal] #{0} session {1} open: wrote {2} record(s) held while there was none ({3} dropped)",
+                    SN, _journalSessionId, held, _journalBacklogDropped);
+                _journalBacklogDropped = 0;
+            }
+            return write(journal, r);
+        }
+
         /// <summary>The logger's MABA id became known: LoggerBound, when the logger is already in the session.</summary>
         private void JournalLoggerId(string mabaId)
         {
@@ -555,12 +611,11 @@ namespace Maba.VCT.Core.Device
         /// <summary>What the BL programmed into the logger: channel order, sensor per channel, interval ...</summary>
         public void JournalScanConfig(Newtonsoft.Json.Linq.JObject config)
         {
-            JournalGuarded(journal =>
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
             {
-                int r = JournalLoggerRef(journal);
-                if (r >= 0) journal.RecordScanConfig(r, config);
+                j.RecordScanConfig(r, config);
                 return true;
-            }, false);
+            }), false);
         }
 
         /// <summary>
@@ -569,51 +624,46 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public void JournalClockOffset(double? pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch)
         {
-            JournalGuarded(journal =>
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
             {
-                int r = JournalLoggerRef(journal);
-                if (r >= 0) journal.RecordClockOffset(r, pcMinusLoggerSeconds, measuredAtPc, newEpoch);
+                j.RecordClockOffset(r, pcMinusLoggerSeconds, measuredAtPc, newEpoch);
                 return true;
-            }, false);
+            }), false);
         }
 
         /// <summary>The correction rows a sensor's readings are corrected with.</summary>
         public void JournalCertificate(string sensor, Newtonsoft.Json.Linq.JToken certificate)
         {
-            JournalGuarded(journal =>
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
             {
-                if (JournalLoggerRef(journal) >= 0) journal.RecordCertificate(sensor, certificate);
+                j.RecordCertificate(sensor, certificate);
                 return true;
-            }, false);
+            }), false);
         }
 
         /// <summary>
         /// One scan, raw, in the order of the configuration last given to <see cref="JournalScanConfig"/>.
-        /// False when it was not written (no journal, a duplicate, a write failure); the broadcast goes
+        /// False when it was not written now (no journal, held until a session opens, a duplicate, a
+        /// write failure); the broadcast goes
         /// ahead either way - a disk problem must not blank the live graph.
         /// </summary>
         public bool JournalScan(DateTime? loggerTime, DateTime? pcTime, System.Collections.Generic.IList<double?> raw,
             System.Collections.Generic.IDictionary<int, string> flags)
         {
-            return JournalGuarded(journal =>
-            {
-                int r = JournalLoggerRef(journal);
-                return r >= 0 && journal.RecordScan(r, loggerTime, pcTime, raw, flags);
-            }, false);
+            return JournalGuarded(journal => JournalRecord(journal,
+                (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags)), false);
         }
 
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
         public void JournalEvent(string type, Newtonsoft.Json.Linq.JObject data = null)
         {
-            JournalGuarded(journal =>
+            data = data ?? new Newtonsoft.Json.Linq.JObject();
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
             {
-                int r = JournalLoggerRef(journal);
-                if (r < 0) return false;
-                data = data ?? new Newtonsoft.Json.Linq.JObject();
                 data["logger"] = r;
-                journal.AppendEvent(type, data);
+                j.AppendEvent(type, data);
                 return true;
-            }, false);
+            }), false);
         }
 
         #endregion
