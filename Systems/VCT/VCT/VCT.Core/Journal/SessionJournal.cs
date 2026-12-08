@@ -95,6 +95,16 @@ namespace Maba.VCT.Core.Journal
         /// instead of starting a new session, which would leave it behind (resume after a crash).
         /// </summary>
         private string _resumeDir;
+        private int _resumeFailures;
+
+        /// <summary>
+        /// A session that still cannot be reopened after this many attempts (~5 min) is given up:
+        /// it stays on disk, and a new session starts so the run is journaled at all.
+        /// </summary>
+        internal const int MaxResumeAttempts = 10;
+
+        /// <summary>The exception of the last failed recover or open, to tell a lock from a lasting fault.</summary>
+        private Exception _lastOpenError;
         private readonly Dictionary<string, DateTimeOffset> _lastProblem = new Dictionary<string, DateTimeOffset>();
 
         public SessionJournal(string root, IJournalClock clock = null, Func<string, long?> freeBytes = null)
@@ -136,6 +146,7 @@ namespace Maba.VCT.Core.Journal
                 _state = null;
                 _sessionDir = null;
                 _resumeDir = null;
+                _resumeFailures = 0;
                 _openRetryAt = DateTimeOffset.MinValue;
 
                 if (!PrepareRoot())
@@ -147,9 +158,12 @@ namespace Maba.VCT.Core.Journal
                 {
                     if (!TryRecover(dir, out var state))
                     {
-                        // Unreadable now (locked, access denied): keep it for EnsureSession to retry.
-                        _resumeDir = dir;
-                        _openRetryAt = _clock.Now + OpenRetryEvery;
+                        if (ResumeFailed(dir))
+                        {
+                            // A lasting fault: this folder is given up; an older unclosed one may still resume.
+                            continue;
+                        }
+                        // Locked for now: EnsureSession retries it rather than start a new session.
                         return null;
                     }
                     if (state != null && !state.Closed)
@@ -182,16 +196,21 @@ namespace Maba.VCT.Core.Journal
 
                 if (_resumeDir != null)
                 {
-                    if (!TryRecover(_resumeDir, out var resumed))
+                    var resumeDir = _resumeDir;
+                    if (TryRecover(resumeDir, out var resumed))
                     {
-                        _openRetryAt = _clock.Now + OpenRetryEvery;
+                        if (resumed != null && !resumed.Closed)
+                        {
+                            var resumedId = Resume(resumeDir, resumed);
+                            if (resumedId != null || _resumeDir != null) return resumedId;
+                            // Given up just now: fall through to a new session.
+                        }
+                        _resumeDir = null;
+                    }
+                    else if (!ResumeFailed(resumeDir))
+                    {
                         return null;
                     }
-                    if (resumed != null && !resumed.Closed)
-                    {
-                        return Resume(_resumeDir, resumed);
-                    }
-                    _resumeDir = null;
                 }
 
                 var now = _clock.Now;
@@ -241,10 +260,36 @@ namespace Maba.VCT.Core.Journal
             }
             catch (Exception ex)
             {
+                _lastOpenError = ex;
                 Report("write", "Cannot read the open session in " + dir + ": " + ex.Message);
                 state = null;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Counts a failed attempt on an unclosed session. A sharing violation or a lock
+        /// (<see cref="IOException"/>) is retried every 30 s, up to <see cref="MaxResumeAttempts"/>;
+        /// anything else - access denied, a line that does not have the shape a session line has -
+        /// will not pass by waiting, so the session is given up at once. True when given up:
+        /// <see cref="EnsureSession"/> then starts a new session and the old folder stays as it is.
+        /// </summary>
+        private bool ResumeFailed(string dir)
+        {
+            _resumeFailures = dir == _resumeDir ? _resumeFailures + 1 : 1;
+            bool lasting = !(_lastOpenError is IOException);
+            if (lasting || _resumeFailures >= MaxResumeAttempts)
+            {
+                Report("abandoned", "The unfinished session in " + dir + " cannot be reopened (" +
+                    (_lastOpenError?.Message ?? "unknown error") + "); it is left on disk as it is and a new session starts.");
+                _resumeDir = null;
+                _resumeFailures = 0;
+                _openRetryAt = DateTimeOffset.MinValue;
+                return true;
+            }
+            _resumeDir = dir;
+            _openRetryAt = _clock.Now + OpenRetryEvery;
+            return false;
         }
 
         /// <summary>Continues an unclosed session. Null (and retried later) when its files cannot be opened.</summary>
@@ -256,11 +301,11 @@ namespace Maba.VCT.Core.Journal
             {
                 _state = null;
                 _sessionDir = null;
-                _resumeDir = dir;
-                _openRetryAt = _clock.Now + OpenRetryEvery;
+                ResumeFailed(dir);
                 return null;
             }
             _resumeDir = null;
+            _resumeFailures = 0;
             WriteSnapshot();
             return state.SessionId;
         }
@@ -579,6 +624,7 @@ namespace Maba.VCT.Core.Journal
             }
             catch (Exception ex)
             {
+                _lastOpenError = ex;
                 CloseFiles();
                 Report("write", "Cannot open the session files in " + _sessionDir + ": " + ex.Message);
                 return false;

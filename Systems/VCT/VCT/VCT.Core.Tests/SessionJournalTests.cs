@@ -479,10 +479,62 @@ namespace Maba.VCT.Core.Tests
                     Assert.AreEqual(1, Directory.GetDirectories(_root).Length, "no extra session folders");
                 }
 
+                Assert.IsFalse(problems.Contains("abandoned"), "a lock is waited out, not given up at once");
+
                 // The lock is gone: after the back-off the same session continues.
                 _clock.Now += TimeSpan.FromSeconds(31);
                 Assert.AreEqual(Path.GetFileName(dir), j.EnsureSession("scan"));
                 Assert.AreEqual(1, Directory.GetDirectories(_root).Length);
+            }
+        }
+
+        [TestMethod]
+        public void OpenLatest_NewestFolderHasALastingFault_IsGivenUpAndANewSessionStarts()
+        {
+            // A line whose checksum holds but whose shape is not a session event's.
+            var bad = Path.Combine(_root, "2026-12-08T09-00-00");
+            Directory.CreateDirectory(bad);
+            File.WriteAllText(Path.Combine(bad, "events.jsonl"), JournalLine.SealObject("{\"seq\":\"not a number\"") + "\n");
+
+            var problems = new List<string>();
+            using (var j = NewJournal())
+            {
+                j.StorageProblem += (kind, message) => problems.Add(kind);
+
+                Assert.IsNull(j.OpenLatest());
+                Assert.IsTrue(problems.Contains("abandoned"));
+
+                var id = j.EnsureSession("scan");
+                Assert.IsNotNull(id, "the run is journaled in a new session at once");
+                Assert.AreNotEqual(Path.GetFileName(bad), id);
+                Assert.IsTrue(File.Exists(Path.Combine(bad, "events.jsonl")), "the old folder is left as it is");
+            }
+        }
+
+        [TestMethod]
+        public void EnsureSession_UnclosedSessionStaysLocked_IsGivenUpAfterTheLastAttempt()
+        {
+            string dir;
+            using (var first = NewJournal())
+            {
+                StartWithLogger(first);
+                dir = Path.Combine(_root, first.SessionId);
+            }
+
+            using (new FileStream(Path.Combine(dir, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var j = NewJournal())
+            {
+                Assert.IsNull(j.OpenLatest());
+                string id = null;
+                for (int attempt = 2; attempt <= SessionJournal.MaxResumeAttempts && id == null; attempt++)
+                {
+                    _clock.Now += TimeSpan.FromSeconds(31);
+                    id = j.EnsureSession("scan");
+                }
+
+                Assert.IsNotNull(id, "after the last attempt a new session starts");
+                Assert.AreNotEqual(Path.GetFileName(dir), id);
+                Assert.AreEqual(2, Directory.GetDirectories(_root).Length);
             }
         }
     }
