@@ -559,6 +559,18 @@ namespace Maba.VCT.Core.Device
         internal const int JournalBacklogLimit = 5000;
         private int _journalBacklogDropped;
 
+        /// <summary>The last <see cref="JournalRecord"/> held its record (no session yet). Under _journalLock.</summary>
+        private bool _lastRecordHeld;
+
+        /// <summary>
+        /// MBA-1012 PR 3: the scan just passed to <see cref="JournalScan"/> is in the journal or held
+        /// for it - so the next <see cref="BroadcastAllMeasurements"/> marks its packet
+        /// <see cref="HardwarePacket.InJournal"/> and the browsers fed from the journal are not sent it
+        /// twice. False when the journal is off or the write failed: those browsers then get the plain
+        /// broadcast, as every browser did before.
+        /// </summary>
+        private volatile bool _scanInJournal;
+
         /// <summary>Number of records waiting for a session. For tests.</summary>
         internal int JournalBacklogCount { get { lock (_journalLock) { return _journalBacklog.Count; } } }
 
@@ -578,8 +590,10 @@ namespace Maba.VCT.Core.Device
                     DropOldestHeld();
                 }
                 _journalBacklog.AddLast(new HeldRecord { IsScan = isScan, Write = write });
+                _lastRecordHeld = true;
                 return false;
             }
+            _lastRecordHeld = false;
 
             if (_journalBacklog.Count > 0)
             {
@@ -684,8 +698,15 @@ namespace Maba.VCT.Core.Device
         public bool JournalScan(DateTime? loggerTime, DateTime? pcTime, System.Collections.Generic.IList<double?> raw,
             System.Collections.Generic.IDictionary<int, string> flags)
         {
-            return JournalGuarded(journal => JournalRecord(journal,
-                (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags), isScan: true), false);
+            bool held = false;
+            bool written = JournalGuarded(journal =>
+            {
+                var ok = JournalRecord(journal, (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags), isScan: true);
+                held = _lastRecordHeld;
+                return ok;
+            }, false);
+            _scanInJournal = written || held;
+            return written;
         }
 
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
@@ -1004,7 +1025,11 @@ namespace Maba.VCT.Core.Device
             }
 
             Libs.Trace.Tracer.Info("[BroadcastAllMeasurements] SN={0}, {1} channels, raw packet: {2}", SN, channels.Count, rawPacket);
-            var packet = new HardwarePacket(rawPacket, false) { MeasuredAt = measuredAt };
+            // MBA-1012: the scan the BL journaled just before this broadcast; consumed, so the next
+            // reading of a BL that does not journal is never marked by mistake.
+            var inJournal = _scanInJournal;
+            _scanInJournal = false;
+            var packet = new HardwarePacket(rawPacket, false) { MeasuredAt = measuredAt, InJournal = inJournal };
             IncomingEvents(packet);
         }
 

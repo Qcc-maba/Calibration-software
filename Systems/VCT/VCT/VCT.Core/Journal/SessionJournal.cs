@@ -511,15 +511,32 @@ namespace Maba.VCT.Core.Journal
 
         #region Reading (for the feed and for tests)
 
-        /// <summary>Every verified line of the open session with seq greater than <paramref name="afterSeq"/>, in seq order.</summary>
+        /// <summary>
+        /// Every verified line of the open session with seq greater than <paramref name="afterSeq"/>, in
+        /// seq order, up to the last seq written when the call began. The cap keeps the result gap-free:
+        /// events and samples are two files read one after the other while VCT appends, so without it a
+        /// sample written after the events file was read could come back without the event before it,
+        /// and a cursor moved past that sample would skip the event for good.
+        /// </summary>
         public IList<string> ReadSince(long afterSeq)
+        {
+            return ReadSince(afterSeq, out _, out _);
+        }
+
+        /// <inheritdoc cref="ReadSince(long)"/>
+        /// <param name="upToSeq">The cap: everything up to it is in the result. 0 with no open session.</param>
+        /// <param name="sessionId">The session read, or null.</param>
+        public IList<string> ReadSince(long afterSeq, out long upToSeq, out string sessionId)
         {
             string dir;
             lock (_lock)
             {
                 dir = _sessionDir;
+                upToSeq = _state?.LastSeq ?? 0;
+                sessionId = _state?.SessionId;
             }
             if (dir == null) return new List<string>();
+            long cap = upToSeq;
 
             var lines = new List<KeyValuePair<long, string>>();
             foreach (var file in new[] { EventsFile, SamplesFile })
@@ -527,7 +544,7 @@ namespace Maba.VCT.Core.Journal
                 foreach (var line in ReadVerifiedLines(Path.Combine(dir, file), out _))
                 {
                     long seq = SeqOf(line.Value);
-                    if (seq > afterSeq)
+                    if (seq > afterSeq && seq <= cap)
                     {
                         lines.Add(new KeyValuePair<long, string>(seq, line.Key));
                     }

@@ -95,6 +95,12 @@ namespace Maba.VCT.ComLayer.Com_Layer
         /// <summary>Largest incoming message accepted; a longer one closes the socket with MessageTooBig.</summary>
         internal int MaxMessageBytes { get; set; } = 1024 * 1024;
 
+        /// <summary>MBA-1012: lines waiting to be sent. The journal feed's catch-up waits while this is high.</summary>
+        public int PendingSends
+        {
+            get { lock (_sendQueueLock) { return _sendQueue.Count; } }
+        }
+
         /// <summary>Completes when every send queued so far has been attempted. For tests and shutdown.</summary>
         internal Task SendsIdle
         {

@@ -404,9 +404,81 @@ namespace Maba.VCT.Core.Device
         {
             if (!string.IsNullOrEmpty(e.DataString))
             {
+                if (TryHandleEnvelope(e.DataString)) return;
                 ProtocolParser.OnData(e.DataString);
             }
         }
+
+        #region MBA-1012 JSON envelope and journal subscription
+
+        /// <summary>Handles a JSON-envelope message (<c>{"op": ...}</c>) from this client. Set by ServerCore.</summary>
+        internal Action<WebSocketDeviceHost, Newtonsoft.Json.Linq.JObject> EnvelopeHandler { get; set; }
+
+        private readonly object _subscriptionLock = new object();
+        private IDisposable _journalSubscription;
+
+        /// <summary>
+        /// This client is fed from the session journal (it sent Subscribe and VCT has a journal): its
+        /// readings come from there, and the plain broadcast skips readings that are in the journal.
+        /// </summary>
+        public bool JournalSubscribed
+        {
+            get { lock (_subscriptionLock) { return _journalSubscription != null; } }
+        }
+
+        /// <summary>Replaces this client's journal subscription (null ends it).</summary>
+        internal void SetJournalSubscription(IDisposable subscription)
+        {
+            IDisposable previous;
+            lock (_subscriptionLock)
+            {
+                previous = _journalSubscription;
+                _journalSubscription = subscription;
+            }
+            try
+            {
+                previous?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal feed] #{0} ending a subscription: {1}", SN, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// New commands use a JSON envelope: an object with a string <c>op</c> and no <c>CMD</c>. The
+        /// web app already sends some CMD messages JSON-shaped (<c>{"CMD":"Status",...}</c>), so a
+        /// leading brace alone is not enough - those, and anything that is not JSON, go to the old
+        /// parser unchanged. True when the message was an envelope (handled or not).
+        /// </summary>
+        internal bool TryHandleEnvelope(string text)
+        {
+            var trimmed = text.TrimStart();
+            if (!trimmed.StartsWith("{", StringComparison.Ordinal)) return false;
+
+            Newtonsoft.Json.Linq.JObject message;
+            try
+            {
+                message = Newtonsoft.Json.Linq.JObject.Parse(trimmed);
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                return false;
+            }
+            if (message.Property("CMD", StringComparison.OrdinalIgnoreCase) != null) return false;
+            if (message["op"] == null || message["op"].Type != Newtonsoft.Json.Linq.JTokenType.String) return false;
+
+            var handler = EnvelopeHandler;
+            if (handler == null)
+            {
+                Libs.Trace.Tracer.Info("[WS RX] #{0} envelope '{1}' with no handler - ignored", SN, (string)message["op"]);
+                return true;
+            }
+            handler(this, message);
+            return true;
+        }
+
+        #endregion
 
 
         public void SendPacket(Common.IPacket p)

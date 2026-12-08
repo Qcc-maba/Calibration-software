@@ -30,7 +30,7 @@ namespace Maba.VCT.Core
     /// WebSocket listener that streams measurements to the web app.
     /// See docs/architecture.md for the end-to-end pipeline.
     /// </summary>
-    public class ServerCore
+    public partial class ServerCore
     {
         #region members
 
@@ -311,6 +311,12 @@ namespace Maba.VCT.Core
                         {
                             Libs.Trace.Tracer.Info("[WS TX] Skipped - connection dead (com={0}, connected={1})",
                                 com == null ? "null" : "ok", com?.IsConnected.ToString() ?? "N/A");
+                            continue;
+                        }
+
+                        // MBA-1012 PR 3: a browser fed from the journal gets this reading from there.
+                        if (wsHost.JournalSubscribed && (packet as HardwarePacket)?.InJournal == true)
+                        {
                             continue;
                         }
 
@@ -926,6 +932,8 @@ namespace Maba.VCT.Core
                     : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
                     reopened, journal.LastSeq, root);
                 MainEventsBus.Journal = journal;
+                // MBA-1012 PR 3: browsers that subscribe are fed from it.
+                StartJournalFeed(journal);
                 return journal;
             }
             catch (Exception ex)
@@ -1270,6 +1278,8 @@ namespace Maba.VCT.Core
                 {
                     list.TryRemove(wsKey, out _);
                 });
+                // MBA-1012: its journal cursor goes with it; a reconnect subscribes again from its seq.
+                wsdh?.SetJournalSubscription(null);
                 Libs.Trace.Tracer.Info("[WS] Client session ended (key={0}, state={1})", wsKey, webSocket?.State.ToString());
             }
         }
@@ -1277,6 +1287,7 @@ namespace Maba.VCT.Core
         /// <summary>Adds a connected client to the broadcast list (LoggerData and alerts go to every one).</summary>
         internal void RegisterWebSocketClient(string key, WebSocketDeviceHost host)
         {
+            host.EnvelopeHandler = HandleEnvelope;
             WSDeviceHost_Slim.MyWriteLock(list =>
             {
                 list[key] = host;
@@ -1383,6 +1394,7 @@ namespace Maba.VCT.Core
 
         private void DisposeJournal()
         {
+            StopJournalFeed();
             var journal = MainEventsBus.Journal;
             MainEventsBus.Journal = null;
             try

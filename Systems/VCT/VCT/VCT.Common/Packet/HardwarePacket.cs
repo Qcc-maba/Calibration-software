@@ -22,6 +22,11 @@ namespace Maba.VCT.Common
         /// </summary>
         public DateTime? MeasuredAt { get; set; }
 
+        /// <summary>
+        /// MBA-1012: this reading is in the session journal (or held for it), so a browser fed from the
+        /// journal gets it from there and the plain broadcast skips that browser.
+        /// </summary>
+        public bool InJournal { get; set; }
 
         public bool Wait4Respons { get; private set; }
         public bool OK
