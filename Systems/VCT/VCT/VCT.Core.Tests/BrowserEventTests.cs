@@ -233,42 +233,54 @@ namespace Maba.VCT.Core.Tests
             return host;
         }
 
-        /// <summary>A session that knows both loggers by serial and holds a confirmed setup for each.</summary>
+        /// <summary>A session that knows a 2625A and a DAQ-9600 by serial and family, with a confirmed setup for each.</summary>
         private void SessionWithTwoLoggers()
         {
             using (var journal = new SessionJournal(_root))
             {
                 journal.EnsureSession("test");
                 journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");
-                journal.BindLogger("FLUKE,2625B", "Hydra2", "21-400");
+                // The serial only has to be this logger's; the session says its family.
+                journal.BindLogger("FLUKE,2625B", "Daq9600", "31-83");
                 journal.RecordBrowserEvent("e-1", "LoggerSetup", Setup("21-337", "11,12", ("31-98", "11,12")), out _, out _);
-                journal.RecordBrowserEvent("e-2", "LoggerSetup", Setup("21-400", "1", ("31-50", "1")), out _, out _);
+                journal.RecordBrowserEvent("e-2", "LoggerSetup", Setup("31-83", "1,2", ("31-50", "1,2")), out _, out _);
             }
         }
 
+        private static int[] Channels(HardwareBL_DeviceType family) => (family.Channels ?? new System.Collections.Generic.List<int>()).ToArray();
+
         [TestMethod]
-        public void AfterARestart_EachLoggerGetsItsOwnSetupBack_AsItIsIdentified()
+        public void AfterARestart_EachLoggerGetsItsOwnSetupBack_InItsOwnFamily_AsItIsIdentified()
         {
             SessionWithTwoLoggers();
+            var settings = HardwareBL_Settings.Read();
             using (var journal = new SessionJournal(_root))
             {
                 Assert.IsNotNull(journal.OpenLatest());
                 var bus = new EventsBus { Journal = journal };
 
-                var first = Logger(bus, "FLUKE,2625A");
-                first.ApplyJournalOnIdentification();
-                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "held only until its BL starts, a moment later");
-                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-400"), "the other logger's setup waits for that logger");
-                Assert.AreEqual("21-337", first.LastKnownLoggerId, "named by the session before any browser does");
+                var fluke = Logger(bus, "FLUKE,2625A");
+                fluke.ApplyJournalOnIdentification();
+                CollectionAssert.AreEqual(new[] { 11, 12 }, Channels(settings.Hydra2type));
+                Assert.AreEqual("31-98", settings.Hydra2type.ChannelMasters.MasterFor(11));
+                Assert.AreEqual("21-337", fluke.LastKnownLoggerId, "named by the session before any browser does");
+                var daqBefore = Channels(settings.Daq9600);
 
-                // Its BL takes it (ApplyPendingWebSocketConfig); the second logger turns up later, alone.
-                HardwareBL_Settings.ClearPendingWebSocketConfig();
+                // The 2625A's BL is live now, so routing by MABA id would send the DAQ's setup to Hydra2.
+                HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
                 Logger(bus, "FLUKE,2625B").ApplyJournalOnIdentification();
-                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-400"));
-                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "restored once per run, not on every identification");
+                CollectionAssert.AreEqual(new[] { 1, 2 }, Channels(settings.Daq9600));
+                Assert.AreEqual("31-50", settings.Daq9600.ChannelMasters.MasterFor(1));
+                CollectionAssert.AreEqual(new[] { 11, 12 }, Channels(settings.Hydra2type), "the 2625A keeps its own channels");
+                Assert.AreEqual("31-98", settings.Hydra2type.ChannelMasters.MasterFor(11), "and its own sensors");
+                CollectionAssert.AreNotEqual(daqBefore, Channels(settings.Daq9600));
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("31-83"), "applied, not held");
 
-                first.ApplyJournalOnIdentification();
-                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "a replug keeps what a browser may have confirmed since");
+                // A browser confirms other channels; a replug of the 2625A keeps them.
+                settings.Hydra2type.Channels = new System.Collections.Generic.List<int> { 3 };
+                fluke.ApplyJournalOnIdentification();
+                CollectionAssert.AreEqual(new[] { 3 }, Channels(settings.Hydra2type), "restored once per run, not on every identification");
+                HardwareBL_Settings.UnregisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
             }
         }
 
@@ -289,13 +301,13 @@ namespace Maba.VCT.Core.Tests
                     Assert.IsNull(journal.OpenLatest());
                     host = Logger(bus, "FLUKE,2625A");
                     host.ApplyJournalOnIdentification();
-                    Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "no session to read yet");
+                    CollectionAssert.AreNotEqual(new[] { 11, 12 }, Channels(HardwareBL_Settings.Read().Hydra2type), "no session to read yet");
                 }
 
                 clock.Now += TimeSpan.FromSeconds(31);
                 host.JournalEvent("Marker");
                 Assert.AreEqual(id, journal.SessionId, "the unfinished session resumed");
-                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "set up again from it");
+                CollectionAssert.AreEqual(new[] { 11, 12 }, Channels(HardwareBL_Settings.Read().Hydra2type), "set up again from it");
                 Assert.AreEqual("setup restored from the session journal", host.TakePendingReconfigureReason(),
                     "it was already set up from the settings file, so it is set up again");
             }
@@ -311,10 +323,11 @@ namespace Maba.VCT.Core.Tests
                 journal.RecordBrowserEvent("e-3", "LoggerRemoved", new JObject { ["loggerId"] = "21-337" }, out _, out _);
                 var host = Logger(new EventsBus { Journal = journal }, "FLUKE,2625A");
 
+                var before = Channels(HardwareBL_Settings.Read().Hydra2type);
                 host.ApplyJournalOnIdentification();
                 Assert.IsTrue(host.ScanStopped);
                 Assert.AreEqual("removed from the session", host.TakePendingStopReason());
-                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "a removed logger is not set up again");
+                CollectionAssert.AreEqual(before, Channels(HardwareBL_Settings.Read().Hydra2type), "a removed logger is not set up again");
 
                 journal.RecordBrowserEvent("e-4", "LoggerSetup", Setup("21-337", "11"), out _, out _);
                 Assert.IsTrue(journal.TryGetLoggerSetup("FLUKE,2625A", out _, out var setup, out var removed));
@@ -376,16 +389,15 @@ namespace Maba.VCT.Core.Tests
         public void TheRestore_ClearsTheSensorsTheLoggersChannelsHadBefore_AsAConfirmDoes()
         {
             // A channel the restored setup no longer has must not keep its old sensor.
-            HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
             var settings = HardwareBL_Settings.Read();
-            settings.Hydra2type.Masters = new System.Collections.Generic.List<string> { "21-337" };
-            settings.SetWebSocketChannelMasters("21-337", "5", "31-OLD", replace: true);
+            settings.Hydra2type.ChannelMasters = ChannelMasterMap.Empty.With(new[] { 5 }, "31-OLD", replace: true);
 
-            HardwareDeviceHost.RestoreSetupToSettings(Setup("21-337", "11,12", ("31-98", "11,12")));
+            HardwareDeviceHost.RestoreSetupToSettings(Setup("21-337", "11,12", ("31-98", "11,12")), "Hydra2");
 
             var masters = settings.Hydra2type.ChannelMasters;
             Assert.AreEqual("31-98", masters.MasterFor(11));
             Assert.AreNotEqual("31-OLD", masters.MasterFor(5));
+            StringAssert.Contains(HardwareDeviceHost.RestoreSetupToSettings(Setup("21-337", "1"), null), "does not say which family");
         }
     }
 }

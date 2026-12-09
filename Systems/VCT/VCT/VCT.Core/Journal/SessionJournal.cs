@@ -428,13 +428,23 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed)
         {
+            return TryGetLoggerSetup(serial, out mabaId, out setup, out removed, out _);
+        }
+
+        /// <inheritdoc cref="TryGetLoggerSetup(string, out string, out JObject, out bool)"/>
+        /// <param name="family">The settings family the session bound the logger under (LoggerBound), else null.</param>
+        public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed, out string family)
+        {
             mabaId = null;
             setup = null;
             removed = false;
+            family = null;
             lock (_lock)
             {
                 if (_state == null) return false;
-                mabaId = _state.Loggers.FirstOrDefault(l => l.Serial == serial)?.MabaId;
+                var logger = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
+                family = logger?.Family;
+                mabaId = logger?.MabaId;
                 if (string.IsNullOrWhiteSpace(mabaId)) return true;
                 mabaId = mabaId.Trim();
                 removed = _state.RemovedLoggers.Contains(mabaId);

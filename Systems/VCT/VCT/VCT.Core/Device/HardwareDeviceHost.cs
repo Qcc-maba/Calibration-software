@@ -3,6 +3,7 @@ using Maba.VCT.Common;
 using Maba.VCT.Common.API.RemoteProtocolService;
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace Maba.VCT.Core.Device
@@ -554,9 +555,10 @@ namespace Maba.VCT.Core.Device
         {
             if (MainEventsBus?.Journal == null) return;
             string mabaId = null;
+            string family = null;
             Newtonsoft.Json.Linq.JObject setup = null;
             bool removed = false;
-            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed), false);
+            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed, out family), false);
             if (!sessionOpen)
             {
                 _journalCheckPending = true;
@@ -583,7 +585,7 @@ namespace Maba.VCT.Core.Device
             _setupRestored = true;
             try
             {
-                var summary = RestoreSetupToSettings(setup);
+                var summary = RestoreSetupToSettings(setup, family ?? BL?.SettingsFamily);
                 Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) set up again from the session: channels {2}, {3} sensor(s) - {4}",
                     SN, mabaId, (string)setup["channels"] ?? "-", (setup["sensors"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, summary);
                 if (reinitWhenRestored) MarkPendingReconfigure("setup restored from the session journal");
@@ -595,20 +597,23 @@ namespace Maba.VCT.Core.Device
         }
 
         /// <summary>
-        /// One logger's setup from the session into the BL settings, the way a Confirm puts it there: the
-        /// per-channel sensors cleared, the channel list, then each sensor on its channels.
+        /// One logger's setup from the session into the settings of its own family (the one the session
+        /// bound it under), the way a Confirm puts it there: channel list, rate, interval, and each sensor
+        /// on its channels in place of the per-channel sensors before. Never routed by MABA id - see
+        /// HardwareBL_Settings.RestoreFamilyConfig.
         /// </summary>
-        internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup)
+        internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup, string family)
         {
-            var settings = Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read();
             var loggerId = ((string)setup["loggerId"]).Trim();
-            settings.ClearWebSocketChannelMasters(loggerId);
-            var applied = settings.ApplyWebSocketConfig(loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"]);
-            foreach (var sensor in setup["sensors"] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray())
+            if (string.IsNullOrWhiteSpace(family))
             {
-                settings.SetWebSocketChannelMasters(loggerId, (string)sensor["channels"], (string)sensor["sensorId"], replace: false);
+                return "not applied: the session does not say which family the logger is";
             }
-            return applied ?? (Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.IsWebSocketConfigHeld(loggerId) ? "held until its BL starts" : "nothing to change");
+            var sensors = (setup["sensors"] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray())
+                .Select(s => new System.Collections.Generic.KeyValuePair<string, string>((string)s["sensorId"], (string)s["channels"]));
+            return Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read().RestoreFamilyConfig(
+                       family, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors)
+                   ?? "not applied: no settings family '" + family + "'";
         }
 
         /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is none. Call under _journalLock.</summary>
