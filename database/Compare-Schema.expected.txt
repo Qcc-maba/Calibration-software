@@ -198,3 +198,11 @@ ROUTINES    | STAGE only | dbo.SetUserEnglishName                              |
 # old columns stay, so PROD can take it any time; it must be there before Kate's packing columns reach main.
 # Delete this line in the change that deploys it to PROD.
 BODIES      | DIFFERS    | dbo.GetDevicesUngroupedByOrder                      | MBA-919 packing return dates + nulls-last sort, not deployed to PROD yet
+
+# ---- MBA-1086 device list through dbo.fnCustomerDevices: on STAGE 2026-12-09, PROD not yet ----------
+# The list joined dbo.vwCustomerDevices to dbo.GetPortalCustomerIds and took 26-28 s on STAGE ("Failed to load
+# devices"). PROD order: the function first, then the procedure, then tests/Test-CustomerPortalReads.sql (R9).
+# Rollback: _rollback/BOTH.dbo.GetCustomerDeviceList.before-MBA-1086.sql (the function can stay). Delete this block in
+# the change that deploys it to PROD.
+ROUTINES    | STAGE only | dbo.fnCustomerDevices                               | MBA-1086 the device view for one customer, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCustomerDeviceList                           | MBA-1086 reads dbo.fnCustomerDevices, not deployed to PROD yet

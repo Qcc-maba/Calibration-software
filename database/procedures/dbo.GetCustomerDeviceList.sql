@@ -40,6 +40,12 @@ GO
 --              The caller's customers come from dbo.GetPortalCustomerIds and nothing else
 --              (section 2, point 7.2). The e-mail is the app's signed-in session.
 --
+-- 2026-12-09 - MBA-1086: reads dbo.fnCustomerDevices per customer instead of joining the view.
+--              Joined to dbo.GetPortalCustomerIds, the view grouped the visits of every customer
+--              before filtering: 26-28 s on STAGE for a contact of customer 545 (192 devices), and
+--              the portal showed "Failed to load devices". The function returns the view's rows
+--              (checked for every customer) with the filter inside: 78 ms.
+--
 -- 2026-08-31 - MBA-943: the caller is a SET of customers, not one. davide@iscar.co.il is a contact
 --              of 22 ישקר entities; the old single-customer rule showed him an empty portal.
 --              customerName says which company each device belongs to (front end: MBA-942).
@@ -85,8 +91,9 @@ BEGIN
         ,v.LatestOrderDetailsItemId                                               AS latestOrderDetailsItemId
         ,v.IsRegistered                                                           AS isRegistered
         ,v.VisitCount                                                             AS visitCount
+    /* MBA-1086: the function, not the view - see the header */
     FROM dbo.GetPortalCustomerIds(@LoggedInUserEmail) AS mine
-    JOIN dbo.vwCustomerDevices           AS v   ON v.CustomerId = mine.CustomerId
+    CROSS APPLY dbo.fnCustomerDevices(mine.CustomerId) AS v
     LEFT JOIN [dbo].[OrderDetailsItems]  AS li  ON li.OrderDetailsItemId = v.LatestOrderDetailsItemId
     LEFT JOIN [dbo].[OrderDetails]       AS od  ON od.OrderDetailId      = li.OrderDetailId
     LEFT JOIN [dbo].[OrderWorkPlans]     AS wp  ON wp.OrderWorkPlanId    = od.OrderWorkPlanId

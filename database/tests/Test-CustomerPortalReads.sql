@@ -74,6 +74,9 @@
         R7  MBA-996: a hidden device leaves the list and the detail; a device typed in for the set
             is listed as not registered with no visit and opens; another customer's is in neither.
         R8  MBA-1063: GetCustomerDashboardData still works when its query passes 4000 characters.
+        R9  MBA-1086: dbo.fnCustomerDevices returns exactly dbo.vwCustomerDevices' rows for every
+            customer, and GetCustomerDeviceList answers within 5 s for @Me and for a contact of the
+            customer with the most shown devices.
 
     MBA-996 (2026-11-15): the device list and detail return dbo.CustomerDevices ids, so their R2
     check maps id to a device of the set and latestOrderDetailsItemId to an item of the set; the
@@ -860,5 +863,74 @@ END;
 INSERT @Out SELECT N'R8 long query', N'query over 4000 characters with a search: same rows as the procedure', CONCAT(@M, N' rows, no error'),
        IIF(@Err IS NULL, CONCAT(@N, N' rows'), LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)),
        COALESCE(@DashSkip, CASE WHEN @Err IS NULL AND @N = @M THEN N'PASS' ELSE N'FAIL' END);
+
+
+/* =============================================================================================
+   R9 - MBA-1086: the device list reads dbo.fnCustomerDevices, the view for one customer.
+   Joined to dbo.GetPortalCustomerIds, the view grouped every customer's visits before filtering:
+   26-28 s on STAGE (2026-12-09) and the portal's "Failed to load devices". The function copies the
+   view's rules, so the two must agree row for row - for every customer, not just the fixtures -
+   and the list must stay fast. 5 s is far above today's 0.3 s and far below the failure.
+   ============================================================================================= */
+SELECT @N = NULL, @M = NULL, @Err = NULL, @Msg = NULL;
+BEGIN TRY
+    SELECT @N = COUNT(*) FROM (
+        SELECT * FROM dbo.vwCustomerDevices
+        EXCEPT
+        SELECT f.* FROM (SELECT DISTINCT CustomerId FROM dbo.CustomerDevices) AS c
+        CROSS APPLY dbo.fnCustomerDevices(c.CustomerId) AS f) AS x;
+    SELECT @M = COUNT(*) FROM (
+        SELECT f.* FROM (SELECT DISTINCT CustomerId FROM dbo.CustomerDevices) AS c
+        CROSS APPLY dbo.fnCustomerDevices(c.CustomerId) AS f
+        EXCEPT
+        SELECT * FROM dbo.vwCustomerDevices) AS x;
+END TRY
+BEGIN CATCH
+    SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+END CATCH;
+INSERT @Out SELECT N'R9 devices', N'fnCustomerDevices = vwCustomerDevices for every customer', N'0 + 0 differing rows',
+       IIF(@Err IS NULL, CONCAT(@N, N' + ', @M, N' differing rows'), LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)),
+       CASE WHEN @Err IS NULL AND @N = 0 AND @M = 0 THEN N'PASS' ELSE N'FAIL' END;
+
+DECLARE @Busiest NVARCHAR(100) =
+    (SELECT TOP (1) cc.CustomerContactEmail
+     FROM dbo.CustomerContacts AS cc
+     WHERE ISNULL(cc.IsDeleted, 0) = 0 AND ISNULL(cc.IsActive, 1) = 1
+       AND cc.CustomerId = (SELECT TOP (1) v.CustomerId FROM dbo.vwCustomerDevices AS v
+                            GROUP BY v.CustomerId ORDER BY COUNT(*) DESC, v.CustomerId)
+       AND EXISTS (SELECT 1 FROM dbo.GetPortalCustomerIds(cc.CustomerContactEmail))
+     ORDER BY cc.CustomerContactId);
+DECLARE @Timed TABLE (Who NVARCHAR(20), Email NVARCHAR(100));
+INSERT @Timed VALUES (N'@Me', @Me), (N'busiest customer', @Busiest);
+DECLARE @TimedWho NVARCHAR(20), @TimedEmail NVARCHAR(100), @T0 DATETIME2, @Ms INT;
+DECLARE timed CURSOR LOCAL FAST_FORWARD FOR SELECT Who, Email FROM @Timed;
+OPEN timed;
+FETCH NEXT FROM timed INTO @TimedWho, @TimedEmail;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    SELECT @N = NULL, @Ms = NULL, @Err = NULL, @Msg = NULL;
+    IF @TimedEmail IS NOT NULL
+    BEGIN
+        BEGIN TRY
+            TRUNCATE TABLE #Dev;
+            SET @T0 = SYSDATETIME();
+            INSERT #Dev EXEC dbo.GetCustomerDeviceList @LoggedInUserEmail = @TimedEmail;
+            SET @Ms = DATEDIFF(MILLISECOND, @T0, SYSDATETIME());
+            SELECT @N = COUNT(*) FROM #Dev;
+        END TRY
+        BEGIN CATCH
+            SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        END CATCH;
+    END;
+    INSERT @Out SELECT N'R9 devices', CONCAT(N'GetCustomerDeviceList within 5 s - ', @TimedWho), N'< 5000 ms',
+           CASE WHEN @TimedEmail IS NULL THEN N'no contact'
+                WHEN @Err IS NOT NULL THEN LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)
+                ELSE CONCAT(@Ms, N' ms, ', @N, N' rows') END,
+           CASE WHEN @TimedEmail IS NULL THEN N'SKIP - fixture missing'
+                WHEN @Err IS NULL AND @Ms < 5000 THEN N'PASS' ELSE N'FAIL' END;
+    FETCH NEXT FROM timed INTO @TimedWho, @TimedEmail;
+END;
+CLOSE timed;
+DEALLOCATE timed;
 
 SELECT Seq, Section, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
