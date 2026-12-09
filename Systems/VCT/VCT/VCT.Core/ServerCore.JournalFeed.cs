@@ -195,9 +195,18 @@ namespace Maba.VCT.Core
             {
                 case "LoggerSetup":
                     if (data["loggerId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)data["loggerId"])) return "LoggerSetup needs loggerId";
+                    foreach (var field in new[] { "rate", "interval", "channels" })
+                    {
+                        if (!IsTextOrNumber(data[field])) return "LoggerSetup " + field + " must be text";
+                    }
                     if (data["sensors"] != null && !(data["sensors"] is JArray)) return "LoggerSetup sensors must be a list";
-                    if (data["sensors"] is JArray sensors && sensors.Any(s => !(s is JObject) || s["sensorId"]?.Type != JTokenType.String))
-                        return "every LoggerSetup sensor needs sensorId";
+                    if (data["sensors"] is JArray sensors)
+                    {
+                        if (sensors.Any(s => !(s is JObject) || s["sensorId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)s["sensorId"])))
+                            return "every LoggerSetup sensor needs sensorId";
+                        if (sensors.Any(s => !IsTextOrNumber(s["channels"]) || !IsTextOrNumber(s["units"]) || !IsTextOrNumber(s["resolution"])))
+                            return "LoggerSetup sensor channels, units and resolution must be text";
+                    }
                     return null;
                 case "LoggerRemoved":
                     return data["loggerId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["loggerId"]) ? null : "LoggerRemoved needs loggerId";
@@ -208,19 +217,30 @@ namespace Maba.VCT.Core
             }
         }
 
+        /// <summary>Absent, null, text or a number: what the setup's fields are read as.</summary>
+        private static bool IsTextOrNumber(JToken token)
+        {
+            return token == null || token.Type == JTokenType.Null || token.Type == JTokenType.String
+                || token.Type == JTokenType.Integer || token.Type == JTokenType.Float;
+        }
+
         /// <summary>
         /// MBA-1012 PR 5 (Jira 38697): a logger removed from the session that is still connected is read
         /// back - what it holds up to now is kept - and stopped, so nothing is recorded after the removal.
+        /// Found by the MABA id the browsers named it by, or - after a restart, before any browser has -
+        /// by the serial the session bound to that id. One not connected now is held stopped when it is
+        /// identified again (HardwareDeviceHost.ApplyJournalOnIdentification).
         /// </summary>
         private void ActOnBrowserEvent(string type, JObject data)
         {
             if (!string.Equals(type, "LoggerRemoved", StringComparison.Ordinal)) return;
             var loggerId = ((string)data["loggerId"]).Trim();
+            var serials = new HashSet<string>(MainEventsBus?.Journal?.SerialsOf(loggerId) ?? new List<string>(), StringComparer.Ordinal);
             var devices = new List<Device.HardwareDeviceHost>();
             DeviceHost_Slim.MyReadLock(list =>
             {
                 devices.AddRange(list.Values.Where(d => d != null
-                    && string.Equals(d.LastKnownLoggerId, loggerId, StringComparison.OrdinalIgnoreCase)));
+                    && (string.Equals(d.LastKnownLoggerId, loggerId, StringComparison.OrdinalIgnoreCase) || serials.Contains(d.SN))));
             });
             foreach (var device in devices)
             {
@@ -252,39 +272,6 @@ namespace Maba.VCT.Core
                 ["session"] = sessionId,
                 ["loggers"] = new JArray(loggers),
             });
-        }
-
-        /// <summary>
-        /// MBA-1012 PR 5: after a restart, the open session's logger setup goes back into the BL settings,
-        /// as the operator's Confirm put it there - so the loggers are set up and scan the operator's
-        /// channels and sensors again on their own (PR 4), not the settings file's, before any browser
-        /// connects. At startup no logger is identified yet, so this is held and applied when each one is,
-        /// as an early Confirm is (MBA-967). A browser's next Confirm replaces it, as always.
-        /// </summary>
-        internal void RestoreSetupFromJournal(Journal.SessionJournal journal)
-        {
-            var loggers = journal.GetSetup(out var sessionId);
-            if (loggers.Count == 0) return;
-            var settings = HardwareBL_Settings.Read();
-            foreach (var setup in loggers)
-            {
-                try
-                {
-                    var loggerId = ((string)setup["loggerId"]).Trim();
-                    var applied = settings.ApplyWebSocketConfig(loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"]);
-                    var sensors = setup["sensors"] as JArray ?? new JArray();
-                    foreach (var sensor in sensors)
-                    {
-                        settings.SetWebSocketChannelMasters(loggerId, (string)sensor["channels"], (string)sensor["sensorId"], replace: false);
-                    }
-                    Libs.Trace.Tracer.Info("[STARTUP] Session {0}: logger {1} set up again from the journal - channels {2}, {3} sensor(s){4}",
-                        sessionId, loggerId, (string)setup["channels"] ?? "-", sensors.Count, applied != null ? " (" + applied + ")" : " (held until it is identified)");
-                }
-                catch (Exception ex)
-                {
-                    Libs.Trace.Tracer.Info("[STARTUP] Session {0}: a logger setup from the journal was not applied: {1}", sessionId, ex.Message);
-                }
-            }
         }
 
         private static void Reply(WebSocketDeviceHost client, JObject message)

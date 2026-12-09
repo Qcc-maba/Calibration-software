@@ -421,6 +421,41 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
+        /// MBA-1012 PR 5: what the open session holds for the logger with this serial, as it is identified:
+        /// its MABA id (LoggerBound; null when the session does not know the logger), a copy of its setup
+        /// (null when there is none), and whether it was removed from the session. False when no session is
+        /// open. Opens no session.
+        /// </summary>
+        public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed)
+        {
+            mabaId = null;
+            setup = null;
+            removed = false;
+            lock (_lock)
+            {
+                if (_state == null) return false;
+                mabaId = _state.Loggers.FirstOrDefault(l => l.Serial == serial)?.MabaId;
+                if (string.IsNullOrWhiteSpace(mabaId)) return true;
+                mabaId = mabaId.Trim();
+                removed = _state.RemovedLoggers.Contains(mabaId);
+                JObject found;
+                if (_state.Setup.TryGetValue(mabaId, out found)) setup = (JObject)found.DeepClone();
+                return true;
+            }
+        }
+
+        /// <summary>MBA-1012 PR 5: the serials the open session bound to a logger's MABA id (LoggerBound).</summary>
+        public IList<string> SerialsOf(string mabaId)
+        {
+            lock (_lock)
+            {
+                if (_state == null || string.IsNullOrWhiteSpace(mabaId)) return new List<string>();
+                return _state.Loggers.Where(l => string.Equals((l.MabaId ?? "").Trim(), mabaId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    .Select(l => l.Serial).ToList();
+            }
+        }
+
+        /// <summary>
         /// MBA-1012 PR 5: the open session's logger setup (<see cref="SessionState.Setup"/>), as copies,
         /// ordered by logger. Empty with a null <paramref name="sessionId"/> when no session is open. Opens
         /// no session.

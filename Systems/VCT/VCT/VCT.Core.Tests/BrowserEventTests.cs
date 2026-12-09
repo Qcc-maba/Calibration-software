@@ -217,27 +217,175 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        private sealed class StepClock : IJournalClock
+        {
+            public DateTimeOffset Now { get; set; } = new DateTimeOffset(2026, 12, 9, 9, 0, 0, TimeSpan.FromHours(2));
+        }
+
+        /// <summary>A logger host with this identification serial, on <paramref name="bus"/>.</summary>
+        private static HardwareDeviceHost Logger(EventsBus bus, string serial)
+        {
+            var link = new MockComLayer();
+            var host = new HardwareDeviceHost(bus, link, new DeviceSettings());
+            var idn = System.Text.Encoding.ASCII.GetBytes(serial + "\r\n");
+            link.SimulateDataReceived(idn, 0, idn.Length);
+            host.InitSessions();
+            return host;
+        }
+
+        /// <summary>A session that knows both loggers by serial and holds a confirmed setup for each.</summary>
+        private void SessionWithTwoLoggers()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.EnsureSession("test");
+                journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");
+                journal.BindLogger("FLUKE,2625B", "Hydra2", "21-400");
+                journal.RecordBrowserEvent("e-1", "LoggerSetup", Setup("21-337", "11,12", ("31-98", "11,12")), out _, out _);
+                journal.RecordBrowserEvent("e-2", "LoggerSetup", Setup("21-400", "1", ("31-50", "1")), out _, out _);
+            }
+        }
+
         [TestMethod]
-        public void AfterARestart_TheSessionsSetupGoesBackIntoTheSettings_BeforeAnyBrowserConnects()
+        public void AfterARestart_EachLoggerGetsItsOwnSetupBack_AsItIsIdentified()
+        {
+            SessionWithTwoLoggers();
+            using (var journal = new SessionJournal(_root))
+            {
+                Assert.IsNotNull(journal.OpenLatest());
+                var bus = new EventsBus { Journal = journal };
+
+                var first = Logger(bus, "FLUKE,2625A");
+                first.ApplyJournalOnIdentification();
+                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "held only until its BL starts, a moment later");
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-400"), "the other logger's setup waits for that logger");
+                Assert.AreEqual("21-337", first.LastKnownLoggerId, "named by the session before any browser does");
+
+                // Its BL takes it (ApplyPendingWebSocketConfig); the second logger turns up later, alone.
+                HardwareBL_Settings.ClearPendingWebSocketConfig();
+                Logger(bus, "FLUKE,2625B").ApplyJournalOnIdentification();
+                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-400"));
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "restored once per run, not on every identification");
+
+                first.ApplyJournalOnIdentification();
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "a replug keeps what a browser may have confirmed since");
+            }
+        }
+
+        [TestMethod]
+        public void ASessionLockedAtStartUp_RestoresTheSetupWhenTheLoggerFirstReachesIt_AndReinitsIt()
+        {
+            string id;
+            SessionWithTwoLoggers();
+            using (var before = new SessionJournal(_root)) { id = before.OpenLatest(); }
+
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var bus = new EventsBus { Journal = journal };
+                HardwareDeviceHost host;
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    host = Logger(bus, "FLUKE,2625A");
+                    host.ApplyJournalOnIdentification();
+                    Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "no session to read yet");
+                }
+
+                clock.Now += TimeSpan.FromSeconds(31);
+                host.JournalEvent("Marker");
+                Assert.AreEqual(id, journal.SessionId, "the unfinished session resumed");
+                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "set up again from it");
+                Assert.AreEqual("setup restored from the session journal", host.TakePendingReconfigureReason(),
+                    "it was already set up from the settings file, so it is set up again");
+            }
+        }
+
+        [TestMethod]
+        public void ALoggerRemovedWhileItWasNotConnected_IsHeldStoppedWhenItIsIdentified_AndAConfirmBringsItBack()
+        {
+            SessionWithTwoLoggers();
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                journal.RecordBrowserEvent("e-3", "LoggerRemoved", new JObject { ["loggerId"] = "21-337" }, out _, out _);
+                var host = Logger(new EventsBus { Journal = journal }, "FLUKE,2625A");
+
+                host.ApplyJournalOnIdentification();
+                Assert.IsTrue(host.ScanStopped);
+                Assert.AreEqual("removed from the session", host.TakePendingStopReason());
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "a removed logger is not set up again");
+
+                journal.RecordBrowserEvent("e-4", "LoggerSetup", Setup("21-337", "11"), out _, out _);
+                Assert.IsTrue(journal.TryGetLoggerSetup("FLUKE,2625A", out _, out var setup, out var removed));
+                Assert.IsFalse(removed, "set up again: no longer removed");
+                Assert.AreEqual("11", (string)setup["channels"]);
+            }
+        }
+
+        [TestMethod]
+        public void ARemovalAfterARestart_FindsTheLoggerByTheSessionsSerial_BeforeAnyBrowserNamedIt()
+        {
+            SessionWithTwoLoggers();
+            using (var s = Start())
+            {
+                var host = Logger(s.Server.MainEventsBus, "FLUKE,2625A");
+                host.BL = new MockDeviceBL { SettingsFamily = Hydra2DeviceBL.SETTINGS_FAMILY, CanStopScanning = true };
+                var f = typeof(ServerCore).GetField("DeviceHost_Slim", BindingFlags.Instance | BindingFlags.NonPublic);
+                ((MyReaderWriterLockSlim<ConcurrentDictionary<string, HardwareDeviceHost>>)f.GetValue(s.Server)).MyWriteLock(d => d.TryAdd(host.SN, host));
+                Assert.IsNull(host.LastKnownLoggerId);
+
+                s.Send(Event("e-9", "LoggerRemoved", new JObject { ["loggerId"] = "21-337" }));
+                Assert.IsTrue(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void ASensorRemoved_TakesItsChannelsOffTheLogger_AndIsFoundWhateverTheSpaces()
         {
             using (var s = Start())
             {
-                s.Send(Event("e-1", "LoggerSetup", Setup("21-337", "11,12", ("31-98", "11,12"))));
+                s.Send(Event("e-1", "LoggerSetup", Setup("21-337", "01,02,03,04", ("31-98", "1,2"), ("31-99 ", "03,04"))));
+                s.Send(Event("e-2", "SensorRemoved", new JObject { ["sensorId"] = "31-99" }));
+                s.Send("{\"op\":\"GetSetup\"}");
+                var logger = ((JArray)s.LastReply("Setup")["loggers"]).Single();
+                Assert.AreEqual("1,2", (string)logger["channels"], "after a restart they would be scanned with no sensor of their own");
+                CollectionAssert.AreEqual(new[] { "31-98" }, logger["sensors"].Select(x => (string)x["sensorId"]).ToArray());
             }
-            HardwareBL_Settings.ClearPendingWebSocketConfig();
-            Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"));
+        }
 
-            var server = new ServerCore();
-            try
+        [TestMethod]
+        public void ALoggerSetupWhoseFieldsAreNotText_IsRejectedAtOnce()
+        {
+            using (var s = Start())
             {
-                server.StartJournal(_root);
-                Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"),
-                    "no logger identified yet: held, and applied when it is, as an early Confirm is");
+                var bad = Setup("21-337", "1");
+                bad["channels"] = new JArray(1, 2, 3);
+                s.Send(Event("e-1", "LoggerSetup", bad));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "channels must be text");
+
+                var badSensor = Setup("21-337", "1", ("31-98", "1"));
+                badSensor["sensors"][0]["channels"] = new JObject();
+                s.Send(Event("e-2", "LoggerSetup", badSensor));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "must be text");
+                Assert.IsNull(s.LastReply("EventSaved"));
             }
-            finally
-            {
-                server.Stop();
-            }
+        }
+
+        [TestMethod]
+        public void TheRestore_ClearsTheSensorsTheLoggersChannelsHadBefore_AsAConfirmDoes()
+        {
+            // A channel the restored setup no longer has must not keep its old sensor.
+            HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
+            var settings = HardwareBL_Settings.Read();
+            settings.Hydra2type.Masters = new System.Collections.Generic.List<string> { "21-337" };
+            settings.SetWebSocketChannelMasters("21-337", "5", "31-OLD", replace: true);
+
+            HardwareDeviceHost.RestoreSetupToSettings(Setup("21-337", "11,12", ("31-98", "11,12")));
+
+            var masters = settings.Hydra2type.ChannelMasters;
+            Assert.AreEqual("31-98", masters.MasterFor(11));
+            Assert.AreNotEqual("31-OLD", masters.MasterFor(5));
         }
     }
 }

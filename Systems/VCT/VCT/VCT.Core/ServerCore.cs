@@ -949,8 +949,8 @@ namespace Maba.VCT.Core
                     : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
                     reopened, journal.LastSeq, root);
                 MainEventsBus.Journal = journal;
-                // MBA-1012 PR 5: the loggers scan the operator's setup again, before any browser connects.
-                RestoreSetupFromJournal(journal);
+                // MBA-1012 PR 5: each logger gets the session's setup back as it is identified
+                // (HardwareDeviceHost.ApplyJournalOnIdentification), before any browser connects.
                 // MBA-1012 PR 3: browsers that subscribe are fed from it.
                 StartJournalFeed(journal);
                 return journal;
@@ -2276,6 +2276,17 @@ namespace Maba.VCT.Core
                     {
                         list.TryGetValue(newPending.D.SN, out _DeviceHost);
                     });
+
+                    // MBA-1012 PR 5: the session's setup back, or the logger held stopped when it was removed
+                    // from the session - before its BL starts or its link is set up again below.
+                    try
+                    {
+                        (_DeviceHost ?? newPending.D as HardwareDeviceHost)?.ApplyJournalOnIdentification();
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} the session's setup was not checked: {1}", newPending.D.SN, ex.Message);
+                    }
 
                     //for exists device, update ComLayer
                     if (_DeviceHost != null)

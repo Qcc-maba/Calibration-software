@@ -53,6 +53,8 @@ namespace Maba.VCT.Core.Journal
         /// deleted from the journal itself.
         /// </summary>
         public readonly Dictionary<string, JObject> Setup = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Loggers (MABA id) removed from the session and not set up again since: held stopped whenever they are identified.</summary>
+        public readonly HashSet<string> RemovedLoggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public void Apply(long seq, string type, JObject data)
         {
@@ -117,13 +119,16 @@ namespace Maba.VCT.Core.Journal
                     var setup = (JObject)data.DeepClone();
                     setup.Remove("eventId");
                     Setup[loggerId.Trim()] = setup;
+                    RemovedLoggers.Remove(loggerId.Trim());
                     break;
                 }
 
                 case "LoggerRemoved":
                 {
                     var loggerId = (string)data["loggerId"];
-                    if (!string.IsNullOrWhiteSpace(loggerId)) Setup.Remove(loggerId.Trim());
+                    if (string.IsNullOrWhiteSpace(loggerId)) break;
+                    Setup.Remove(loggerId.Trim());
+                    RemovedLoggers.Add(loggerId.Trim());
                     break;
                 }
 
@@ -136,9 +141,17 @@ namespace Maba.VCT.Core.Journal
                     {
                         if (!string.IsNullOrWhiteSpace(onlyLogger) && !string.Equals(entry.Key, onlyLogger.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
                         if (!(entry.Value["sensors"] is JArray sensors)) continue;
-                        foreach (var sensor in sensors.Where(s => string.Equals((string)s["sensorId"], sensorId.Trim(), StringComparison.OrdinalIgnoreCase)).ToList())
+                        var removed = sensors.Where(s => string.Equals(((string)s["sensorId"] ?? "").Trim(), sensorId.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (removed.Count == 0) continue;
+                        foreach (var sensor in removed) sensor.Remove();
+                        // Its channels leave the logger's list too, unless a sensor still there has them: after
+                        // a restart they would be scanned with no sensor of their own, and corrected as another's.
+                        var kept = new HashSet<int>(sensors.SelectMany(s => ParseChannels((string)s["channels"])));
+                        var gone = new HashSet<int>(removed.SelectMany(s => ParseChannels((string)s["channels"])));
+                        gone.ExceptWith(kept);
+                        if (gone.Count > 0 && entry.Value["channels"] != null)
                         {
-                            sensor.Remove();
+                            entry.Value["channels"] = string.Join(",", ParseChannels((string)entry.Value["channels"]).Where(c => !gone.Contains(c)));
                         }
                     }
                     break;
@@ -154,6 +167,19 @@ namespace Maba.VCT.Core.Journal
                     break;
                 }
             }
+        }
+
+        /// <summary>A channel list as sent ("1,2,11" or "01,02"); what is not a number is left out.</summary>
+        internal static List<int> ParseChannels(string csv)
+        {
+            var channels = new List<int>();
+            if (string.IsNullOrWhiteSpace(csv)) return channels;
+            foreach (var part in csv.Split(','))
+            {
+                int channel;
+                if (int.TryParse(part.Trim(), out channel)) channels.Add(channel);
+            }
+            return channels;
         }
 
         public JObject ToSnapshot()

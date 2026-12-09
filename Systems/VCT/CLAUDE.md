@@ -106,9 +106,15 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   `LoggerSetup` / `LoggerRemoved` / `SensorRemoved` (`ValidateKnownBrowserEvent`); other types are kept
   as sent.
 - **The session's setup is rebuilt from those** (`SessionState.Setup`: each logger's last `LoggerSetup`
-  minus the removals; nothing is deleted from the journal). `{"op":"GetSetup"}` returns it, and
-  `RestoreSetupFromJournal` puts it back into the BL settings when VCT starts. `LoggerRemoved` for a
-  connected logger stops it (`RequestStopScanning`, which reads back first).
+  minus the removals - a `SensorRemoved` takes the sensor's channels off the logger too; nothing is
+  deleted from the journal). `{"op":"GetSetup"}` returns it.
+- **It goes back per logger, as each is identified** (`HardwareDeviceHost.ApplyJournalOnIdentification`,
+  called by the device timer before the BL starts or the link is set up again), found by serial through
+  the session's `LoggerBound` - never for all loggers at VCT start, when none is identified: held side by
+  side they cancel out, and a hold expires after 5 min. Once per run; a session locked at start-up is
+  checked when the logger's first record reaches it (then a re-init). A logger in
+  `SessionState.RemovedLoggers` is held stopped instead. `LoggerRemoved` stops a connected logger, found
+  by `LastKnownLoggerId` or the session's serial (`RequestStopScanning`, which reads back first).
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
