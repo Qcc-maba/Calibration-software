@@ -264,6 +264,27 @@ FROM [dbo].[Statuses] as s2
 JOIN [dbo].[StatusesCategories] as sc2 ON s2.StatusCategoryId = sc2.StatusCategoryId
 WHERE sc2.StatusDescriptionENG = 'OrderStatus' AND s2.StatusDescriptionENG = 'AwaitingConfirmation';
 
+/*  MBA-919: the packing screen shows ExpectedReturnDate (original) and ActualReturnDate (current)
+    in place of the reception and calibration dates. Both are sparse - about a third of packing
+    rows carry them - so a plain ORDER BY ... ASC opened the screen on blank rows, because SQL
+    Server sorts NULLs first. Rows that HAVE a value come first in both directions and the
+    requested direction orders them, the same treatment GetWorkPlanData gives these two columns
+    on the validator (MBA-905). The expression is the column itself rather than the alias, since
+    ORDER BY cannot use a select-list alias inside an expression.
+    Many rows share a date and two thirds share NULL, so the table's primary key
+    (OrderDetailId, OrderDetailsItemId - the item id alone is not unique) ends the sort: without it
+    the order of ties is arbitrary and OFFSET/FETCH paging could repeat or skip rows. */
+DECLARE @SortExpr NVARCHAR(200) = NULL;
+IF @OrderBy = N'ExpectedReturnDate' SET @SortExpr = N'itm.ExpectedReturnDate';
+IF @OrderBy = N'ActualReturnDate'   SET @SortExpr = N'itm.ActualReturnDate';
+IF @SortExpr IS NOT NULL
+BEGIN
+    SET @OrderBy = CONCAT(N'IIF(', @SortExpr, N' IS NULL,1,0) ASC, ', @SortExpr,
+                          CASE WHEN @OrderByAsc = 0 THEN N' DESC' ELSE N' ASC' END,
+                          N', od.OrderDetailId ASC, itm.OrderDetailsItemId ASC');
+    SET @OrderByAsc = NULL;
+END
+
 DECLARE @sql NVARCHAR(MAX) =
 
 CONCAT(
@@ -329,6 +350,10 @@ CONCAT(
 	,itm.[ActualCalibrationDate]
 
 	,itm.ExpectedReturnDate as CalibrationDeadline
+
+	,itm.ExpectedReturnDate
+
+	,itm.ActualReturnDate
 
 	,c.CustomerName
 

@@ -3,6 +3,7 @@ using Maba.VCT.Common;
 using Maba.VCT.Common.API.RemoteProtocolService;
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace Maba.VCT.Core.Device
@@ -237,6 +238,7 @@ namespace Maba.VCT.Core.Device
         }
         public void Timer()
         {
+            JournalFlushHeld();
             if (Sessions != null)
             {
                 for (int i = 0; i < Sessions.Length; i++)
@@ -472,9 +474,452 @@ namespace Maba.VCT.Core.Device
         public string LastKnownLoggerId
         {
             get { return System.Threading.Volatile.Read(ref _lastKnownLoggerId); }
-            internal set { System.Threading.Volatile.Write(ref _lastKnownLoggerId, value); }
+            internal set
+            {
+                var previous = System.Threading.Volatile.Read(ref _lastKnownLoggerId);
+                System.Threading.Volatile.Write(ref _lastKnownLoggerId, value);
+                if (value != previous && !string.IsNullOrEmpty(value))
+                {
+                    // MBA-1012: the journal learns the logger's MABA id (LoggerBound).
+                    JournalLoggerId(value);
+                }
+            }
         }
         private string _lastKnownLoggerId;
+
+        #region MBA-1012 session journal
+
+        /*  The BL hands the journal what only it knows - the configuration it actually programmed,
+            the logger's clock offset, the certificates it loaded, each scan's raw values - and the
+            journal writes it to disk BEFORE the scan is broadcast. With no journal on the bus
+            (tests, GUIMonitor) every call does nothing. */
+
+        private readonly object _journalLock = new object();
+        private int _journalLoggerRef = -1;
+        private string _journalSessionId;
+
+        // The family name the BLs write into ScanConfig ("Hydra2", "Daq9600"), not the class name.
+        private string JournalFamily => BL?.SettingsFamily;
+
+        /// <summary>
+        /// Runs one journal call under the host's journal lock and never lets it throw: these run on
+        /// the poll thread, the WebSocket thread and the certificate load, and a journal problem must
+        /// not stop a scan from being broadcast or an init from finishing.
+        /// </summary>
+        private T JournalGuarded<T>(Func<Journal.SessionJournal, T> call, T fallback)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null) return fallback;
+            try
+            {
+                T result;
+                lock (_journalLock)
+                {
+                    result = call(journal);
+                }
+                if (_journalSessionReached)
+                {
+                    _journalSessionReached = false;
+                    ApplyJournal(reinitWhenRestored: true);
+                }
+                return result;
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} journal call failed: {1}", SN, ex.Message);
+                return fallback;
+            }
+        }
+
+        /*  MBA-1012 PR 5: what the open session holds for this logger is applied as it is identified - by its
+            serial, through the session's LoggerBound - rather than once for every logger when VCT starts,
+            when none is identified yet: held side by side, several loggers' setups cancelled each other out,
+            and a hold expires after five minutes. When no session can be read at identification (the last
+            one is locked and being retried), the check waits for the first record that reaches one. */
+        private volatile bool _journalCheckPending;
+        private volatile bool _journalSessionReached;
+        private volatile bool _setupRestored;
+
+        /// <summary>
+        /// MBA-1012 PR 5: the logger was identified, or found again on a new link (ServerCore, before its BL
+        /// starts or its link is re-initialised). Takes its MABA id from the session, sets it up again with
+        /// the session's setup - once per run of VCT, the first time it is identified - and holds it stopped
+        /// when it was removed from the session.
+        /// </summary>
+        public void ApplyJournalOnIdentification()
+        {
+            ApplyJournal(reinitWhenRestored: false);
+        }
+
+        private void ApplyJournal(bool reinitWhenRestored)
+        {
+            if (MainEventsBus?.Journal == null) return;
+            string mabaId = null;
+            string family = null;
+            Newtonsoft.Json.Linq.JObject setup = null;
+            bool removed = false;
+            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed, out family), false);
+            if (!sessionOpen)
+            {
+                _journalCheckPending = true;
+                return;
+            }
+            _journalCheckPending = false;
+            if (string.IsNullOrEmpty(mabaId)) return;
+
+            if (string.IsNullOrEmpty(LastKnownLoggerId))
+            {
+                // The browsers name it by this id; until one does, alerts and a removal find it by it.
+                LastKnownLoggerId = mabaId;
+            }
+
+            if (removed)
+            {
+                if (_scanStopped) return;
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) was removed from the session; holding it stopped", SN, mabaId);
+                RequestStopScanning("removed from the session");
+                return;
+            }
+
+            if (setup == null || _setupRestored) return;
+            _setupRestored = true;
+            try
+            {
+                var summary = RestoreSetupToSettings(setup, family ?? BL?.SettingsFamily);
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) set up again from the session: channels {2}, {3} sensor(s) - {4}",
+                    SN, mabaId, (string)setup["channels"] ?? "-", (setup["sensors"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, summary);
+                if (reinitWhenRestored) MarkPendingReconfigure("setup restored from the session journal");
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) the session's setup was not applied: {2}", SN, mabaId, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// One logger's setup from the session into the settings of its own family (the one the session
+        /// bound it under), the way a Confirm puts it there: channel list, rate, interval, and each sensor
+        /// on its channels in place of the per-channel sensors before. Never routed by MABA id - see
+        /// HardwareBL_Settings.RestoreFamilyConfig.
+        /// </summary>
+        internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup, string family)
+        {
+            var loggerId = ((string)setup["loggerId"]).Trim();
+            if (string.IsNullOrWhiteSpace(family))
+            {
+                return "not applied: the session does not say which family the logger is";
+            }
+            var sensors = (setup["sensors"] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray())
+                .Select(s => new System.Collections.Generic.KeyValuePair<string, string>((string)s["sensorId"], (string)s["channels"]));
+            return Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read().RestoreFamilyConfig(
+                       family, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors)
+                   ?? "not applied: no settings family '" + family + "'";
+        }
+
+        /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is none. Call under _journalLock.</summary>
+        private int JournalLoggerRef(Journal.SessionJournal journal)
+        {
+            var sessionId = journal.EnsureSession("scan");
+            if (sessionId == null)
+            {
+                return -1;
+            }
+            if (sessionId != _journalSessionId)
+            {
+                _journalSessionId = sessionId;
+                _journalLoggerRef = -1;
+                // MBA-1012 PR 5: a session that could not be read when this logger was identified - checked
+                // once this call has let go of the lock (JournalGuarded).
+                if (_journalCheckPending) _journalSessionReached = true;
+            }
+            if (_journalLoggerRef < 0)
+            {
+                _journalLoggerRef = journal.BindLogger(SN, JournalFamily, LastKnownLoggerId);
+            }
+            return _journalLoggerRef;
+        }
+
+        /*  Records made while no session can be opened - the unfinished session from before a
+            restart is locked and being retried (up to ~5 min), or the disk refuses a new one - are
+            held here in order and written as soon as a session opens, before the record that opened
+            it. Kept in memory only, so a crash inside that window still loses them; capped so a disk
+            that never comes back does not grow the service without limit. */
+        private sealed class HeldRecord
+        {
+            public bool IsScan;
+            public Func<Journal.SessionJournal, int, bool> Write;
+            /// <summary>
+            /// A held scan's stamp (SessionJournal.HoldStamp), taken when it is held, under _journalLock, so it
+            /// is set before anything can write the record; else 0. The broadcast that follows carries it.
+            /// </summary>
+            public long HeldAt;
+        }
+
+        /// <summary>The scan just held, for the broadcast that follows it to carry its stamp. Under _journalLock.</summary>
+        private HeldRecord _lastHeldScan;
+
+        private readonly System.Collections.Generic.LinkedList<HeldRecord> _journalBacklog =
+            new System.Collections.Generic.LinkedList<HeldRecord>();
+        internal const int JournalBacklogLimit = 5000;
+        private int _journalBacklogDropped;
+
+        /// <summary>The last <see cref="JournalRecord"/> held its record (no session yet). Under _journalLock.</summary>
+        private bool _lastRecordHeld;
+
+        /// <summary>
+        /// MBA-1012 PR 3: the scan just passed to <see cref="JournalScan"/> is in the journal or held
+        /// for it - so the next <see cref="BroadcastAllMeasurements"/> marks its packet
+        /// <see cref="HardwarePacket.InJournal"/> and the browsers fed from the journal are not sent it
+        /// twice. False when the journal is off or the write failed: those browsers then get the plain
+        /// broadcast, as every browser did before.
+        /// </summary>
+        private volatile bool _scanInJournal;
+        private long _scanJournalSeq;
+        private string _scanJournalSession;
+
+        /// <summary>Number of records waiting for a session. For tests.</summary>
+        internal int JournalBacklogCount { get { lock (_journalLock) { return _journalBacklog.Count; } } }
+
+        /// <summary>
+        /// Writes one record for this logger, or holds it until a session opens. Call inside
+        /// <see cref="JournalGuarded{T}"/>. False when it was held or not written. A null
+        /// <paramref name="write"/> only writes what is held, when a session can be opened.
+        /// <paramref name="live"/>: a scan about to go out on the plain broadcast, which carries its hold
+        /// stamp; false for one read back from the logger's memory, which is never broadcast.
+        /// </summary>
+        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write, bool isScan = false, bool live = true)
+        {
+            int r = JournalLoggerRef(journal);
+            if (r < 0)
+            {
+                if (write == null) return false;
+                if (_journalBacklog.Count >= JournalBacklogLimit)
+                {
+                    DropOldestHeld();
+                }
+                var held = new HeldRecord { IsScan = isScan, Write = write, HeldAt = isScan && live ? Journal.SessionJournal.HoldStamp() : 0 };
+                _journalBacklog.AddLast(held);
+                if (isScan && live) _lastHeldScan = held;
+                _lastRecordHeld = true;
+                return false;
+            }
+            _lastRecordHeld = false;
+
+            if (_journalBacklog.Count > 0)
+            {
+                int held = _journalBacklog.Count;
+                while (_journalBacklog.Count > 0)
+                {
+                    var next = _journalBacklog.First.Value;
+                    _journalBacklog.RemoveFirst();
+                    try
+                    {
+                        using (Journal.SessionJournal.BackfillScope(next.HeldAt))
+                        {
+                            next.Write(journal, r);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} a held record could not be written: {1}", SN, ex.Message);
+                    }
+                }
+                Libs.Trace.Tracer.Info("[Journal] #{0} session {1} open: wrote {2} record(s) held while there was none ({3} scans dropped)",
+                    SN, _journalSessionId, held, _journalBacklogDropped);
+                _journalBacklogDropped = 0;
+            }
+            return write == null || write(journal, r);
+        }
+
+        /// <summary>
+        /// The backlog is full: the oldest SCAN goes. The configuration, clock and certificate records
+        /// stay - they are few, and the scans still held cannot be read or corrected without them.
+        /// </summary>
+        private void DropOldestHeld()
+        {
+            var node = _journalBacklog.First;
+            while (node != null && !node.Value.IsScan)
+            {
+                node = node.Next;
+            }
+            _journalBacklog.Remove(node ?? _journalBacklog.First);
+            if (_journalBacklogDropped++ == 0)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} no session for a while: {1} records held; the oldest scans are being dropped", SN, JournalBacklogLimit);
+            }
+        }
+
+        /// <summary>
+        /// Writes the held records once a session can be opened, without waiting for this logger's
+        /// next record - one unplugged or stopped right after the lock cleared sends none. Called from
+        /// the device timer; does nothing when nothing is held.
+        /// </summary>
+        internal void JournalFlushHeld()
+        {
+            JournalGuarded(journal => _journalBacklog.Count > 0 && JournalRecord(journal, null), false);
+        }
+
+        /// <summary>The logger's MABA id became known: LoggerBound, when the logger is already in the session.</summary>
+        private void JournalLoggerId(string mabaId)
+        {
+            JournalGuarded(journal =>
+            {
+                if (_journalLoggerRef >= 0) journal.BindLogger(SN, JournalFamily, mabaId);
+                return true;
+            }, false);
+        }
+
+        /// <summary>What the BL programmed into the logger: channel order, sensor per channel, interval ...</summary>
+        public void JournalScanConfig(Newtonsoft.Json.Linq.JObject config)
+        {
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
+            {
+                j.RecordScanConfig(r, config);
+                return true;
+            }), false);
+        }
+
+        /// <summary>
+        /// PC clock minus logger clock, just measured (null: not measured yet). <paramref name="newEpoch"/>:
+        /// the logger's clock is being set, so later scan times are not comparable with earlier ones.
+        /// </summary>
+        public void JournalClockOffset(double? pcMinusLoggerSeconds, DateTime measuredAtPc, bool newEpoch)
+        {
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
+            {
+                j.RecordClockOffset(r, pcMinusLoggerSeconds, measuredAtPc, newEpoch);
+                return true;
+            }), false);
+        }
+
+        /// <summary>The correction rows a sensor's readings are corrected with.</summary>
+        public void JournalCertificate(string sensor, Newtonsoft.Json.Linq.JToken certificate)
+        {
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
+            {
+                j.RecordCertificate(sensor, certificate);
+                return true;
+            }), false);
+        }
+
+        /// <summary>
+        /// One scan, raw, in the order of the configuration last given to <see cref="JournalScanConfig"/>.
+        /// False when it was not written now (no journal, held until a session opens, a duplicate, a
+        /// write failure); the broadcast goes
+        /// ahead either way - a disk problem must not blank the live graph.
+        /// </summary>
+        public bool JournalScan(DateTime? loggerTime, DateTime? pcTime, System.Collections.Generic.IList<double?> raw,
+            System.Collections.Generic.IDictionary<int, string> flags)
+        {
+            bool held = false;
+            long seq = 0;
+            string session = null;
+            bool written = JournalGuarded(journal =>
+            {
+                var ok = JournalRecord(journal, (j, r) => j.RecordScan(r, loggerTime, pcTime, raw, flags, out seq, out session), isScan: true);
+                held = _lastRecordHeld;
+                return ok;
+            }, false);
+            System.Threading.Volatile.Write(ref _scanJournalSession, written ? session : null);
+            System.Threading.Interlocked.Exchange(ref _scanJournalSeq, written ? seq : 0);
+            // Only a written scan: one merely held reaches the browsers on the plain broadcast now (the
+            // live graph must not wait for a session to open), and the feed skips it when it is written.
+            _scanInJournal = written;
+            return written;
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: a scan read back from the logger's memory - recorded while VCT was not
+        /// reading it (stopped, restarting, the link down) - in the order of the configuration it was
+        /// recorded under. Never broadcast, so it leaves the marks of the next broadcast alone; the feed
+        /// sends it to the browsers once written. False when it was not written now (held, a scan the
+        /// journal already has, no journal).
+        /// </summary>
+        public StoredScanResult JournalStoredScan(DateTime loggerTime, System.Collections.Generic.IList<double?> raw,
+            System.Collections.Generic.IDictionary<int, string> flags)
+        {
+            return JournalGuarded(journal =>
+            {
+                bool alreadyJournaled = false;
+                if (JournalRecord(journal, (j, r) =>
+                    {
+                        alreadyJournaled = j.IsJournaled(r, loggerTime);
+                        return !alreadyJournaled && j.RecordScan(r, loggerTime, null, raw, flags);
+                    }, isScan: true, live: false))
+                {
+                    return StoredScanResult.Written;
+                }
+                if (alreadyJournaled) return StoredScanResult.AlreadyJournaled;
+                return _lastRecordHeld ? StoredScanResult.Held : StoredScanResult.NotWritten;
+            }, StoredScanResult.NotWritten);
+        }
+
+        /// <summary>What became of a scan read back from the logger's memory.</summary>
+        public enum StoredScanResult
+        {
+            /// <summary>Written to the journal now.</summary>
+            Written,
+            /// <summary>The journal already has it (same clock epoch, logger time not newer).</summary>
+            AlreadyJournaled,
+            /// <summary>No session can be opened yet; held in memory and written once one opens.</summary>
+            Held,
+            /// <summary>Not written: no journal, no configuration for the logger, or a write failure.</summary>
+            NotWritten,
+        }
+
+        /*  MBA-1012 PR 4: reading back a full logger memory takes minutes, and the logger sends nothing
+            live meanwhile. The data watchdog would read that as a power cut and re-initialise the
+            device every minute, each re-init retiring the read-back in progress. While a read-back
+            runs the tick leaves the device's watchdog alone (bounded by the read-back's own timeout),
+            and the watchdog's clock restarts when it ends. */
+        private long _readBackUntilTicks;
+
+        /// <summary>A read-back of the logger's memory starts; the data watchdog leaves the device alone until <paramref name="untilUtc"/> or <see cref="EndReadBack"/>.</summary>
+        public void BeginReadBack(DateTime untilUtc)
+        {
+            System.Threading.Interlocked.Exchange(ref _readBackUntilTicks, untilUtc.Ticks);
+        }
+
+        /// <summary>The read-back ended (or was retired by a re-init): the watchdog judges the device again, counting from now.</summary>
+        public void EndReadBack()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _readBackUntilTicks, 0) != 0)
+            {
+                RestartWatchdogClockForReconfiguration(DateTime.UtcNow);
+            }
+        }
+
+        /// <summary>Whether a read-back is running now (ServerCore.CheckDataTimeouts skips the watchdog then).</summary>
+        public bool IsReadingBack(DateTime nowUtc)
+        {
+            var until = System.Threading.Interlocked.Read(ref _readBackUntilTicks);
+            return until != 0 && nowUtc.Ticks < until;
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: the channels last programmed into this logger, as the open session recorded
+        /// them - after a VCT restart, the order its stored scans were recorded in. Null when no session
+        /// is open or the session has no configuration for it. Opens no session.
+        /// </summary>
+        public System.Collections.Generic.IList<int> JournalProgrammedChannels()
+        {
+            return JournalGuarded(journal =>
+                journal.TryGetLoggerState(SN, out _, out var channels) ? channels : null, null);
+        }
+
+        /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
+        public void JournalEvent(string type, Newtonsoft.Json.Linq.JObject data = null)
+        {
+            data = data ?? new Newtonsoft.Json.Linq.JObject();
+            JournalGuarded(journal => JournalRecord(journal, (j, r) =>
+            {
+                data["logger"] = r;
+                j.AppendEvent(type, data);
+                return true;
+            }), false);
+        }
+
+        #endregion
 
         /// <summary>
         /// MBA-962: UTC of the last measurement whose values actually <em>differed</em> from the one
@@ -574,6 +1019,66 @@ namespace Maba.VCT.Core.Device
         {
             _scanStopped = true;
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, reason ?? "stop scan from web app");
+            // MBA-1012: an automatic resume after a restart must not restart a logger the operator stopped.
+            JournalEvent("ScanStopped", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason ?? "stop scan from web app" });
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: after a VCT restart the logger is set up and started again on its own - unless
+        /// the open session says the operator stopped it and never resumed it. Then it is held stopped as
+        /// <see cref="RequestStopScanning"/> holds it, without journaling a second ScanStopped, and the
+        /// next tick carries the stop out. False, and nothing changed, when the session does not say so
+        /// or the device is already held stopped.
+        /// </summary>
+        public bool ResumeJournaledStop()
+        {
+            if (_journaledStopChecked || _scanStopped) return false;
+            // Asked once per host, at the first init after VCT starts; every later init is the operator's
+            // or the watchdog's, and the host knows. With no session open yet (the last one locked and
+            // being retried) there is no answer: the logger is set up, and that init records ScanStarted,
+            // held until the session reopens (JournalScanStartedIfMarkedStopped), so the reopened session
+            // does not stop it later.
+            _journaledStopChecked = true;
+            var stopped = JournalGuarded(journal =>
+            {
+                if (journal.SessionId == null)
+                {
+                    _journaledStopDeferred = true;
+                    return false;
+                }
+                return journal.TryGetLoggerState(SN, out var s, out _) && s;
+            }, false);
+            if (!stopped) return false;
+
+            _scanStopped = true;
+            System.Threading.Interlocked.Exchange(ref _pendingStopReason, "stopped by the operator before VCT restarted");
+            Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped and not resumed; keeping it stopped", SN);
+            return true;
+        }
+
+        private volatile bool _journaledStopChecked;
+        /// <summary>The first init found no session to ask; the logger is being set up regardless.</summary>
+        private volatile bool _journaledStopDeferred;
+
+        /// <summary>
+        /// MBA-1012 PR 4: an init is about to set this logger up and scan, while the open session still
+        /// says it is stopped (the restart's check did not run, or a resume's ScanStarted was not
+        /// written). Records ScanStarted, so a later init does not find a stop the operator does not see.
+        /// </summary>
+        public void JournalScanStartedIfMarkedStopped(string reason)
+        {
+            if (_scanStopped) return;
+            if (_journaledStopDeferred)
+            {
+                // No session could say at the start; written (or held until one reopens) unconditionally.
+                _journaledStopDeferred = false;
+                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason + " (no session was open when VCT started)" });
+                return;
+            }
+            if (JournalGuarded(journal => journal.TryGetLoggerState(SN, out var s, out _) && s, false))
+            {
+                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason });
+            }
         }
 
         /// <summary>Atomically reads and clears the pending stop, or null when none is set.</summary>
@@ -595,6 +1100,7 @@ namespace Maba.VCT.Core.Device
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, null);
             _scanStopped = false;
             MarkPendingReconfigure(reason ?? "scan resumed from web app");
+            JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason ?? "scan resumed from web app" });
             return true;
         }
 
@@ -775,7 +1281,27 @@ namespace Maba.VCT.Core.Device
             }
 
             Libs.Trace.Tracer.Info("[BroadcastAllMeasurements] SN={0}, {1} channels, raw packet: {2}", SN, channels.Count, rawPacket);
-            var packet = new HardwarePacket(rawPacket, false) { MeasuredAt = measuredAt };
+            // MBA-1012: the scan the BL journaled just before this broadcast; consumed, so the next
+            // reading of a BL that does not journal is never marked by mistake.
+            var inJournal = _scanInJournal;
+            _scanInJournal = false;
+            // MBA-1012: a held scan goes out on the plain broadcast now, with the stamp it was held under.
+            // The feed does not send it again to a connection already open at that stamp, and the line
+            // carries it (Held:"...") so a browser can tell the feed's copy from the one it has.
+            long heldAt = 0;
+            lock (_journalLock)
+            {
+                if (_lastHeldScan != null) heldAt = _lastHeldScan.HeldAt;
+                _lastHeldScan = null;
+            }
+            var packet = new HardwarePacket(rawPacket, false)
+            {
+                HeldAt = heldAt,
+                MeasuredAt = measuredAt,
+                InJournal = inJournal,
+                JournalSeq = inJournal ? System.Threading.Interlocked.Read(ref _scanJournalSeq) : 0,
+                JournalSession = inJournal ? System.Threading.Volatile.Read(ref _scanJournalSession) : null,
+            };
             IncomingEvents(packet);
         }
 
@@ -985,6 +1511,42 @@ namespace Maba.VCT.Core.Device
             return normalized.IndexOf("M142", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// True when an identification reply names a GW Instek DAQ-9600 (MBA-1058). Verified live 2026-11-26:
+        /// <c>*IDN?</c> answers "GWInstek,DAQ-9600,GEY150853,M1.07_S1.02".
+        /// <para>
+        /// Vendor and model are both required, matched case-insensitively with spaces, hyphens and underscores
+        /// removed, so "GW-INSTEK" or "DAQ 9600" also match. With SCPI ID set to "User" in the instrument's
+        /// Interface menu it answers a user-defined name instead and is not recognised - set it back to Normal.
+        /// </para>
+        /// </summary>
+        internal static bool IsGwInstekDaq9600(string identificationReply)
+        {
+            if (string.IsNullOrEmpty(identificationReply))
+                return false;
+
+            var normalized = identificationReply.Replace(" ", "").Replace("-", "").Replace("_", "");
+            return normalized.IndexOf("INSTEK", StringComparison.OrdinalIgnoreCase) >= 0
+                && normalized.IndexOf("DAQ9600", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// The SN of a DAQ-9600: "DAQ-9600_" + the serial from its <c>*IDN?</c> reply ("DAQ-9600_GEY150853"), or plain
+        /// "DAQ-9600" when the reply carries none. BaseBLCore keeps one BL per SN, and the lab has several units
+        /// (31-80, 31-81, 31-83): with one SN for all, two on a station would share one BL - one scan, one polling
+        /// loop that each unit's init would stop (PR #76 review). The token "DAQ-9600" is still what the BL core and
+        /// HardwareBL_Settings.ResolveFamilyBySN match on. Only letters and digits of the serial are kept, so the SN
+        /// cannot carry a comma into the E,SN,... packet or the WebSocket line.
+        /// </summary>
+        internal static string Daq9600Sn(string identificationReply)
+        {
+            var parts = (identificationReply ?? "").Split(',');
+            var serial = parts.Length > 2
+                ? new string(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Where(parts[2], char.IsLetterOrDigit)))
+                : "";
+            return serial.Length > 0 ? "DAQ-9600_" + serial : "DAQ-9600";
+        }
+
         private void handlePacket(object o, Common.PacketEventArgs e)
         {
 
@@ -1043,6 +1605,13 @@ namespace Maba.VCT.Core.Device
                 else if (res.Contains("TTI"))
                 {
                     SN = res.Substring(0, 6);
+                }
+                else if (IsGwInstekDaq9600(res))
+                {
+                    // GW Instek DAQ-9600 (MBA-1058), verified live 2026-11-26. MUST come before the vendor-wide
+                    // "Instek" branch below: that one hands the instrument to InstekBLCore, a BL that was never
+                    // finished and whose READ? never returns. The serial is part of the SN (Daq9600Sn).
+                    SN = Daq9600Sn(res);
                 }
                 else if (res.Contains("Instek"))
                 {

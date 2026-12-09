@@ -1,0 +1,519 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Newtonsoft.Json.Linq;
+
+namespace Maba.VCT.Core.Journal
+{
+    /// <summary>What a subscriber is handed, in seq order.</summary>
+    public interface IJournalFeedSink
+    {
+        /// <summary>The subscription now follows <paramref name="sessionId"/> from <paramref name="afterSeq"/> (a new session starts at 0).</summary>
+        void SessionStarted(string sessionId, long afterSeq, bool resumed);
+
+        /// <summary>One reading. Called from the subscription's own thread, never from the writer's.</summary>
+        void Reading(FeedReading reading);
+
+        /// <summary>
+        /// MBA-1012 PR 5: one event a browser saved (it carries <c>eventId</c>), as written - so every tab
+        /// shows the change, and the tab that made it sees it come back from the journal. Same thread as
+        /// <see cref="Reading"/>.
+        /// </summary>
+        void BrowserEvent(string sessionId, long seq, JObject line);
+
+        /// <summary>How many lines are still waiting to be sent to this client; the catch-up waits while it is high.</summary>
+        int PendingSends { get; }
+    }
+
+    /// <summary>
+    /// MBA-1012 PR 3: the consumer side of the journal. Every subscribed browser is fed from the
+    /// journal only - live, after a reconnect and after a reload alike - through its own cursor:
+    /// "everything after seq N", then each line as VCT writes it.
+    /// <list type="bullet">
+    /// <item>The journal's <see cref="SessionJournal.Appended"/> runs inside the writer: the handler
+    /// only parses the line, keeps it in memory and wakes the subscribers. It never reads the disk
+    /// and never sends.</item>
+    /// <item>Recent lines (<see cref="RecentLimit"/>) are served from memory, so the live graph does not
+    /// wait on the disk; a cursor older than that is caught up from the files
+    /// (<see cref="SessionJournal.ReadSince(long, out long, out string)"/>, gap-free by its cap).</item>
+    /// <item>A catch-up waits while the client still has many lines queued, so a long session replayed
+    /// to a reconnecting browser never overflows its send queue.</item>
+    /// <item>A new session restarts every cursor at 0 and tells the subscriber.</item>
+    /// </list>
+    /// </summary>
+    public sealed class JournalFeed : IDisposable
+    {
+        internal const int RecentLimit = 20000;
+        internal const int PendingSendsHigh = 1000;
+
+        private struct Recent
+        {
+            public long Seq;
+            public JToken Line;
+            /// <summary>
+            /// When this scan was held while no session was open, just before it went out on the plain broadcast
+            /// (<see cref="JournalAppendedEventArgs.HeldAt"/>), else 0.
+            /// </summary>
+            public long HeldAt;
+        }
+
+        private readonly SessionJournal _journal;
+        private readonly object _lock = new object();
+        private readonly List<Recent> _recent = new List<Recent>();
+        private readonly List<Subscription> _subscriptions = new List<Subscription>();
+        private JournalReadingBuilder _builder = new JournalReadingBuilder();
+        private string _sessionId;
+        /// <summary>The last seq of the session when it was loaded from its files; later lines arrive through Appended.</summary>
+        private long _loadedUpTo;
+        /// <summary>The session changed and its files are being read on a worker; nothing is built until then.</summary>
+        private bool _reloadPending;
+        private int _reloadGeneration;
+        private bool _disposed;
+
+        private readonly int _recentLimit;
+
+        public JournalFeed(SessionJournal journal) : this(journal, RecentLimit)
+        {
+        }
+
+        /// <param name="recentLimit">How many recent lines are kept in memory (tests use a few).</param>
+        internal JournalFeed(SessionJournal journal, int recentLimit)
+        {
+            _journal = journal ?? throw new ArgumentNullException(nameof(journal));
+            _recentLimit = Math.Max(1, recentLimit);
+            // Not subscribed to Appended yet, so reading the files here cannot hold up the writer.
+            var loaded = Load(out var upTo, out var sessionId);
+            lock (_lock)
+            {
+                _builder = loaded;
+                _sessionId = sessionId;
+                _loadedUpTo = upTo;
+            }
+            _journal.Appended += OnAppended;
+        }
+
+        /// <summary>The session the feed follows, or null.</summary>
+        public string SessionId { get { lock (_lock) { return _sessionId; } } }
+
+        /// <summary>
+        /// Starts feeding <paramref name="sink"/>. A cursor for another session than the open one
+        /// (or none) starts at 0, so a browser that held seq 500 of yesterday's session is not skipped
+        /// past the start of today's. A negative <paramref name="afterSeq"/> means "from now": a page
+        /// just opened wants the live readings, not the whole session replayed into its graph; it
+        /// sends its own seq only when it reconnects. A cursor beyond what the open session holds - the
+        /// journal lost its unflushed tail in a crash - is brought back to the session's last seq, so
+        /// the readings written next are not skipped as already seen.
+        /// </summary>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink)
+        {
+            return Subscribe(sessionId, afterSeq, sink, null);
+        }
+
+        /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink, Action{string, long}, long)"/>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart)
+        {
+            return Subscribe(sessionId, afterSeq, sink, onStart, 0);
+        }
+
+        /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink)"/>
+        /// <param name="onStart">Told the session the feed starts in (or null) and the seq it starts after -
+        /// everything later in that session is sent. Called under the lock the writer takes to announce a
+        /// line, so the caller can record the start point before any later line is announced: every line
+        /// is then either at or before it (written before the subscription) or after it (the feed sends it).
+        /// Must not block.</param>
+        /// <param name="connectedAt">When the browser's connection opened (<see cref="SessionJournal.HoldStamp"/>):
+        /// it has had the plain broadcast since, so a scan held and broadcast after that is not sent to it
+        /// again. 0 = now.</param>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart, long connectedAt)
+        {
+            if (sink == null) throw new ArgumentNullException(nameof(sink));
+            Subscription subscription;
+            lock (_lock)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(JournalFeed));
+                long last = LastSeqLocked();
+                bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
+                long cursor = _sessionId == null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, connectedAt != 0 ? connectedAt : SessionJournal.HoldStamp());
+                _subscriptions.Add(subscription);
+                onStart?.Invoke(_sessionId, cursor);
+            }
+            subscription.Start();
+            return subscription;
+        }
+
+        public void Dispose()
+        {
+            List<Subscription> subscriptions;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                subscriptions = _subscriptions.ToList();
+                _subscriptions.Clear();
+            }
+            _journal.Appended -= OnAppended;
+            foreach (var s in subscriptions) s.Stop();
+        }
+
+        /// <summary>Completes when every subscription has caught up with what is written now. For tests.</summary>
+        internal bool WaitIdle(TimeSpan timeout)
+        {
+            var until = DateTime.UtcNow + timeout;
+            while (DateTime.UtcNow < until)
+            {
+                List<Subscription> subscriptions;
+                long last = _journal.LastSeq;
+                bool pending;
+                lock (_lock)
+                {
+                    subscriptions = _subscriptions.ToList();
+                    pending = _reloadPending;
+                }
+                if (!pending && subscriptions.All(s => s.IsIdle(last))) return true;
+                Thread.Sleep(10);
+            }
+            return false;
+        }
+
+        /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
+        private JournalReadingBuilder Load(out long upTo, out string sessionId)
+        {
+            var builder = new JournalReadingBuilder();
+            var lines = _journal.ReadSince(0, out upTo, out sessionId);
+            builder.SessionId = sessionId;
+            foreach (var text in lines)
+            {
+                if (SessionJournal.ParseLine(JournalLine.Verify(text)) is JObject evt)
+                {
+                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject);
+                }
+            }
+            return builder;
+        }
+
+        /// <summary>
+        /// Reads the new session's files on a worker thread - the handler that noticed the change runs
+        /// inside the writer's lock and must not - then applies what was announced meanwhile and lets
+        /// the subscribers go on.
+        /// </summary>
+        private void Reload(int generation)
+        {
+            try
+            {
+                var loaded = Load(out var upTo, out var sessionId);
+                List<Subscription> wake;
+                lock (_lock)
+                {
+                    if (_disposed || generation != _reloadGeneration) return;
+                    if (!string.Equals(sessionId, _sessionId, StringComparison.Ordinal))
+                    {
+                        // Yet another change since; that one's reload follows.
+                        return;
+                    }
+                    foreach (var r in _recent)
+                    {
+                        if (r.Seq > upTo && r.Line is JObject evt)
+                        {
+                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject);
+                        }
+                    }
+                    _builder = loaded;
+                    _loadedUpTo = upTo;
+                    _reloadPending = false;
+                    wake = _subscriptions.ToList();
+                }
+                foreach (var s in wake) s.Wake();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal feed] reading session {0} failed: {1}; trying again", _sessionId, ex.Message);
+                Thread.Sleep(1000);
+                Task.Run(() => Reload(generation));
+            }
+        }
+
+        private void OnAppended(object sender, JournalAppendedEventArgs e)
+        {
+            JToken line;
+            try
+            {
+                line = SessionJournal.ParseLine(JournalLine.Verify(e.Line));
+            }
+            catch
+            {
+                return;
+            }
+            if (line == null) return;
+
+            List<Subscription> wake;
+            int reload = 0;
+            lock (_lock)
+            {
+                if (_disposed) return;
+                if (!string.Equals(e.SessionId, _sessionId, StringComparison.Ordinal))
+                {
+                    // Another session: a new one, or the unfinished one resumed after the journal waited
+                    // for it. Its files are read on a worker; until then nothing is built from it.
+                    _recent.Clear();
+                    _builder = new JournalReadingBuilder { SessionId = e.SessionId };
+                    _sessionId = e.SessionId;
+                    _loadedUpTo = 0;
+                    _reloadPending = true;
+                    reload = ++_reloadGeneration;
+                }
+                else if (line is JObject evt && !_reloadPending)
+                {
+                    _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject);
+                }
+                _recent.Add(new Recent { Seq = e.Seq, Line = line, HeldAt = e.HeldAt });
+                if (_recent.Count > _recentLimit)
+                {
+                    _recent.RemoveRange(0, _recent.Count - _recentLimit);
+                }
+                wake = _subscriptions.ToList();
+            }
+            if (reload != 0)
+            {
+                Task.Run(() => Reload(reload));
+            }
+            foreach (var s in wake) s.Wake();
+        }
+
+        private void Remove(Subscription subscription)
+        {
+            lock (_lock)
+            {
+                _subscriptions.Remove(subscription);
+            }
+        }
+
+        /// <summary>The last seq the feed knows of in the open session.</summary>
+        private long LastSeqLocked()
+        {
+            return _recent.Count > 0 ? _recent[_recent.Count - 1].Seq : _loadedUpTo;
+        }
+
+        /// <summary>
+        /// What comes after <paramref name="afterSeq"/> in the open session: from memory when it
+        /// reaches back that far, otherwise null (read the disk).
+        /// </summary>
+        private List<Recent> RecentAfterLocked(long afterSeq)
+        {
+            long last = LastSeqLocked();
+            if (afterSeq >= last) return new List<Recent>();
+            if (_recent.Count == 0 || _recent[0].Seq > afterSeq + 1) return null;
+            return _recent.Where(r => r.Seq > afterSeq).ToList();
+        }
+
+        private sealed class Subscription : IDisposable
+        {
+            private readonly JournalFeed _feed;
+            private readonly IJournalFeedSink _sink;
+            private readonly AutoResetEvent _wake = new AutoResetEvent(true);
+            private readonly CancellationTokenSource _stop = new CancellationTokenSource();
+            /// <summary>When its connection opened, on the clock held scans are stamped with.</summary>
+            private readonly long _subscribedAt;
+            private readonly bool _resumed;
+            private string _sessionId;
+            private long _cursor;
+            private bool _started;
+            private Task _pump;
+            private int _failuresLogged;
+
+            /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
+            /// <param name="subscribedAt">When it subscribed (<see cref="SessionJournal.HoldStamp"/>).</param>
+            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAt)
+            {
+                _feed = feed;
+                _sink = sink;
+                _sessionId = sessionId;
+                _cursor = cursor;
+                _resumed = resumed;
+                _subscribedAt = subscribedAt;
+            }
+
+            public void Start()
+            {
+                _pump = Task.Factory.StartNew(Run, TaskCreationOptions.LongRunning);
+            }
+
+            public void Wake()
+            {
+                try { _wake.Set(); } catch (ObjectDisposedException) { }
+            }
+
+            public bool IsIdle(long lastSeq)
+            {
+                return Volatile.Read(ref _cursor) >= lastSeq && _started;
+            }
+
+            public void Dispose()
+            {
+                _feed.Remove(this);
+                Stop();
+            }
+
+            public void Stop()
+            {
+                _stop.Cancel();
+                Wake();
+            }
+
+            /// <summary>
+            /// The subscription's own thread. A failure never ends it: the browser would go silent
+            /// while the plain broadcast keeps skipping it. A bad line is logged and passed over (see
+            /// <see cref="Send"/>); anything else is logged and the next pass tries again.
+            /// </summary>
+            private void Run()
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        Pass();
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("pass failed: " + ex.Message);
+                    }
+                    try
+                    {
+                        _wake.WaitOne(TimeSpan.FromSeconds(1));
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            private void Log(string message)
+            {
+                // A fault that repeats every pass is logged a few times, not every second.
+                if (Interlocked.Increment(ref _failuresLogged) <= 20)
+                {
+                    Libs.Trace.Tracer.Info("[Journal feed] {0}", message);
+                }
+            }
+
+            /// <summary>Sends everything after the cursor that is written now.</summary>
+            private void Pass()
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    List<Recent> batch;
+                    string announceSession = null;
+                    long announceAfter = 0;
+                    bool announceResumed = false;
+                    lock (_feed._lock)
+                    {
+                        if (!_started && string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
+                        {
+                            // The start point fixed at Subscribe.
+                            _started = true;
+                            announceSession = _sessionId;
+                            announceAfter = _cursor;
+                            announceResumed = _resumed;
+                        }
+                        else if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal))
+                        {
+                            // A session opened (or another one) since: it is followed from its start.
+                            _cursor = 0;
+                            _sessionId = _feed._sessionId;
+                            _started = true;
+                            announceSession = _sessionId;
+                        }
+                        batch = _sessionId == null || _feed._reloadPending ? new List<Recent>() : _feed.RecentAfterLocked(_cursor);
+                    }
+
+                    // Sent outside the lock: the writer waits on it to announce every line.
+                    if (announceSession != null) _sink.SessionStarted(announceSession, announceAfter, announceResumed);
+                    if (_sessionId == null) return;
+
+                    if (batch == null)
+                    {
+                        // Older than memory reaches: from the files, capped where they were at the call.
+                        var lines = _feed._journal.ReadSince(_cursor, out _, out var sessionId);
+                        // The session closed or changed meanwhile: wait for the next pass.
+                        if (!string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return;
+                        batch = new List<Recent>(lines.Count);
+                        foreach (var text in lines)
+                        {
+                            var line = SessionJournal.ParseLine(JournalLine.Verify(text));
+                            if (line != null) batch.Add(new Recent { Seq = SeqOf(line), Line = line, HeldAt = HeldAtOf(line) });
+                        }
+                    }
+
+                    if (batch.Count == 0) return;
+                    foreach (var item in batch)
+                    {
+                        if (_stop.IsCancellationRequested) return;
+                        while (_sink.PendingSends > PendingSendsHigh && !_stop.IsCancellationRequested)
+                        {
+                            Thread.Sleep(20);
+                        }
+                        if (!Send(item)) return;
+                        Volatile.Write(ref _cursor, item.Seq);
+                    }
+                }
+            }
+
+            /// <summary>One line to the browser. False when the session changed under it (the next pass restarts).</summary>
+            private bool Send(Recent item)
+            {
+                if (item.Line is JObject evt)
+                {
+                    if (evt["data"]?["eventId"]?.Type != JTokenType.String) return true;
+                    try
+                    {
+                        _sink.BrowserEvent(_sessionId, item.Seq, evt);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("seq " + item.Seq + " (event) not sent: " + ex.Message);
+                    }
+                    return true;
+                }
+
+                var sample = item.Line as JArray;
+                if (sample == null) return true;
+
+                // Held while no session was open and sent on the plain broadcast then, to every browser
+                // connected at that moment: this one was, so it has it.
+                if (item.HeldAt != 0 && item.HeldAt > _subscribedAt) return true;
+
+                FeedReading reading = null;
+                bool built;
+                try
+                {
+                    lock (_feed._lock)
+                    {
+                        if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal)) return false;
+                        built = _feed._builder.TryBuild(sample, out reading);
+                    }
+                    if (built) _sink.Reading(reading);
+                }
+                catch (Exception ex)
+                {
+                    // A line that cannot be built or sent is passed over; the next one still goes.
+                    Log("seq " + item.Seq + " not sent: " + ex.Message);
+                }
+                return true;
+            }
+
+            private static long SeqOf(JToken line)
+            {
+                return line is JArray a ? (long)a[0] : (long)line["seq"];
+            }
+
+            /// <summary>The held-scan stamp a sample row carries as its 9th element, else 0.</summary>
+            private static long HeldAtOf(JToken line)
+            {
+                return line is JArray a && a.Count > 8 && a[8].Type == JTokenType.Integer ? (long)a[8] : 0;
+            }
+        }
+    }
+}

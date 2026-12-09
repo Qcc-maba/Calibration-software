@@ -1,0 +1,200 @@
+# Differences between STAGE (Calibrator) and PROD (CalibratorProd) that are known and accepted.
+# Read by Compare-Schema.ps1. Anything it finds that is NOT matched here counts as unexpected, and
+# -FailOnUnexpected then exits 1.
+#
+# One entry per line:   SECTION | KIND | key pattern | reason (who/what/ticket, and when it goes away)
+#   SECTION  COLUMNS, ROUTINES, BODIES, CONSTRAINTS
+#   KIND     STAGE only, PROD only, DIFFERS, or * for any
+#   pattern  PowerShell -like wildcards on the key the script prints (schema-qualified: dbo.Table.Column)
+#
+# Rule: an entry is a promise that the difference is understood. Add one only with a reason and a
+# ticket, and delete it in the same change that deploys or removes the difference. A stale entry would
+# hide the next real gap - which is how the 31/08 constraint gap went unnoticed (MBA-999).
+
+# ---- STAGE-only backup table, kept from a data fix ------------------------------------------------
+# The undo copy for diagnostics/Fix-Portal-Identity-Philips.sql, which still awaits a decision. The other
+# five backup tables (MBA-522, MBA-980, 2026-09-06 report numbers) were dropped from STAGE by MBA-1064.
+COLUMNS     | STAGE only | dbo.CustomerContacts_PortalIdentityBackup_20260907.* | STAGE backup from the 2026-09-07 portal identity fix; never deployed
+
+# ---- MBA-1001 etl schema: retired on STAGE 2026-11-18, PROD deferred to MBA-1050 (database/schema/etl.RetireSchema.sql) ----
+# PROD (CalibratorProd) keeps these on purpose until MBA-1050 (due 2027-05-22). Delete this block in the change that runs
+# the script on PROD. Listed by name, as measured 2026-11-18 (database/_rollback/PROD.etl.before-MBA-1001.sql), so a new
+# etl object on PROD still shows as unexpected. The sync monitoring (SyncRunLog, usp_SyncRun*) is NOT live: 0 rows, no caller.
+COLUMNS     | PROD only  | etl.CalendarEvents.*                                | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.CalendarEventsToParticipants.*                  | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.CalibGetDataLog.*                               | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.Cars.*                                          | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.ETLExecutionLog.*                               | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.SyncRunLog.*                                    | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+COLUMNS     | PROD only  | etl.Users.*                                         | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.CalibGetDataLogGetSet                           | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.MergeCalendarEventsToOnPrem                     | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.MergeCalendarEventsToParticipantsToOnPrem       | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.MergeCarsToOnPrem                               | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.MergeUsersToOnPrem                              | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.usp_SyncRunEnd                                  | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.usp_SyncRunReport                               | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | etl.usp_SyncRunStart                                | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+ROUTINES    | PROD only  | stg.MergeCarsToOnPrem                               | MBA-1001: dead duplicate of etl.MergeCarsToOnPrem, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+CONSTRAINTS | PROD only  | * etl.CalibGetDataLog[ .]*                          | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+CONSTRAINTS | PROD only  | * etl.ETLExecutionLog[ .]*                          | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+CONSTRAINTS | PROD only  | * etl.SyncRunLog[ .]*                               | MBA-1001: dead etl schema, dropped on STAGE 2026-11-18; PROD deferred to MBA-1050
+# Not part of the etl retirement: despite its name it reads only dbo.* and stg.stg_*, never etl.
+ROUTINES    | PROD only  | dbo.usp_SyncHealthCheck                             | PROD-only read-only sync diagnostic, never deployed to STAGE; not etl, not dropped by MBA-1001
+
+# ---- MBA-911 phase 3, Priority sender: on STAGE only; phases 1-2 are on both servers since 29.Nov.2026 ----
+# Delete this block in the change that deploys phase 3 to PROD, BEFORE the post-deploy gate run there.
+# Listed by name, not with * patterns (MBA-1064), so a partial phase-3 deploy - for example one missing
+# the outbox's filtered index, which the sender's idempotency depends on - still shows as unexpected.
+# -like treats [ ] as a character class, so the [state] / [mode] brackets in the keys are written as ?.
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.AnsweredAt                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.Conclusion                 | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityInitKline          | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.PriorityLoadId             | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendAttempts               | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SendError                  | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.PriorityStatusOutbox.SentAt                     | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SendPriorityStatusOutbox                        | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RecordPriorityStatusEvent                       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | DEFAULT dbo.PriorityStatusOutbox.SendAttempts       | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | INDEX dbo.PriorityStatusOutbox (State,OutboxId) include (Doc,StatusCode) where (?state? in ('pending', 'sent')) | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusOutbox (?state?='rejected' or ?state?='loaded' or ?state?='sent' or ?state?='pending' or ?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.PriorityStatusWriteMode (?mode?='send' or ?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+# PROD has the phase 1-2 versions of the same two CHECKs; they are replaced when phase 3 deploys.
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusOutbox (?state?='refused' or ?state?='reportonly') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+CONSTRAINTS | PROD only  | CHECK dbo.PriorityStatusWriteMode (?mode?='reportonly' or ?mode?='off') | MBA-911 phase 3 (sender): on STAGE since 2026-11-22, merged in PR #95 (2026-12-06), not deployed to PROD yet
+
+# ---- MBA-950 generic correction tables: on STAGE 2026-12-02, not on PROD yet ----
+# (The earlier MBA-950 block - humidity points, PR #73 - reached PROD on 2026-11-29 and is replaced by
+# this one.) Every certificate in DeviceCorrectionSets/Points; the old functions are wrappers over
+# fnDeviceCorrection. Delete this block in the change that deploys it to PROD, in the order given in
+# database/data/Migrate-DeviceCorrections.sql (tables and functions, the merge, the migration, then the
+# rest).
+COLUMNS     | STAGE only | dbo.CorrectionMethods.*                              | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionSets.*                           | MBA-950 generic corrections, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.DeviceCorrectionPoints.*                         | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CorrectionMethods*                             | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionSets*                          | MBA-950 generic corrections, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.DeviceCorrectionPoints*                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnCurrentDeviceCorrectionSet                     | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection                               | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection1D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceCorrection2D                             | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnParseCorrectionEquation                        | MBA-950 generic corrections, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection (multi-statement -> inline), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnHumidityAfterCorrection                        | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.fnMasterValueAfterCorrection                     | MBA-950 wrapper over fnDeviceCorrection, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-950 has-correction checks read the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-950 same as the singular procedure, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-950 has-correction check reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterHumidityCorrectionPoints                | MBA-950 reads the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-950 station read, same shape, from the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterHumidityCorrectionPoints               | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-950 writes the new tables, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-950 also writes the new tables, not deployed to PROD yet
+
+# ---- MBA-1019 one record per temperature/humidity device: on STAGE, not on PROD yet ----
+# Needs the MBA-950 block above on PROD first. Order: the table, the two functions, the five
+# procedures, then database/data/Merge-SuffixedMeasurementDevices.sql (dry run, then @Apply = 1).
+# Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.MeasurementDeviceRanges.*                        | MBA-1019 ranges of merged devices, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurementDeviceRanges*                       | MBA-1019 ranges of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnDeviceForMabaId                                | MBA-1019 resolves old numbers of merged devices, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnMeasurementDeviceRanges                        | MBA-1019 ranges of any device, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeMeasurementDevicesCorrection                | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMeasurementDevicesCorrections                 | MBA-1019 old numbers through fnDeviceForMabaId, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ImportMissingDevicesFromKyulan                   | MBA-1019 skips old numbers of merged devices, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateEquipmentRecord                            | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.EditEquipmentRecord                              | MBA-1019 refuses old numbers (51071), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 | MBA-1019 one call saves each range of a merged device + range dates, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetAllCalibrationDevices                         | MBA-1019 RangesJson column, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  | MBA-1019 RangesJson column (file added to the repo), not deployed to PROD yet
+
+# ---- MBA-984 billing cycles per chamber line: on STAGE 2026-12-03, not on PROD yet ----
+# Order: database/schema/dbo.OrderDetailsItems.BillingCycles.sql, then dbo.GetOrderDetailsDevices and
+# dbo.SetReportDisplayOptions, then database/tests/Test-BillingCycles.sql. Delete this block when deployed.
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.BillingCycles                 | MBA-984, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.OrderDetailsItems *billingcycles*         | MBA-984 count between 0 and 1000, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 @BillingCycles + @ShouldResetBillingCycles, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
+
+# ---- MBA-1046 car assignment writes + work diary: STAGE ahead of PROD (STATUS item 34) ----
+# CS PR #90 (on STAGE 2026-12-03): AssignCarToOrder, RemoveCarAssignment. The follow-up branch
+# MBA-1046-work-diary-missing-assignments (PR #91) changes AssignCarToOrder and RemoveCarAssignment again,
+# AssignCalibratorsToOrder and GetWorkPlanData, and adds
+# data/Repair-CarDaysWithoutCalibrator.sql. CS PR #92 (MBA-1046-absolute-time-slots) adds the optional
+# @ReplaceQuarters to AssignCarToOrder (the ROUTINES entry). Delete this block in the change that deploys
+# all three PRs to PROD; if #92 goes later, keep the ROUTINES line until it does.
+ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 new optional @ReplaceQuarters (exact time-slot set); not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 one live row per person, notify only the added + MBA-1081 @ReplaceCalibrators; neither deployed to PROD yet
+# ---- MBA-1081 untick removes: STAGE ahead of PROD once deployed ----------------------------------
+# AssignCalibratorsToOrder gains the optional @ReplaceCalibrators (exact calibrator set per car-day and
+# for the no-car list). Needs the MBA-1046 version first (block above). Its body difference is the
+# BODIES line above, shared with MBA-1046 because the first matching line wins: if MBA-1046 reaches
+# PROD first, keep that line with the MBA-1081 reason only. Delete the ROUTINES line below (and then
+# the BODIES line) in the change that deploys MBA-1081 to PROD, before the app sends the flag there.
+ROUTINES    | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1081 new optional @ReplaceCalibrators (exact calibrator set); not deployed to PROD yet
+# ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
+# PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
+# (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
+COLUMNS     | STAGE only | dbo.PriorityCancelledServiceCalls.*                 | MBA-1073 cancelled-call cache, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.PriorityCancelledServiceCalls*                | MBA-1073 cancelled-call cache, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             | MBA-1073 run log, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.ReconcileCancelledServiceCallsLog*            | MBA-1073 run log, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.ReconcileCancelledServiceCalls                  | MBA-1073, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1073 skips cancelled calls + calls the reconcile; deploy after the table and procedure
+
+# ---- MBA-1077 GetAllEmployees without Password: STAGE first, PROD after the app reaches main ----
+# Order is forced: an app build that still reads Password, run against the new procedure, shows a blank password
+# and cannot save user edits. So PROD gets the procedure only after app stg -> main. Delete this line when PROD has it.
+# MBA-1078 (parameterized filters, same columns) rides on the same deploy: deploying develop's file ships both.
+BODIES      | DIFFERS    | dbo.GetAllEmployees                                 | MBA-1077 drops u.Password + MBA-1078 parameterized filters; on STAGE 2026-12-07, PROD right after app PR #242 reaches main
+
+# ---- MBA-895 value sent from the sensor graph, already after offset: on STAGE 2026-12-07, PROD not yet ----
+# CS PR #99. PROD order: database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql, then
+# dbo.AssignMeasurmentPointsToOrderDetailsItems, ...V2, both dbo.GetCalibrationValuesFor..., dbo.GetMasterValuesAfterCorrection,
+# then tests/Test-MasterValueIsCompensated.sql. The three readers also carry MBA-950 entries above; this block stays
+# until MBA-895 itself reaches PROD. Delete it in the change that deploys it.
+COLUMNS     | STAGE only | dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated | MBA-895, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.MeasurmentPointsToOrderDetailsItems*masterValueIsCompensated* | MBA-895 DEFAULT 0, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-895 clears MasterValueIsCompensated on a changed value/unit; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     | MBA-895 stores/keeps/clears MasterValueIsCompensated; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-895 sent value returned as after offset; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-895 same as the singular procedure; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-895 optional IsCompensated per row; not deployed to PROD yet
+
+# ---- MBA-1005 report approver: on STAGE 2026-12-07, PROD after Nofar names the authorized users (PENDING.md) ----
+# Order on PROD: the three schema files, then data/Move-SecondCalibratorToReportApprover.sql (REQUIRED before the
+# procedures), then the procedures, then the app. GetOrderDetailsDevices and SetReportDisplayOptions also differ for
+# MBA-1005; their entries are the MBA-984 ones above, and GetAllEmployees the MBA-1077 one. Delete this block when deployed.
+# CreateUserRecord / EditUserRecord in develop ALSO carry MBA-1013 and call dbo.fnEnglishNameRefusal: deploying them
+# without that function breaks every user create/edit that sends an English name (4121). So MBA-1005 and MBA-1013 go to
+# PROD as ONE step, with dbo.fnEnglishNameRefusal (and dbo.SetUserEnglishName) first; delete both blocks together.
+COLUMNS     | STAGE only | dbo.Users.CanApproveReports                         | MBA-1005 second-signature authorization, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportApproverId              | MBA-1005 report approver, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.OrderDetailsItems.ReportPageSettings            | MBA-1005 Report screen choices (JSON), not deployed to PROD yet
+CONSTRAINTS | STAGE only | DEFAULT dbo.Users.CanApproveReports*                | MBA-1005 default 0, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1005 @ReportApproverId + @ReportPageSettings, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.CreateUserRecord                                | MBA-1005 @CanApproveReports, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.EditUserRecord                                  | MBA-1005 @CanApproveReports, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1005 approver checks + page settings, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateUserRecord                                | MBA-1005 CanApproveReports + CATCH rethrows, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.EditUserRecord                                  | MBA-1005 CanApproveReports + defaults + CATCH rethrows, not deployed to PROD yet
+
+# ---- MBA-1013 users' English names: on STAGE 2026-12-07, PROD in ONE step with MBA-1005 ----
+# The two user procedures carry both tickets, so neither can reach PROD alone (see the MBA-1005 block). PROD order, inside
+# the MBA-1005 deploy: dbo.fnEnglishNameRefusal and dbo.SetUserEnglishName before dbo.CreateUserRecord / dbo.EditUserRecord,
+# then tests/Test-UserEnglishName.sql. CreateUserRecord / EditUserRecord also differ for MBA-1013 (@FirstNameEng /
+# @LastNameEng); their entries are the MBA-1005 ones above. Delete this block together with the MBA-1005 one.
+ROUTINES    | STAGE only | dbo.fnEnglishNameRefusal                            | MBA-1013 English name rule, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SetUserEnglishName                              | MBA-1013 report dialog saves the English name, not deployed to PROD yet
+
+# ---- MBA-919 packing return dates: on STAGE 2026-12-09, PROD not yet -------------------------------
+# GetDevicesUngroupedByOrder returns ExpectedReturnDate / ActualReturnDate and sorts them nulls-last. Additive: the
+# old columns stay, so PROD can take it any time; it must be there before Kate's packing columns reach main.
+# Delete this line in the change that deploys it to PROD.
+BODIES      | DIFFERS    | dbo.GetDevicesUngroupedByOrder                      | MBA-919 packing return dates + nulls-last sort, not deployed to PROD yet

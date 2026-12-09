@@ -72,6 +72,10 @@ BEGIN
 		  ,d.[MainCategoryName] as DepartmentName
 		  ,md.[IP]
 		  ,COALESCE(md.Resolution,60) as Resolution
+		  /* MBA-843: supported resolution in decimal places (kyulan DefaultPrecision / HighestPrecision);
+		     NULL = unknown. Not the Resolution column above, which is something else. */
+		  ,md.DefaultDecimalPlaces
+		  ,md.HighestDecimalPlaces
 		  /* MBA-902: a logger''s channel count is ConnectionPoints; Channels is a sensor column */
 		  ,COALESCE(md.ConnectionPoints, md.Channels) as ChannelsNumber
 		  ,md.ConnectionPoints
@@ -80,6 +84,16 @@ BEGIN
 		  ,md.MainClassId	
 		  ,md.SubClassId
 		  ,u.MeasurementDeviceUnitGroupId
+		  /* MBA-1019: the ranges of a merged temperature/humidity device (NULL for any other device,
+		     whose single range is the columns above); Temperature first */
+		  ,(SELECT r.MeasurementId, r.RangeMin, r.RangeMax, r.UnitId, un.ShortNameEn AS UnitName, r.Resolution,
+		           r.AllowMinOutOfRange, r.AllowMaxOutOfRange, r.CalibrationDate, r.NextCalibration, r.LegacyMabaID,
+		           r.DefaultDecimalPlaces, r.HighestDecimalPlaces
+		    FROM dbo.MeasurementDeviceRanges AS r
+		    LEFT JOIN dbo.MeasurementDeviceUnits AS un ON un.MeasurementDeviceUnitId = r.UnitId
+		    WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0
+		    ORDER BY CASE WHEN un.ShortNameEn = N''%RH'' THEN 1 ELSE 0 END, r.MeasurementId
+		    FOR JSON PATH) AS RangesJson
 	  FROM [dbo].[MeasurementDevices] as md
 	  JOIN [dbo].[MeasurementDevicesMainClasses] as mc ON md.MainClassId = mc.Id
 	  LEFT JOIN [dbo].[MeasurementDeviceUnits] as u ON md.UnitId = u.MeasurementDeviceUnitId

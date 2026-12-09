@@ -30,7 +30,7 @@ namespace Maba.VCT.Core
     /// WebSocket listener that streams measurements to the web app.
     /// See docs/architecture.md for the end-to-end pipeline.
     /// </summary>
-    public class ServerCore
+    public partial class ServerCore
     {
         #region members
 
@@ -55,6 +55,9 @@ namespace Maba.VCT.Core
         // for the duration - the same starvation a slow GPIB address already causes.
         private Timer TimerRediscover = null;
         private int _rediscoverRunning;
+
+        /// <summary>MBA-1058: failed connects in a row per network instrument tunnel, so a unit switched off logs once, not every pass.</summary>
+        private readonly ConcurrentDictionary<string, int> _tcpConnectFailures = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         private MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.HardwareDeviceHost>> DeviceHost_Slim = new MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.HardwareDeviceHost>>(new ConcurrentDictionary<string, Device.HardwareDeviceHost>());
         private MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.WebSocketDeviceHost>> WSDeviceHost_Slim = new MyReaderWriterLockSlim<ConcurrentDictionary<string, Device.WebSocketDeviceHost>>(new ConcurrentDictionary<string, Device.WebSocketDeviceHost>());
@@ -311,6 +314,12 @@ namespace Maba.VCT.Core
                             continue;
                         }
 
+                        // MBA-1012 PR 3: a browser fed from the journal gets this reading from there.
+                        if (wsHost.FeedSends(packet as HardwarePacket))
+                        {
+                            continue;
+                        }
+
                         // Parse E,SN,CH1,VAL1[,CH2,VAL2,...] format from device
                         // SN may contain commas (e.g. "FLUKE,2625A"), so use device.SN to find where channels start
                         var raw = packet.ToString().Replace("\r", "").Replace("\n", "").Trim();
@@ -342,9 +351,22 @@ namespace Maba.VCT.Core
                         // by that id, not by the serial, before it has sent its setup again.
                         ResolveAndRememberLoggerId(wsHost, device);
 
-                        // MBA-967: one line per sensor, each labelled with its own association.
-                        foreach (var wsMessage in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
+                        // too, so a browser fed from the journal can tell a replay from a reading it has.
+                        var hw = packet as HardwarePacket;
+                        // A held scan has no seq yet; its hold stamp marks it instead.
+                        var position = hw != null && hw.JournalSeq > 0 && hw.JournalSession != null
+                            ? string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", hw.JournalSeq, hw.JournalSession)
+                            : string.Empty;
+                        if (hw != null && hw.HeldAt != 0)
                         {
+                            position += string.Format(CultureInfo.InvariantCulture, ", Held:\"{0}\"", hw.HeldAt);
+                        }
+
+                        // MBA-967: one line per sensor, each labelled with its own association.
+                        foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        {
+                            var wsMessage = line + position;
                             com.SendString(wsMessage);
                             Libs.Trace.Tracer.Info("[WS TX] {0}", wsMessage);
                         }
@@ -735,6 +757,10 @@ namespace Maba.VCT.Core
                         device.RestartWatchdogClockForReconfiguration(nowUtc);
                     }
 
+                    // MBA-1012 PR 4: reading back the logger's memory - minutes with nothing live - is
+                    // not a power cut. The watchdog's clock restarts when the read-back ends.
+                    if (device.IsReadingBack(nowUtc)) continue;
+
                     switch (EvaluateDataWatchdog(device.IsConnected, device.WatchdogMeasurementUtc,
                                                  device.DataTimedOut, nowUtc, DataTimeout_TimeSpan))
                     {
@@ -901,6 +927,42 @@ namespace Maba.VCT.Core
             Libs.Trace.Tracer.Info("[STARTUP] Hardware identification enabled — *IDN? / identification packets will be sent to pending devices.");
         }
 
+        /// <summary>
+        /// MBA-1012: opens the station's session journal - the open session from before a restart, if
+        /// any - and puts it on the bus, where every logger's host writes to it. A journal that cannot
+        /// be opened is logged and left off; the station still measures and broadcasts.
+        /// </summary>
+        internal Journal.SessionJournal StartJournal(string root)
+        {
+            DisposeJournal();
+            try
+            {
+                var journal = new Journal.SessionJournal(root);
+                journal.StorageProblem += (kind, message) =>
+                {
+                    Console.WriteLine("[Journal] " + message);
+                    Libs.Trace.Tracer.Info("[Journal] STORAGE PROBLEM ({0}): {1}", kind, message);
+                };
+                var reopened = journal.OpenLatest();
+                Libs.Trace.Tracer.Info(reopened != null
+                    ? "[STARTUP] Session journal: continuing session {0} at seq {1} ({2})"
+                    : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
+                    reopened, journal.LastSeq, root);
+                MainEventsBus.Journal = journal;
+                // MBA-1012 PR 5: each logger gets the session's setup back as it is identified
+                // (HardwareDeviceHost.ApplyJournalOnIdentification), before any browser connects.
+                // MBA-1012 PR 3: browsers that subscribe are fed from it.
+                StartJournalFeed(journal);
+                return journal;
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[STARTUP] Session journal NOT started ({0}): {1}", root, ex.Message);
+                MainEventsBus.Journal = null;
+                return null;
+            }
+        }
+
         [ExcludeFromCodeCoverage]
         public void Start()
         {
@@ -929,6 +991,10 @@ namespace Maba.VCT.Core
 
             #endregion
 
+            StartJournal(string.IsNullOrWhiteSpace(_Settings?.SessionJournalRoot)
+                ? Journal.SessionJournal.DefaultRoot
+                : _Settings.SessionJournalRoot);
+
             Device_MainSockets = new List<Socket>();
 
             Libs.Trace.Tracer.Info($"[STARTUP] Configured tunnels: {CurrentServerSettings.Tunnels.Length}");
@@ -943,9 +1009,17 @@ namespace Maba.VCT.Core
             int serialCount = 0;
             int tcpCount = 0;
 
+            // Network instrument tunnels (MBA-1058): one link per address and port, however often it is configured,
+            // all connected at once. A unit that is off or unreachable now is retried on every rediscovery pass.
+            OpenTcpInstruments(TcpTunnelsToReconnect(tunnelsToOpen, null), "STARTUP");
+
             foreach (var t in tunnelsToOpen)
             {
-                if (!string.IsNullOrWhiteSpace(t.VisaResource))
+                if (t.IsTcpClient())
+                {
+                    continue; // opened above
+                }
+                else if (!string.IsNullOrWhiteSpace(t.VisaResource))
                 {
                     // VISA tunnel: open a VisaCom on the configured resource (needs a VISA runtime).
                     Libs.Trace.Tracer.Info($"[STARTUP] Opening VISA resource {t.VisaResource}...");
@@ -1047,7 +1121,9 @@ namespace Maba.VCT.Core
             TimerManager_DeviceHost.Start();
             Libs.Trace.Tracer.Info($"[STARTUP] Device timer started (interval={CurrentServerSettings.ServerTimerInterval}ms)");
 
-            if (CurrentServerSettings.AutoDiscoverTransports && CurrentServerSettings.RediscoverIntervalSeconds > 0)
+            // A network instrument tunnel needs the timer too, discovery or not: it is what reconnects a dropped link.
+            var anyTcpInstrument = CurrentServerSettings.Tunnels.Any(t => t != null && t.IsTcpClient());
+            if ((CurrentServerSettings.AutoDiscoverTransports || anyTcpInstrument) && CurrentServerSettings.RediscoverIntervalSeconds > 0)
             {
                 TimerRediscover = new Timer();
                 TimerRediscover.Interval = CurrentServerSettings.RediscoverIntervalSeconds * 1000;
@@ -1221,6 +1297,8 @@ namespace Maba.VCT.Core
                 {
                     list.TryRemove(wsKey, out _);
                 });
+                // MBA-1012: its journal cursor goes with it; a reconnect subscribes again from its seq.
+                wsdh?.SetJournalSubscription(null);
                 Libs.Trace.Tracer.Info("[WS] Client session ended (key={0}, state={1})", wsKey, webSocket?.State.ToString());
             }
         }
@@ -1228,6 +1306,7 @@ namespace Maba.VCT.Core
         /// <summary>Adds a connected client to the broadcast list (LoggerData and alerts go to every one).</summary>
         internal void RegisterWebSocketClient(string key, WebSocketDeviceHost host)
         {
+            host.EnvelopeHandler = HandleEnvelope;
             WSDeviceHost_Slim.MyWriteLock(list =>
             {
                 list[key] = host;
@@ -1326,19 +1405,41 @@ namespace Maba.VCT.Core
             }
 
             #endregion
+
+            // MBA-1012: release the session files, so a Start in the same process can reopen them
+            // (they are held for append with FileShare.Read). The session itself stays open.
+            DisposeJournal();
+        }
+
+        private void DisposeJournal()
+        {
+            StopJournalFeed();
+            var journal = MainEventsBus.Journal;
+            MainEventsBus.Journal = null;
+            try
+            {
+                journal?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Dispose: {0}", ex.Message);
+            }
         }
 
         private DeviceSettings Lookup4Settings(string name)
         {
-            DeviceSettings value = null;
-            if (Dic_DeviceSettings.TryGetValue(name, out value))
-            {
-                if (value != null)
-                {
-                    return value;
-                }
-            }
+            return LookupSettings(Dic_DeviceSettings, name);
+        }
 
+        /// <summary>
+        /// The device settings named <paramref name="name"/>, or the defaults. A tunnel with no Name (null) gets the
+        /// defaults too: a null key used to throw ArgumentNullException out of AddDevice_Pending_ComLayer (PR #87 review).
+        /// </summary>
+        internal static DeviceSettings LookupSettings(IDictionary<string, DeviceSettings> settings, string name)
+        {
+            DeviceSettings value;
+            if (name != null && settings != null && settings.TryGetValue(name, out value) && value != null)
+                return value;
             return new DeviceSettings();
         }
 
@@ -1391,7 +1492,11 @@ namespace Maba.VCT.Core
         {
             try
             {
-                if (!string.IsNullOrWhiteSpace(t.VisaResource))
+                if (t.IsTcpClient())
+                {
+                    return OpenTcpInstrument(t, phase);
+                }
+                else if (!string.IsNullOrWhiteSpace(t.VisaResource))
                 {
                     var visa = new ComLayer.VisaCom(t.VisaResource, t) { TimeoutMs = t.VisaTimeoutMs };
                     AddDevice_Pending_ComLayer(visa);
@@ -1552,6 +1657,12 @@ namespace Maba.VCT.Core
         {
             var held = CurrentlyHeldTransports();
 
+            // MBA-1058: a network instrument is never discovered, only configured - so a configured one that is not
+            // held (off at startup, or its link dropped and was released) is connected again here.
+            OpenTcpInstruments(TcpTunnelsToReconnect(CurrentServerSettings.Tunnels, held), "RECONNECT");
+
+            if (!CurrentServerSettings.AutoDiscoverTransports) return;
+
             // The configured tunnels stay claimed too, or a static tunnel that is merely closed at
             // this instant would be rediscovered and opened a second time.
             var claimed = new List<ComLayer.Tunnel>(CurrentServerSettings.Tunnels);
@@ -1562,6 +1673,95 @@ namespace Maba.VCT.Core
 
             Libs.Trace.Tracer.Info("[REDISCOVER] {0} new transport(s) appeared since startup.", found.Count);
             foreach (var t in found) OpenDiscoveredTunnel(t, "REDISCOVER");
+        }
+
+        /// <summary>
+        /// MBA-1058: the configured network instrument tunnels with no link held to their address and port - the ones
+        /// the next rediscovery pass connects. A link is held from the moment it opens (pending, not yet identified)
+        /// until it is released as dead, so a unit is never dialled twice.
+        /// </summary>
+        internal static List<ComLayer.Tunnel> TcpTunnelsToReconnect(IEnumerable<ComLayer.Tunnel> configured, IEnumerable<ComLayer.Tunnel> held)
+        {
+            var heldEndpoints = new HashSet<string>(
+                (held ?? Enumerable.Empty<ComLayer.Tunnel>()).Where(t => t != null && t.IsTcpClient()).Select(TcpEndpointKey),
+                StringComparer.OrdinalIgnoreCase);
+
+            return (configured ?? Enumerable.Empty<ComLayer.Tunnel>())
+                .Where(t => t != null && t.IsTcpClient())
+                .GroupBy(TcpEndpointKey, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .Where(t => !heldEndpoints.Contains(TcpEndpointKey(t)))
+                .ToList();
+        }
+
+        internal static string TcpEndpointKey(ComLayer.Tunnel t)
+        {
+            return t.TcpClientAddress.Trim() + ":" + t.TcpClientPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// MBA-1058: whether a failed connect is logged. The first failure and every 10th after it: with a 30 s pass, a
+        /// unit left switched off writes one line every five minutes instead of 120 an hour.
+        /// </summary>
+        internal static bool LogTcpConnectFailure(int failuresInARow)
+        {
+            return failuresInARow == 1 || failuresInARow % 10 == 0;
+        }
+
+        /// <summary>
+        /// Connects every given network instrument at the same time, so N units that are switched off cost one connect
+        /// timeout, not N of them (PR #87 review). Waits for all of them before returning.
+        /// </summary>
+        [ExcludeFromCodeCoverage]
+        private void OpenTcpInstruments(List<ComLayer.Tunnel> tunnels, string phase)
+        {
+            if (tunnels == null || tunnels.Count == 0) return;
+            if (tunnels.Count == 1)
+            {
+                OpenTcpInstrument(tunnels[0], phase);
+                return;
+            }
+            Task.WaitAll(tunnels.Select(t => Task.Run(() => OpenTcpInstrument(t, phase))).ToArray());
+        }
+
+        /// <summary>Connects one network instrument and hands the link to the pending list, where identification takes over.</summary>
+        [ExcludeFromCodeCoverage]
+        private bool OpenTcpInstrument(ComLayer.Tunnel t, string phase)
+        {
+            var key = TcpEndpointKey(t);
+            var tcp = new ComLayer.TcpInstrumentCom(t.TcpClientAddress, t.TcpClientPort, t) { ConnectTimeoutMs = t.TcpConnectTimeoutMs };
+            try
+            {
+                tcp.Open();
+            }
+            catch (Exception ex)
+            {
+                tcp.Dispose();
+                var failures = _tcpConnectFailures.AddOrUpdate(key, 1, (_, n) => n + 1);
+                if (LogTcpConnectFailure(failures))
+                    Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) not reachable ({3} in a row): {4} - retrying every {5} s",
+                        phase, key, t.Name ?? "?", failures, ex.Message, CurrentServerSettings.RediscoverIntervalSeconds);
+                return false;
+            }
+
+            try
+            {
+                AddDevice_Pending_ComLayer(tcp);
+            }
+            catch (Exception ex)
+            {
+                // never leave a connected socket behind: an instrument that takes one SCPI client would stay blocked
+                tcp.Dispose();
+                Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected, but could not be added - link closed: {3}",
+                    phase, key, t.Name ?? "?", ex.Message);
+                return false;
+            }
+
+            int before;
+            _tcpConnectFailures.TryRemove(key, out before);
+            Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected{3}", phase, key, t.Name ?? "?",
+                before > 0 ? string.Format(" after {0} failed attempt(s)", before) : "");
+            return true;
         }
 
         [ExcludeFromCodeCoverage]
@@ -2076,6 +2276,17 @@ namespace Maba.VCT.Core
                     {
                         list.TryGetValue(newPending.D.SN, out _DeviceHost);
                     });
+
+                    // MBA-1012 PR 5: the session's setup back, or the logger held stopped when it was removed
+                    // from the session - before its BL starts or its link is set up again below.
+                    try
+                    {
+                        (_DeviceHost ?? newPending.D as HardwareDeviceHost)?.ApplyJournalOnIdentification();
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} the session's setup was not checked: {1}", newPending.D.SN, ex.Message);
+                    }
 
                     //for exists device, update ComLayer
                     if (_DeviceHost != null)

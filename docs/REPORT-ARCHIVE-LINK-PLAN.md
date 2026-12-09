@@ -155,7 +155,7 @@
 
 #### הניסוח המקורי
 
-[ALTER_stg.MergeOrdersData.sql:261](../database/procedures/ALTER_stg.MergeOrdersData.sql#L261) כותב במפורש:
+[ALTER_stg.MergeOrdersData.sql:261](https://github.com/Qcc-maba/Calibration-software/blob/93ad34bb/database/procedures/ALTER_stg.MergeOrdersData.sql#L261) (stale copy, removed in MBA-1073) כותב במפורש:
 
 ```sql
 ,NULL AS [MbaReportNumber]
@@ -352,6 +352,8 @@ SP: `dbo.GetCalibrationReportFiles` / `dbo.UpsertCalibrationReportFile` / `dbo.L
 ### שלב 3b — ההעלאה חוברה, והמאתר חוסן
 
 `Storage/ReportBlobStore.cs` מעלה ל-bucket `calibrationsoftware` (אותו אחד לשתי הסביבות, לפי החלטה), שומר SHA-256 כמטא-דאטה של האובייקט ומדלג על קובץ שלא השתנה — בלי להוריד אותו חזרה. הרישום ב-DB קורה **רק אחרי** שה-blob במקומו, אחרת ה-UI היה מציג אייקון שלא נפתח.
+
+> **עדכון 2026-11-22 (MBA-1028):** ההחלטה "bucket אחד לשתי הסביבות" הוחלפה. ל-STAGE יש bucket משלו, `calibrationsoftware-stage`: הוא הוזן בכל הקבצים של PROD, ו-Vercel `stg` מצביע עליו מאז 2026-11-17. `calibrationsoftware` משמש את PROD בלבד. התקנת STAGE של השירות מקבלת `-BucketName calibrationsoftware-stage`.
 
 **ריצות DryRun מול STAGE, 250 פריטים כל אחת:**
 
