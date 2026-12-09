@@ -53,6 +53,11 @@ namespace Maba.VCT.Core.Journal
         /// deleted from the journal itself.
         /// </summary>
         public readonly Dictionary<string, JObject> Setup = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>
+        /// MBA-1012 PR 5: a LoggerSetup was ever recorded in this session. An empty <see cref="Setup"/> then
+        /// means every logger was removed - not "never set up", when a page falls back to its own copy.
+        /// </summary>
+        public bool HasSetup;
         /// <summary>Loggers (MABA id) removed from the session and not set up again since: held stopped whenever they are identified.</summary>
         public readonly HashSet<string> RemovedLoggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -120,6 +125,7 @@ namespace Maba.VCT.Core.Journal
                     setup.Remove("eventId");
                     Setup[loggerId.Trim()] = setup;
                     RemovedLoggers.Remove(loggerId.Trim());
+                    HasSetup = true;
                     break;
                 }
 
@@ -209,6 +215,7 @@ namespace Maba.VCT.Core.Journal
                 ["certificates"] = new JObject(Certificates.OrderBy(c => c.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(c => new JProperty(c.Key, c.Value))),
                 ["setup"] = new JArray(Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase).Select(s => s.Value.DeepClone())),
+                ["hasSetup"] = HasSetup,
             };
         }
     }

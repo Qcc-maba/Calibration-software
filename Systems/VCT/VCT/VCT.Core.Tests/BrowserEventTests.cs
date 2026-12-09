@@ -179,6 +179,35 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void GetSetup_SaysWhetherTheSessionWasEverSetUp_SoAnEmptyListAfterRemovalsIsNotNeverSetUp()
+        {
+            using (var s = Start())
+            {
+                s.Journal.EnsureSession("test");
+                s.Send("{\"op\":\"GetSetup\"}");
+                Assert.AreEqual(false, (bool)s.LastReply("Setup")["hasSetup"], "never set up: the page re-sends its own copy");
+
+                s.Send(Event("e-1", "LoggerSetup", Setup("21-337", "1", ("31-98", "1"))));
+                s.Send(Event("e-2", "LoggerRemoved", new JObject { ["loggerId"] = "21-337" }));
+                s.Send("{\"op\":\"GetSetup\"}");
+                var reply = s.LastReply("Setup");
+                Assert.AreEqual(0, ((JArray)reply["loggers"]).Count);
+                Assert.AreEqual(true, (bool)reply["hasSetup"], "every logger removed: the page re-sends nothing");
+
+                var snapshot = JObject.Parse(File.ReadAllText(Path.Combine(_root, s.Journal.SessionId, "session.json")));
+                Assert.AreEqual(0, ((JArray)snapshot["setup"]).Count);
+                Assert.AreEqual(true, (bool)snapshot["hasSetup"], "session.json tells the two apart too");
+            }
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                journal.GetSetup(out _, out var hasSetup);
+                Assert.IsTrue(hasSetup, "rebuilt from the files");
+            }
+        }
+
+        [TestMethod]
         public void GetSetup_WithoutAJournal_SaysSo()
         {
             var server = new ServerCore();

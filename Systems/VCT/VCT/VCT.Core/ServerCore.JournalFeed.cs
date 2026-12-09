@@ -253,8 +253,10 @@ namespace Maba.VCT.Core
         /// <summary>
         /// MBA-1012 PR 5: <c>{"op":"GetSetup"}</c> - the open session's logger setup, rebuilt from the
         /// journal (each logger's last LoggerSetup, minus the removals since). Answered
-        /// <c>{"op":"Setup","journal":true,"session","loggers":[...]}</c>; the page sends a reconnect's
+        /// <c>{"op":"Setup","journal":true,"session","hasSetup","loggers":[...]}</c>; the page sends a reconnect's
         /// setup from this, never from a copy in its own memory, so a removed logger cannot come back.
+        /// <c>hasSetup</c> tells an empty list after every logger was removed from a session never set up,
+        /// where the page falls back to its own copy.
         /// </summary>
         private void SendSetup(WebSocketDeviceHost client)
         {
@@ -264,12 +266,13 @@ namespace Maba.VCT.Core
                 Reply(client, new JObject { ["op"] = "Setup", ["journal"] = false });
                 return;
             }
-            var loggers = journal.GetSetup(out var sessionId);
+            var loggers = journal.GetSetup(out var sessionId, out var hasSetup);
             Reply(client, new JObject
             {
                 ["op"] = "Setup",
                 ["journal"] = true,
                 ["session"] = sessionId,
+                ["hasSetup"] = hasSetup,
                 ["loggers"] = new JArray(loggers),
             });
         }

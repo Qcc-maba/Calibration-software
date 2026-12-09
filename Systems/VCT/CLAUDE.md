@@ -107,7 +107,9 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   as sent.
 - **The session's setup is rebuilt from those** (`SessionState.Setup`: each logger's last `LoggerSetup`
   minus the removals - a `SensorRemoved` takes the sensor's channels off the logger too; nothing is
-  deleted from the journal). `{"op":"GetSetup"}` returns it.
+  deleted from the journal). `{"op":"GetSetup"}` returns it, with `hasSetup` (`SessionState.HasSetup`):
+  true once any `LoggerSetup` was recorded, so an empty list after every logger was removed is not read
+  as "never set up" - the app falls back to its own copy only then.
 - **It goes back per logger, as each is identified** (`HardwareDeviceHost.ApplyJournalOnIdentification`,
   called by the device timer before the BL starts or the link is set up again), found by serial through
   the session's `LoggerBound` - never for all loggers at VCT start, when none is identified: held side by

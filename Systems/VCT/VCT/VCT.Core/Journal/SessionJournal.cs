@@ -472,9 +472,17 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public IList<JObject> GetSetup(out string sessionId)
         {
+            return GetSetup(out sessionId, out _);
+        }
+
+        /// <inheritdoc cref="GetSetup(out string)"/>
+        /// <param name="hasSetup">Whether a LoggerSetup was ever recorded in the session (<see cref="SessionState.HasSetup"/>).</param>
+        public IList<JObject> GetSetup(out string sessionId, out bool hasSetup)
+        {
             lock (_lock)
             {
                 sessionId = _state?.SessionId;
+                hasSetup = _state?.HasSetup ?? false;
                 if (_state == null) return new List<JObject>();
                 return _state.Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(s => (JObject)s.Value.DeepClone()).ToList();
