@@ -43,6 +43,8 @@ namespace Maba.VCT.Core.Journal
         public readonly Dictionary<int, DateTime> LastLoggerTime = new Dictionary<int, DateTime>();
         /// <summary>sensor MABA id → the certificate last recorded for it.</summary>
         public readonly Dictionary<string, JToken> Certificates = new Dictionary<string, JToken>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Loggers whose last scan event is ScanStopped: the operator stopped them and has not resumed them.</summary>
+        public readonly HashSet<int> Stopped = new HashSet<int>();
 
         public void Apply(long seq, string type, JObject data)
         {
@@ -94,6 +96,16 @@ namespace Maba.VCT.Core.Journal
                 case "CertificateLoaded":
                     Certificates[(string)data["sensor"]] = data["certificate"];
                     break;
+
+                case "ScanStopped":
+                case "ScanStarted":
+                {
+                    var r = (int?)data["logger"];
+                    if (!r.HasValue) break;
+                    if (type == "ScanStopped") Stopped.Add(r.Value);
+                    else Stopped.Remove(r.Value);
+                    break;
+                }
             }
         }
 
@@ -110,6 +122,7 @@ namespace Maba.VCT.Core.Journal
                     var j = l.ToJson();
                     int ver;
                     if (CurrentConfig.TryGetValue(l.Ref, out ver)) j["configVer"] = ver;
+                    if (Stopped.Contains(l.Ref)) j["scanStopped"] = true;
                     long epoch;
                     if (CurrentEpoch.TryGetValue(l.Ref, out epoch))
                     {

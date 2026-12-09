@@ -37,6 +37,16 @@ namespace Maba.VCT.Core.Tests
             try { Directory.Delete(_root, true); } catch { }
         }
 
+        /// <summary>
+        /// An init as far as the journal sees it: the BL builds its states, and the init's first command
+        /// (*RST, after the read-back) starts the new epoch with the configuration it programs.
+        /// </summary>
+        private static void Init(PrivateObject bl)
+        {
+            bl.Invoke("OnCreateStates");
+            bl.Invoke("StartJournalEpoch");
+        }
+
         private static LogsResponse Entry(string reply)
         {
             var entry = new LogsResponse(true, LogsRequest.LogCommands.GetLogs);
@@ -85,7 +95,7 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
                 po.SetField("_pendingLogEntries", 1);
 
                 int samplesWhenBroadcast = -1;
@@ -117,13 +127,13 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
                 po.SetField("_pendingLogEntries", 1);
                 po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
                 int epochsBefore = Events(journal, "ClockOffset").Count(e => (bool)e["data"]["newEpoch"]);
 
                 // Re-init: the logger clock is set back; no clock read follows (or it fails).
-                po.Invoke("OnCreateStates");
+                Init(po);
                 po.SetField("_pendingLogEntries", 1);
                 po.Invoke("HandleLogData", Entry("22,52,10,9,29,26,23.5,23.6,0,0,0\r\n"));
 
@@ -142,7 +152,7 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
                 int programmedVer = (int)Events(journal, "ScanConfig").Last()["data"]["ver"];
 
                 // A new channel list reaches the settings; the logger still scans 1, 2 until its re-init.
@@ -164,7 +174,7 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
                 int before = (int)Events(journal, "ScanConfig").Last()["data"]["ver"];
 
                 // A SensorsAssociation with the same channels: no re-init. Set without the event,
@@ -207,7 +217,7 @@ namespace Maba.VCT.Core.Tests
                 using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     Assert.IsNull(journal.OpenLatest());
-                    po.Invoke("OnCreateStates");
+                    Init(po);
                     po.SetField("_pendingLogEntries", 1);
                     po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
                     Assert.IsTrue(host.JournalBacklogCount > 0, "held, not lost");
@@ -243,7 +253,7 @@ namespace Maba.VCT.Core.Tests
                 using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     Assert.IsNull(journal.OpenLatest());
-                    po.Invoke("OnCreateStates");
+                    Init(po);
                     po.SetField("_pendingLogEntries", 1);
                     po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
                 }
@@ -273,7 +283,7 @@ namespace Maba.VCT.Core.Tests
                 using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     Assert.IsNull(journal.OpenLatest());
-                    new PrivateObject(bl).Invoke("OnCreateStates");
+                    Init(new PrivateObject(bl));
                     host.JournalScan(new DateTime(2026, 12, 8, 10, 0, 0), null, new List<double?> { 20.0, 21.0 }, new Dictionary<int, string>());
                 }
 
@@ -297,6 +307,188 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        // ------------------------------------------------------------ PR 4: stored scans read back
+
+        private static int Generation(PrivateObject bl) => (int)bl.GetField("_pollGeneration");
+
+        /// <summary>A stop's read-back runs in a generation of its own, after the init that programmed the logger.</summary>
+        private static void StopRetiresTheLoop(PrivateObject bl) => bl.SetField("_pollGeneration", Generation(bl) + 1);
+
+        private static void ReadBack(PrivateObject bl, int stored, params string[] replies)
+        {
+            var entries = replies.Select(Entry).ToList();
+            bl.Invoke("JournalStoredScans", entries, stored, "init", Generation(bl), (Action<bool>)(_ => { }));
+        }
+
+        [TestMethod]
+        public void StoredScans_AfterARestart_AreJournaledInTheConfigurationAndEpochTheyWereRecordedIn_OnlyTheNewOnes()
+        {
+            int ver;
+            long epoch;
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+                po.SetField("_pendingLogEntries", 1);
+                po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
+                ver = (int)Samples(journal)[0][5];
+                epoch = (long)Samples(journal)[0][2];
+            }
+
+            // VCT restarts. The logger kept scanning channels 1, 2 into its memory; the settings file
+            // now says otherwise, and the restarted BL has programmed nothing yet.
+            using (var journal = new SessionJournal(_root))
+            {
+                Assert.IsNotNull(journal.OpenLatest());
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                HardwareBL_Settings._settings.Hydra2type.Channels = new List<int> { 5, 6, 7 };
+                var broadcasts = 0;
+                bus.DeviceOnIncomingEvent += (o, e) => broadcasts++;
+
+                ReadBack(po, 3,
+                    "22,53,44,9,29,26,23.7,23.8,0,0,0\r\n",
+                    "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n", // already in the journal
+                    "22,53,14,9,29,26,23.5,23.6,0,0,0\r\n");
+
+                var samples = Samples(journal);
+                CollectionAssert.AreEqual(new[] { "2026-09-29T22:52:44", "2026-09-29T22:53:14", "2026-09-29T22:53:44" },
+                    samples.Select(s => (string)s[3]).ToArray(), "oldest first, the one it had not written twice");
+                Assert.IsTrue(samples.All(s => (int)s[5] == ver), "the configuration they were recorded in");
+                Assert.IsTrue(samples.All(s => (long)s[2] == epoch), "the clock they were recorded on");
+                Assert.AreEqual("[23.5,23.6]", samples[1][6].ToString(Newtonsoft.Json.Formatting.None), "two channels, as programmed");
+                Assert.AreEqual(0, broadcasts, "old scans go to the browsers through the journal feed only");
+                Assert.IsFalse(Events(journal, "ClockOffset").Count(e => (bool)e["data"]["newEpoch"]) > 1, "no epoch before the init's *RST");
+
+                var recovered = Events(journal, "StoredScansRecovered").Single()["data"];
+                Assert.AreEqual(3, (int)recovered["stored"]);
+                Assert.AreEqual(3, (int)recovered["read"]);
+                Assert.AreEqual(2, (int)recovered["written"]);
+                Assert.AreEqual("2026-09-29T22:53:44", (string)recovered["to"]);
+            }
+        }
+
+        [TestMethod]
+        public void TheNewEpochStartsJustBeforeTheReset_SoAReadBackThatFinishesLaterWritesNothing()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+                int epochs = Events(journal, "ClockOffset").Count;
+
+                po.Invoke("OnCreateStates");
+                Assert.AreEqual(epochs, Events(journal, "ClockOffset").Count, "building the states journals nothing: the read-back comes first");
+
+                po.Invoke("StartJournalEpoch");
+                Assert.AreEqual(epochs + 1, Events(journal, "ClockOffset").Count);
+
+                // The read-back state timed out and the init went on: what it reads now would land in the new epoch.
+                ReadBack(po, 1, "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n");
+                Assert.AreEqual(0, Samples(journal).Count);
+                Assert.AreEqual(0, Events(journal, "StoredScansRecovered").Count);
+            }
+        }
+
+        [TestMethod]
+        public void AStoredScan_DoesNotMarkTheNextLiveBroadcast()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+                StopRetiresTheLoop(po);
+                ReadBack(po, 1, "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n");
+                Assert.AreEqual(1, Samples(journal).Count);
+
+                HardwarePacket sent = null;
+                bus.DeviceOnIncomingEvent += (o, e) => sent = e.Packet as HardwarePacket;
+                host.BroadcastAllMeasurements(new List<int> { 1, 2 }, new List<double> { 20.0, 21.0 });
+                Assert.IsFalse(sent.InJournal);
+                Assert.AreEqual(0, sent.JournalSeq);
+                Assert.AreEqual(0, sent.HeldAt);
+            }
+        }
+
+        [TestMethod]
+        public void AStoredScanReadWhileNoSessionCanOpen_IsHeldWithoutAHoldStamp()
+        {
+            string id;
+            using (var before = new SessionJournal(_root))
+            {
+                id = before.EnsureSession("before restart");
+            }
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    Init(po);
+                    StopRetiresTheLoop(po);
+                    ReadBack(po, 1, "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n");
+                }
+                clock.Now += TimeSpan.FromSeconds(31);
+                host.JournalFlushHeld();
+
+                var sample = Samples(journal).Single();
+                Assert.AreEqual(8, sample.Count, "never broadcast, so no hold stamp: the feed sends it to every browser");
+            }
+        }
+
+        [TestMethod]
+        public void ALoggerStoppedBeforeARestart_IsKeptStopped_AndOneResumedIsNot()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                ConnectedHydra(journal, out var host, out var bus);
+                Init(new PrivateObject(host.BL));
+                host.RequestStopScanning("stop scan from web app");
+            }
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out var bus);
+                Assert.IsTrue(host.ResumeJournaledStop());
+                Assert.IsTrue(host.ScanStopped);
+                Assert.AreEqual("stopped by the operator before VCT restarted", host.TakePendingStopReason(), "the tick carries the stop out");
+                Assert.IsFalse(host.ResumeJournaledStop(), "already held stopped");
+                Assert.AreEqual(1, Events(journal, "ScanStopped").Count, "no second ScanStopped");
+
+                Assert.IsTrue(host.RequestResumeScanning("scan resumed from web app"));
+            }
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out var bus);
+                Assert.IsFalse(host.ResumeJournaledStop(), "resumed before the restart: set up and started as usual");
+                Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AfterARestart_TheSessionGivesTheProgrammedChannels_AndASessionThatDoesNotKnowTheLoggerGivesNone()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+            }
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out var bus);
+                CollectionAssert.AreEqual(new[] { 1, 2 }, host.JournalProgrammedChannels().ToArray());
+
+                Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
+                Assert.IsFalse(stopped);
+                Assert.IsFalse(journal.TryGetLoggerState("DAQ-9600", out _, out var none));
+                Assert.IsNull(none);
+            }
+        }
+
         [TestMethod]
         public void HeldRecordsOverflow_DropsTheOldestScans_KeepsTheConfiguration()
         {
@@ -308,7 +500,7 @@ namespace Maba.VCT.Core.Tests
             using (var journal = new SessionJournal(blocked, clock))
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
-                new PrivateObject(bl).Invoke("OnCreateStates");
+                Init(new PrivateObject(bl));
                 int configAndClock = host.JournalBacklogCount;
                 Assert.IsTrue(configAndClock > 0);
 
@@ -359,7 +551,7 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
                 po.SetField("_pendingLogEntries", 1);
 
                 po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,9.00E+9,0,0,0\r\n"));
@@ -377,7 +569,7 @@ namespace Maba.VCT.Core.Tests
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
                 var po = new PrivateObject(bl);
-                po.Invoke("OnCreateStates");
+                Init(po);
 
                 po.SetField("_pendingLogEntries", 1);
                 po.Invoke("HandleLogData", Entry("22,52,44,9,29,26,23.3,23.4,0,0,0\r\n"));
@@ -396,7 +588,7 @@ namespace Maba.VCT.Core.Tests
             using (var journal = new SessionJournal(_root))
             {
                 var bl = ConnectedHydra(journal, out var host, out var bus);
-                new PrivateObject(bl).Invoke("OnCreateStates");
+                Init(new PrivateObject(bl));
 
                 host.LastKnownLoggerId = "21-337";
                 host.RequestStopScanning("stop scan from web app");

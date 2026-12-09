@@ -447,10 +447,19 @@ namespace Maba.VCT.Core.Tests
             Assert.Fail("'{0}' was never sent; sent: {1}", command, string.Join(" | ", hydra.Com.SentStrings.Select(s => s.Trim())));
         }
 
-        private static void Reply(Hydra hydra)
+        private static void Reply(Hydra hydra, string text = "")
         {
-            var ok = System.Text.Encoding.ASCII.GetBytes("\r\n");
+            var ok = System.Text.Encoding.ASCII.GetBytes(text + "\r\n");
             hydra.Com.SimulateDataReceived(ok, 0, ok.Length);
+        }
+
+        /// <summary>MBA-1012 PR 4: after SCAN 0 the stop reads back what the logger holds - here nothing.</summary>
+        private static void ReadBackOfAnEmptyMemory(Hydra hydra)
+        {
+            PumpUntilSent(hydra, "FORMAT 1");
+            Reply(hydra);
+            PumpUntilSent(hydra, "LOG_COUNT?");
+            Reply(hydra, "0");
         }
 
         [TestMethod]
@@ -463,12 +472,61 @@ namespace Maba.VCT.Core.Tests
 
             PumpUntilSent(hydra, "SCAN 0");
             Reply(hydra);
+            ReadBackOfAnEmptyMemory(hydra);
             PumpUntilSent(hydra, "LOG_CLR");
             Reply(hydra);
             PumpUntilSent(hydra, "*RST");
 
             // Nothing of the init or the poll goes out around them: the state machine is parked.
-            CollectionAssert.AreEqual(new[] { "SCAN 0", "LOG_CLR", "*RST" },
+            CollectionAssert.AreEqual(new[] { "SCAN 0", "FORMAT 1", "LOG_COUNT?", "LOG_CLR", "*RST" },
+                hydra.Com.SentStrings.Skip(before).Select(s => s.Trim()).ToArray());
+        }
+
+        [TestMethod]
+        public void TheStopReadsBackTheScansStillStored_ThenClearsThemOnce()
+        {
+            var hydra = ConnectedHydra();
+            var before = hydra.Com.SentStrings.Count;
+
+            Assert.IsTrue(hydra.Host.StopScanning("stop scan from web app"));
+
+            PumpUntilSent(hydra, "SCAN 0");
+            Reply(hydra);
+            PumpUntilSent(hydra, "FORMAT 1");
+            Reply(hydra);
+            PumpUntilSent(hydra, "LOG_COUNT?");
+            Reply(hydra, "2");
+            PumpUntilSent(hydra, "LOGGED? 1");
+            Reply(hydra, "22,52,14,9,29,26,23.3,23.4,0,0,0");
+            PumpUntilSent(hydra, "LOGGED? 2");
+            Reply(hydra, "22,52,44,9,29,26,23.5,23.6,0,0,0");
+            PumpUntilSent(hydra, "LOG_CLR");
+            Reply(hydra);
+            PumpUntilSent(hydra, "*RST");
+
+            // No journal on this host, so the read-back clears nothing and the stop's own LOG_CLR does.
+            CollectionAssert.AreEqual(new[] { "SCAN 0", "FORMAT 1", "LOG_COUNT?", "LOGGED? 1", "LOGGED? 2", "LOG_CLR", "*RST" },
+                hydra.Com.SentStrings.Skip(before).Select(s => s.Trim()).ToArray(),
+                "read back after the scan timer stops, cleared once, then reset");
+        }
+
+        [TestMethod]
+        public void AnInitReadsBackWhatTheLoggerHolds_BeforeItResetsIt()
+        {
+            var hydra = ConnectedHydra();
+            var before = hydra.Com.SentStrings.Count;
+
+            PumpUntilSent(hydra, "FORMAT 1");
+            Reply(hydra);
+            PumpUntilSent(hydra, "LOG_COUNT?");
+            Reply(hydra, "1");
+            PumpUntilSent(hydra, "LOGGED? 1");
+            Reply(hydra, "22,52,14,9,29,26,23.3,23.4,0,0,0");
+            PumpUntilSent(hydra, "*RST");
+
+            // No journal on this host, so there is nowhere to write the scan: the read-back leaves the
+            // memory alone (JournalWiringTests covers the writing and the clear) and the reset follows.
+            CollectionAssert.AreEqual(new[] { "FORMAT 1", "LOG_COUNT?", "LOGGED? 1", "*RST" },
                 hydra.Com.SentStrings.Skip(before).Select(s => s.Trim()).ToArray());
         }
 
@@ -626,6 +684,7 @@ namespace Maba.VCT.Core.Tests
 
                 PumpUntilSent(hydra, "SCAN 0");
                 Reply(hydra);
+                ReadBackOfAnEmptyMemory(hydra);
                 PumpUntilSent(hydra, "LOG_CLR");
                 Reply(hydra);
                 PumpUntilSent(hydra, "*RST");
@@ -634,7 +693,7 @@ namespace Maba.VCT.Core.Tests
 
                 // No init and no polling loop: nothing else goes out, however long it is left.
                 Pump(hydra);
-                CollectionAssert.AreEqual(new[] { "SCAN 0", "LOG_CLR", "*RST" },
+                CollectionAssert.AreEqual(new[] { "SCAN 0", "FORMAT 1", "LOG_COUNT?", "LOG_CLR", "*RST" },
                     hydra.Com.SentStrings.Select(s => s.Trim()).ToArray());
                 Assert.AreEqual(BaseBLDevice.DeviceSteps.Close, hydra.BL.GetProperty("CurrentStep"));
                 Assert.IsTrue(hydra.Host.ScanStopped);

@@ -90,6 +90,17 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   there only, never in one path.
 - The `Appended` handler runs inside the journal's lock: parse, keep, wake - never read the files or
   send from it. Lock order is journal then feed; nothing may take them the other way round.
+- **Logger memory is read back before it is wiped (PR 4).** Every Hydra init starts with the
+  `Read back` state (`FORMAT 1`, `LOG_COUNT?`, `LOGGED? 1..n`, journal, `LOG_CLR`), and the stop reads
+  back between `SCAN 0` and `LOG_CLR`. Scans read back are journaled under the configuration and clock
+  epoch they were recorded in, so the journal's duplicate check skips what it already has. Never put a
+  command that clears or resets the logger in front of the read-back.
+- The init's new clock epoch and configuration are journaled in `StartJournalEpoch`, just before
+  `*RST` - not in `OnCreateStates`, which runs before the read-back (and, when VCT starts, before the
+  BL has its device).
+- After a VCT restart the session decides: a logger whose last scan event is `ScanStopped` is kept
+  stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other logger is set up and scans again on
+  its own, without waiting for a browser.
 
 ## Alerts are a closed contract with the web app
 

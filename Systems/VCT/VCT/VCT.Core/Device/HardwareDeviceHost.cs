@@ -588,8 +588,10 @@ namespace Maba.VCT.Core.Device
         /// Writes one record for this logger, or holds it until a session opens. Call inside
         /// <see cref="JournalGuarded{T}"/>. False when it was held or not written. A null
         /// <paramref name="write"/> only writes what is held, when a session can be opened.
+        /// <paramref name="live"/>: a scan about to go out on the plain broadcast, which carries its hold
+        /// stamp; false for one read back from the logger's memory, which is never broadcast.
         /// </summary>
-        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write, bool isScan = false)
+        private bool JournalRecord(Journal.SessionJournal journal, Func<Journal.SessionJournal, int, bool> write, bool isScan = false, bool live = true)
         {
             int r = JournalLoggerRef(journal);
             if (r < 0)
@@ -599,9 +601,9 @@ namespace Maba.VCT.Core.Device
                 {
                     DropOldestHeld();
                 }
-                var held = new HeldRecord { IsScan = isScan, Write = write, HeldAt = isScan ? Journal.SessionJournal.HoldStamp() : 0 };
+                var held = new HeldRecord { IsScan = isScan, Write = write, HeldAt = isScan && live ? Journal.SessionJournal.HoldStamp() : 0 };
                 _journalBacklog.AddLast(held);
-                if (isScan) _lastHeldScan = held;
+                if (isScan && live) _lastHeldScan = held;
                 _lastRecordHeld = true;
                 return false;
             }
@@ -730,6 +732,32 @@ namespace Maba.VCT.Core.Device
             return written;
         }
 
+        /// <summary>
+        /// MBA-1012 PR 4: a scan read back from the logger's memory - recorded while VCT was not
+        /// reading it (stopped, restarting, the link down) - in the order of the configuration it was
+        /// recorded under. Never broadcast, so it leaves the marks of the next broadcast alone; the feed
+        /// sends it to the browsers once written. False when it was not written now (held, a scan the
+        /// journal already has, no journal).
+        /// </summary>
+        public bool JournalStoredScan(DateTime? loggerTime, System.Collections.Generic.IList<double?> raw,
+            System.Collections.Generic.IDictionary<int, string> flags)
+        {
+            return JournalGuarded(journal => JournalRecord(journal,
+                (j, r) => j.RecordScan(r, loggerTime, loggerTime.HasValue ? (DateTime?)null : DateTime.Now, raw, flags),
+                isScan: true, live: false), false);
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: the channels last programmed into this logger, as the open session recorded
+        /// them - after a VCT restart, the order its stored scans were recorded in. Null when no session
+        /// is open or the session has no configuration for it. Opens no session.
+        /// </summary>
+        public System.Collections.Generic.IList<int> JournalProgrammedChannels()
+        {
+            return JournalGuarded(journal =>
+                journal.TryGetLoggerState(SN, out _, out var channels) ? channels : null, null);
+        }
+
         /// <summary>Any other logger event: ScanStarted, ScanStopped ... <c>logger</c> is added to the data.</summary>
         public void JournalEvent(string type, Newtonsoft.Json.Linq.JObject data = null)
         {
@@ -844,6 +872,25 @@ namespace Maba.VCT.Core.Device
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, reason ?? "stop scan from web app");
             // MBA-1012: an automatic resume after a restart must not restart a logger the operator stopped.
             JournalEvent("ScanStopped", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason ?? "stop scan from web app" });
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: after a VCT restart the logger is set up and started again on its own - unless
+        /// the open session says the operator stopped it and never resumed it. Then it is held stopped as
+        /// <see cref="RequestStopScanning"/> holds it, without journaling a second ScanStopped, and the
+        /// next tick carries the stop out. False, and nothing changed, when the session does not say so
+        /// or the device is already held stopped.
+        /// </summary>
+        public bool ResumeJournaledStop()
+        {
+            if (_scanStopped) return false;
+            var stopped = JournalGuarded(journal => journal.TryGetLoggerState(SN, out var s, out _) && s, false);
+            if (!stopped) return false;
+
+            _scanStopped = true;
+            System.Threading.Interlocked.Exchange(ref _pendingStopReason, "stopped by the operator before VCT restarted");
+            Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped and not resumed; keeping it stopped", SN);
+            return true;
         }
 
         /// <summary>Atomically reads and clears the pending stop, or null when none is set.</summary>
