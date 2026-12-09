@@ -192,3 +192,9 @@ BODIES      | DIFFERS    | dbo.EditUserRecord                                  |
 # @LastNameEng); their entries are the MBA-1005 ones above. Delete this block together with the MBA-1005 one.
 ROUTINES    | STAGE only | dbo.fnEnglishNameRefusal                            | MBA-1013 English name rule, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.SetUserEnglishName                              | MBA-1013 report dialog saves the English name, not deployed to PROD yet
+
+# ---- MBA-919 packing return dates: on STAGE 2026-12-09, PROD not yet -------------------------------
+# GetDevicesUngroupedByOrder returns ExpectedReturnDate / ActualReturnDate and sorts them nulls-last. Additive: the
+# old columns stay, so PROD can take it any time; it must be there before Kate's packing columns reach main.
+# Delete this line in the change that deploys it to PROD.
+BODIES      | DIFFERS    | dbo.GetDevicesUngroupedByOrder                      | MBA-919 packing return dates + nulls-last sort, not deployed to PROD yet
