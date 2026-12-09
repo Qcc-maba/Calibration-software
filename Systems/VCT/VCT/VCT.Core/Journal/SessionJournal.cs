@@ -367,6 +367,47 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
+        /// MBA-1012 PR 4: whether a scan with this logger time is already in the journal - same clock
+        /// epoch, logger time not newer than the newest journaled (the check <see cref="RecordScan(int, DateTime?, DateTime?, IList{double?}, IDictionary{int, string})"/> makes).
+        /// </summary>
+        public bool IsJournaled(int loggerRef, DateTime loggerTime)
+        {
+            lock (_lock)
+            {
+                DateTime last;
+                return _state != null && _state.LastLoggerTime.TryGetValue(loggerRef, out last) && loggerTime <= last;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 4: what the open session says about a logger, without opening a session: whether
+        /// the operator stopped its scan (its last scan event is ScanStopped), and the channels last
+        /// programmed into it, in order - what its stored scans are read against after a VCT restart.
+        /// False when no session is open or the session does not know the logger.
+        /// </summary>
+        public bool TryGetLoggerState(string serial, out bool scanStopped, out IList<int> programmedChannels)
+        {
+            scanStopped = false;
+            programmedChannels = null;
+            lock (_lock)
+            {
+                var logger = _state?.Loggers.FirstOrDefault(l => l.Serial == serial);
+                if (logger == null) return false;
+
+                scanStopped = _state.Stopped.Contains(logger.Ref);
+                int ver;
+                JObject config;
+                if (_state.CurrentConfig.TryGetValue(logger.Ref, out ver)
+                    && _state.Configs.TryGetValue(ver, out config)
+                    && config["config"]?["channels"] is JArray channels)
+                {
+                    programmedChannels = channels.Select(c => (int)c["ch"]).ToList();
+                }
+                return true;
+            }
+        }
+
+        /// <summary>
         /// What the BL actually programmed into the logger: channel order, sensor per channel, function,
         /// interval. A configuration identical to the logger's current one keeps its version.
         /// </summary>

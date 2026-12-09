@@ -90,6 +90,19 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   there only, never in one path.
 - The `Appended` handler runs inside the journal's lock: parse, keep, wake - never read the files or
   send from it. Lock order is journal then feed; nothing may take them the other way round.
+- **Scans read back from a logger's memory (PR 4; the 2625A sequence is in
+  `Systems/Hydra-Group/CLAUDE.md`)** are journaled with `HardwareDeviceHost.JournalStoredScan` under
+  the configuration and clock epoch they were recorded in, so the journal's duplicate check skips what
+  it already has. They are never broadcast; the feed sends them. One `StoredScansRecovered` event per
+  read-back.
+- The init's new clock epoch and configuration are journaled in `StartJournalEpoch`, just before
+  `*RST` and under the read-back's lock - not in `OnCreateStates`, which runs before the read-back (and,
+  when VCT starts, before the BL has its device).
+- After a VCT restart the session decides, at the first init of each host only: a logger whose last
+  scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
+  logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
+  scan a logger the session marks stopped journals `ScanStarted` - and so does the first init when no
+  session was open to ask (held until it reopens) - so the session always matches the logger.
 
 ## Alerts are a closed contract with the web app
 

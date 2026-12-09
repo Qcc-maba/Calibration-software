@@ -757,6 +757,10 @@ namespace Maba.VCT.Core
                         device.RestartWatchdogClockForReconfiguration(nowUtc);
                     }
 
+                    // MBA-1012 PR 4: reading back the logger's memory - minutes with nothing live - is
+                    // not a power cut. The watchdog's clock restarts when the read-back ends.
+                    if (device.IsReadingBack(nowUtc)) continue;
+
                     switch (EvaluateDataWatchdog(device.IsConnected, device.WatchdogMeasurementUtc,
                                                  device.DataTimedOut, nowUtc, DataTimeout_TimeSpan))
                     {

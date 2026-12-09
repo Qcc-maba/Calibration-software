@@ -140,10 +140,21 @@ that send time, and evenly spaced scans showed up 29/30/31 s apart.
 - **A failed clock read is retried at the next poll**, not in 10 minutes (`_loggerClockReadSucceeded`).
 - **"Stop scan" stops it until the next Confirm.** `Status:"Stop"` from the logger window ends with
   `Hydra2DeviceBL.StopScanning` on the tick thread: state machine parked, polling generation moved on, then
-  `SCAN 0`, `LOG_CLR`, `*RST` (each waits for the previous reply; bench: stopped cleanly). The host keeps
+  `SCAN 0`, the read-back below, `*RST` (each waits for the previous reply; bench: stopped cleanly). The
+  stop's own `LOG_CLR` goes out only when no read-back could run (no link). The host keeps
   it stopped - the watchdog, the power-cycle recovery and a live reconfiguration leave it alone, and a
-  reconnect sends the three commands again rather than an init (a stop made while the link was down sent
+  reconnect sends the stop again rather than an init (a stop made while the link was down sent
   nothing, and the logger kept scanning) - until a `Status:"Start"` re-inits it. Details in `Systems/VCT/CLAUDE.md`.
+- **The memory is read back before anything wipes it (MBA-1012 PR 4).** Every init starts with the
+  `Read back` state, and every stop reads back after its `SCAN 0`: `SCAN 0` (init only), `FORMAT 1`,
+  `LOG_COUNT?`, then `LOGGED? 1..n` one at a time (an unusable reply is asked for once more), the scans
+  journaled, and `LOG_CLR` only when every one was read and is in the journal. An index still unusable
+  after its retry is asked for a last time after the others. What it still cannot read or write is left:
+  after a stop it stays in the logger for the next Start's read-back; on an init it is lost to the
+  `Logs` state's own `LOG_CLR` (counted as `leftInLogger` in `StoredScansRecovered`). Whether `*RST`
+  itself keeps the memory is still to be confirmed on the bench. While it runs, the data watchdog leaves the
+  device alone (`HardwareDeviceHost.BeginReadBack`, up to 15 min). Never put a command that clears or
+  resets the logger in front of it.
 
 ## Each Hydra 2625A channel is compensated with its own sensor (MBA-1007)
 
