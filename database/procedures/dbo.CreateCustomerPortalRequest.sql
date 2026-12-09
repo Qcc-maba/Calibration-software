@@ -272,11 +272,15 @@ BEGIN
       AND LTRIM(RTRIM(value)) NOT LIKE '%[^0-9]%'
       AND LEN(LTRIM(RTRIM(value))) <= 9;
 
+    /* MBA-1086: per customer through dbo.fnCustomerDevices, not a join to the view. With both the
+       device ids and the customers coming from temp tables, the view grouped every customer's visits
+       first: 0.8 s for 5 devices and 7.1 s for 50 on STAGE (2026-12-09), against 78 ms here. Same
+       rows: the function is the view for one customer. */
     SELECT v.CustomerDeviceID, v.CustomerId, v.SerialNumber, v.LatestOrderDetailsItemId
     INTO #OwnedDev
-    FROM #DevIds AS x
-    INNER JOIN dbo.vwCustomerDevices AS v ON v.CustomerDeviceID = x.CustomerDeviceID
-    INNER JOIN #Mine                 AS m ON m.CustomerId       = v.CustomerId;
+    FROM #Mine AS m
+    CROSS APPLY dbo.fnCustomerDevices(m.CustomerId) AS v
+    INNER JOIN #DevIds AS x ON x.CustomerDeviceID = v.CustomerDeviceID;
 
     DECLARE @Rejected INT = (SELECT COUNT(*) FROM #Ids) - (SELECT COUNT(*) FROM #Owned)
                           + (SELECT COUNT(*) FROM #DevIds) - (SELECT COUNT(*) FROM #OwnedDev);

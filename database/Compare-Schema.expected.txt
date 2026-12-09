@@ -194,8 +194,12 @@ BODIES      | DIFFERS    | dbo.EditUserRecord                                  |
 ROUTINES    | STAGE only | dbo.fnEnglishNameRefusal                            | MBA-1013 English name rule, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.SetUserEnglishName                              | MBA-1013 report dialog saves the English name, not deployed to PROD yet
 
-# ---- MBA-919 packing return dates: on STAGE 2026-12-09, PROD not yet -------------------------------
-# GetDevicesUngroupedByOrder returns ExpectedReturnDate / ActualReturnDate and sorts them nulls-last. Additive: the
-# old columns stay, so PROD can take it any time; it must be there before Kate's packing columns reach main.
-# Delete this line in the change that deploys it to PROD.
-BODIES      | DIFFERS    | dbo.GetDevicesUngroupedByOrder                      | MBA-919 packing return dates + nulls-last sort, not deployed to PROD yet
+# ---- MBA-1086 device list through dbo.fnCustomerDevices: on STAGE 2026-12-09, PROD not yet ----------
+# The list joined dbo.vwCustomerDevices to dbo.GetPortalCustomerIds and took 26-28 s on STAGE ("Failed to load
+# devices"). PROD order: the function first, then the two procedures, then tests/Test-CustomerPortalReads.sql (R9) and
+# tests/Test-CustomerPortalRequest.sql.
+# Rollback: _rollback/BOTH.dbo.<procedure>.before-MBA-1086.sql (the function can stay). Delete this block in
+# the change that deploys it to PROD.
+ROUTINES    | STAGE only | dbo.fnCustomerDevices                               | MBA-1086 the device view for one customer, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCustomerDeviceList                           | MBA-1086 reads dbo.fnCustomerDevices, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.CreateCustomerPortalRequest                     | MBA-1086 selected devices through dbo.fnCustomerDevices, not deployed to PROD yet
