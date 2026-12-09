@@ -26,8 +26,13 @@
     KEEP IT IN STEP WITH THE VIEW
     -----------------------------
     The display rules are the view's (see its header) and are copied here line for line; only the two
-    "= @CustomerId" filters are new. database/tests/Test-CustomerDevices.sql checks that the function
-    returns exactly the view's rows for every customer. Change both, or that test fails.
+    "= @CustomerId" filters are new. database/tests/Test-CustomerPortalReads.sql (R9) checks that the
+    function returns exactly the view's rows, and as many of them, for every customer. Change both, or
+    that test fails.
+
+    Callers: dbo.GetCustomerDeviceList, dbo.CreateCustomerPortalRequest (the selected devices).
+    A lookup by one device id as a parameter is fast through the view itself (dbo.GetCustomerDeviceDetail,
+    dbo.AssignCustomerDevicesData).
 */
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

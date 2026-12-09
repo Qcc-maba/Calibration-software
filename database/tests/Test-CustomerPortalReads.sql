@@ -74,9 +74,9 @@
         R7  MBA-996: a hidden device leaves the list and the detail; a device typed in for the set
             is listed as not registered with no visit and opens; another customer's is in neither.
         R8  MBA-1063: GetCustomerDashboardData still works when its query passes 4000 characters.
-        R9  MBA-1086: dbo.fnCustomerDevices returns exactly dbo.vwCustomerDevices' rows for every
-            customer, and GetCustomerDeviceList answers within 5 s for @Me and for a contact of the
-            customer with the most shown devices.
+        R9  MBA-1086: dbo.fnCustomerDevices returns exactly dbo.vwCustomerDevices' rows, as many and
+            none doubled, for every customer, and GetCustomerDeviceList answers within 5 s for @Me
+            and for the busiest customer a portal address reaches.
 
     MBA-996 (2026-11-15): the device list and detail return dbo.CustomerDevices ids, so their R2
     check maps id to a device of the set and latestOrderDetailsItemId to an item of the set; the
@@ -892,14 +892,41 @@ INSERT @Out SELECT N'R9 devices', N'fnCustomerDevices = vwCustomerDevices for ev
        IIF(@Err IS NULL, CONCAT(@N, N' + ', @M, N' differing rows'), LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)),
        CASE WHEN @Err IS NULL AND @N = 0 AND @M = 0 THEN N'PASS' ELSE N'FAIL' END;
 
+/* EXCEPT drops duplicates before it compares, so the counts are compared too, and neither side may
+   return a device twice for one customer (review of PR #116). */
+DECLARE @ViewRows INT, @FnRows INT, @ViewDup INT, @FnDup INT;
+SELECT @Err = NULL, @Msg = NULL;
+BEGIN TRY
+    SELECT @ViewRows = COUNT(*) FROM dbo.vwCustomerDevices;
+    SELECT @FnRows = COUNT(*) FROM (SELECT DISTINCT CustomerId FROM dbo.CustomerDevices) AS c
+                                   CROSS APPLY dbo.fnCustomerDevices(c.CustomerId) AS f;
+    SELECT @ViewDup = COUNT(*) FROM (SELECT CustomerId, CustomerDeviceID FROM dbo.vwCustomerDevices
+                                     GROUP BY CustomerId, CustomerDeviceID HAVING COUNT(*) > 1) AS d;
+    SELECT @FnDup = COUNT(*) FROM (SELECT f.CustomerId, f.CustomerDeviceID
+                                   FROM (SELECT DISTINCT CustomerId FROM dbo.CustomerDevices) AS c
+                                   CROSS APPLY dbo.fnCustomerDevices(c.CustomerId) AS f
+                                   GROUP BY f.CustomerId, f.CustomerDeviceID HAVING COUNT(*) > 1) AS d;
+END TRY
+BEGIN CATCH
+    SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+END CATCH;
+INSERT @Out SELECT N'R9 devices', N'same row counts, no device twice for a customer on either side', N'equal counts, 0 + 0 doubled',
+       IIF(@Err IS NULL, CONCAT(@ViewRows, N' / ', @FnRows, N' rows, ', @ViewDup, N' + ', @FnDup, N' doubled'),
+           LEFT(CONCAT(N'error ', @Err, N': ', @Msg), 80)),
+       CASE WHEN @Err IS NULL AND @ViewRows = @FnRows AND @ViewDup = 0 AND @FnDup = 0 THEN N'PASS' ELSE N'FAIL' END;
+
+/* The busiest customer that a portal address actually reaches: among the 20 customers with the most
+   shown devices, the first with an active contact whose set holds that customer. The single busiest
+   one may have no such contact (on STAGE 2026-12-09 it had none), so it is not taken blindly. */
 DECLARE @Busiest NVARCHAR(100) =
     (SELECT TOP (1) cc.CustomerContactEmail
-     FROM dbo.CustomerContacts AS cc
+     FROM (SELECT TOP (20) v.CustomerId, COUNT(*) AS Shown FROM dbo.vwCustomerDevices AS v
+           GROUP BY v.CustomerId ORDER BY COUNT(*) DESC, v.CustomerId) AS top20
+     JOIN dbo.CustomerContacts AS cc ON cc.CustomerId = top20.CustomerId
      WHERE ISNULL(cc.IsDeleted, 0) = 0 AND ISNULL(cc.IsActive, 1) = 1
-       AND cc.CustomerId = (SELECT TOP (1) v.CustomerId FROM dbo.vwCustomerDevices AS v
-                            GROUP BY v.CustomerId ORDER BY COUNT(*) DESC, v.CustomerId)
-       AND EXISTS (SELECT 1 FROM dbo.GetPortalCustomerIds(cc.CustomerContactEmail))
-     ORDER BY cc.CustomerContactId);
+       AND EXISTS (SELECT 1 FROM dbo.GetPortalCustomerIds(cc.CustomerContactEmail) AS p
+                   WHERE p.CustomerId = top20.CustomerId)
+     ORDER BY top20.Shown DESC, top20.CustomerId, cc.CustomerContactId);
 DECLARE @Timed TABLE (Who NVARCHAR(20), Email NVARCHAR(100));
 INSERT @Timed VALUES (N'@Me', @Me), (N'busiest customer', @Busiest);
 DECLARE @TimedWho NVARCHAR(20), @TimedEmail NVARCHAR(100), @T0 DATETIME2, @Ms INT;
