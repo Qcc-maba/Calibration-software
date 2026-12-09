@@ -98,6 +98,17 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
 - The init's new clock epoch and configuration are journaled in `StartJournalEpoch`, just before
   `*RST` and under the read-back's lock - not in `OnCreateStates`, which runs before the read-back (and,
   when VCT starts, before the BL has its device).
+- **Browser events (PR 5).** `{"op":"Event","id","type","data"}` journals one change the calibrator
+  made; `id` is the browser's own and makes a retry safe (`SessionState.BrowserEvents`). Answered
+  `EventSaved {id, seq, session}` or `EventRejected {id, error, retry}`; subscribed tabs get it back from
+  the feed as `{"op":"Event", session, seq, id, type, pc, data}`. A browser may not write VCT's own
+  types (`SessionJournal.VctEventTypes`) - add a new VCT-written type there. VCT reads only
+  `LoggerSetup` / `LoggerRemoved` / `SensorRemoved` (`ValidateKnownBrowserEvent`); other types are kept
+  as sent.
+- **The session's setup is rebuilt from those** (`SessionState.Setup`: each logger's last `LoggerSetup`
+  minus the removals; nothing is deleted from the journal). `{"op":"GetSetup"}` returns it, and
+  `RestoreSetupFromJournal` puts it back into the BL settings when VCT starts. `LoggerRemoved` for a
+  connected logger stops it (`RequestStopScanning`, which reads back first).
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to

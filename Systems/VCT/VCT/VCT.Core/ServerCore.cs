@@ -949,6 +949,8 @@ namespace Maba.VCT.Core
                     : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
                     reopened, journal.LastSeq, root);
                 MainEventsBus.Journal = journal;
+                // MBA-1012 PR 5: the loggers scan the operator's setup again, before any browser connects.
+                RestoreSetupFromJournal(journal);
                 // MBA-1012 PR 3: browsers that subscribe are fed from it.
                 StartJournalFeed(journal);
                 return journal;

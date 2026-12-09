@@ -16,6 +16,13 @@ namespace Maba.VCT.Core.Journal
         /// <summary>One reading. Called from the subscription's own thread, never from the writer's.</summary>
         void Reading(FeedReading reading);
 
+        /// <summary>
+        /// MBA-1012 PR 5: one event a browser saved (it carries <c>eventId</c>), as written - so every tab
+        /// shows the change, and the tab that made it sees it come back from the journal. Same thread as
+        /// <see cref="Reading"/>.
+        /// </summary>
+        void BrowserEvent(string sessionId, long seq, JObject line);
+
         /// <summary>How many lines are still waiting to be sent to this client; the catch-up waits while it is high.</summary>
         int PendingSends { get; }
     }
@@ -457,6 +464,20 @@ namespace Maba.VCT.Core.Journal
             /// <summary>One line to the browser. False when the session changed under it (the next pass restarts).</summary>
             private bool Send(Recent item)
             {
+                if (item.Line is JObject evt)
+                {
+                    if (evt["data"]?["eventId"]?.Type != JTokenType.String) return true;
+                    try
+                    {
+                        _sink.BrowserEvent(_sessionId, item.Seq, evt);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("seq " + item.Seq + " (event) not sent: " + ex.Message);
+                    }
+                    return true;
+                }
+
                 var sample = item.Line as JArray;
                 if (sample == null) return true;
 

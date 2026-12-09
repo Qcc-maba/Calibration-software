@@ -45,9 +45,22 @@ namespace Maba.VCT.Core.Journal
         public readonly Dictionary<string, JToken> Certificates = new Dictionary<string, JToken>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Loggers whose last scan event is ScanStopped: the operator stopped them and has not resumed them.</summary>
         public readonly HashSet<int> Stopped = new HashSet<int>();
+        /// <summary>MBA-1012 PR 5: browser event id → its seq, so a browser's retry is not written twice.</summary>
+        public readonly Dictionary<string, long> BrowserEvents = new Dictionary<string, long>(StringComparer.Ordinal);
+        /// <summary>
+        /// MBA-1012 PR 5: the session's logger setup as the browser confirmed it - logger MABA id → its
+        /// last LoggerSetup, minus the sensors removed since. A removed logger is gone from it; nothing is
+        /// deleted from the journal itself.
+        /// </summary>
+        public readonly Dictionary<string, JObject> Setup = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
 
         public void Apply(long seq, string type, JObject data)
         {
+            if (data?["eventId"]?.Type == JTokenType.String)
+            {
+                BrowserEvents[(string)data["eventId"]] = seq;
+            }
+
             switch (type)
             {
                 case "SessionClosed":
@@ -97,6 +110,40 @@ namespace Maba.VCT.Core.Journal
                     Certificates[(string)data["sensor"]] = data["certificate"];
                     break;
 
+                case "LoggerSetup":
+                {
+                    var loggerId = (string)data["loggerId"];
+                    if (string.IsNullOrWhiteSpace(loggerId)) break;
+                    var setup = (JObject)data.DeepClone();
+                    setup.Remove("eventId");
+                    Setup[loggerId.Trim()] = setup;
+                    break;
+                }
+
+                case "LoggerRemoved":
+                {
+                    var loggerId = (string)data["loggerId"];
+                    if (!string.IsNullOrWhiteSpace(loggerId)) Setup.Remove(loggerId.Trim());
+                    break;
+                }
+
+                case "SensorRemoved":
+                {
+                    var sensorId = (string)data["sensorId"];
+                    if (string.IsNullOrWhiteSpace(sensorId)) break;
+                    var onlyLogger = (string)data["loggerId"];
+                    foreach (var entry in Setup)
+                    {
+                        if (!string.IsNullOrWhiteSpace(onlyLogger) && !string.Equals(entry.Key, onlyLogger.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!(entry.Value["sensors"] is JArray sensors)) continue;
+                        foreach (var sensor in sensors.Where(s => string.Equals((string)s["sensorId"], sensorId.Trim(), StringComparison.OrdinalIgnoreCase)).ToList())
+                        {
+                            sensor.Remove();
+                        }
+                    }
+                    break;
+                }
+
                 case "ScanStopped":
                 case "ScanStarted":
                 {
@@ -135,6 +182,7 @@ namespace Maba.VCT.Core.Journal
                 ["configs"] = new JArray(Configs.OrderBy(c => c.Key).Select(c => c.Value)),
                 ["certificates"] = new JObject(Certificates.OrderBy(c => c.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(c => new JProperty(c.Key, c.Value))),
+                ["setup"] = new JArray(Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase).Select(s => s.Value.DeepClone())),
             };
         }
     }
