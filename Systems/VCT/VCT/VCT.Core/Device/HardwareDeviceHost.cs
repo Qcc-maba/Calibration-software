@@ -937,12 +937,19 @@ namespace Maba.VCT.Core.Device
         public bool ResumeJournaledStop()
         {
             if (_journaledStopChecked || _scanStopped) return false;
+            // Asked once per host, at the first init after VCT starts; every later init is the operator's
+            // or the watchdog's, and the host knows. With no session open yet (the last one locked and
+            // being retried) there is no answer: the logger is set up, and that init records ScanStarted,
+            // held until the session reopens (JournalScanStartedIfMarkedStopped), so the reopened session
+            // does not stop it later.
+            _journaledStopChecked = true;
             var stopped = JournalGuarded(journal =>
             {
-                // Asked once per host, the first time a session can answer - at the first init after VCT
-                // starts. Every later init is the operator's or the watchdog's, and the host knows.
-                if (journal.SessionId == null) return false;
-                _journaledStopChecked = true;
+                if (journal.SessionId == null)
+                {
+                    _journaledStopDeferred = true;
+                    return false;
+                }
                 return journal.TryGetLoggerState(SN, out var s, out _) && s;
             }, false);
             if (!stopped) return false;
@@ -954,6 +961,8 @@ namespace Maba.VCT.Core.Device
         }
 
         private volatile bool _journaledStopChecked;
+        /// <summary>The first init found no session to ask; the logger is being set up regardless.</summary>
+        private volatile bool _journaledStopDeferred;
 
         /// <summary>
         /// MBA-1012 PR 4: an init is about to set this logger up and scan, while the open session still
@@ -963,6 +972,13 @@ namespace Maba.VCT.Core.Device
         public void JournalScanStartedIfMarkedStopped(string reason)
         {
             if (_scanStopped) return;
+            if (_journaledStopDeferred)
+            {
+                // No session could say at the start; written (or held until one reopens) unconditionally.
+                _journaledStopDeferred = false;
+                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason + " (no session was open when VCT started)" });
+                return;
+            }
             if (JournalGuarded(journal => journal.TryGetLoggerState(SN, out var s, out _) && s, false))
             {
                 JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason });

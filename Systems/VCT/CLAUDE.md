@@ -98,10 +98,11 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
 - The init's new clock epoch and configuration are journaled in `StartJournalEpoch`, just before
   `*RST` and under the read-back's lock - not in `OnCreateStates`, which runs before the read-back (and,
   when VCT starts, before the BL has its device).
-- After a VCT restart the session decides, once per host: a logger whose last scan event is
-  `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other logger is set up
-  and scans again on its own, without waiting for a browser. An init that goes on to scan a logger the
-  session marks stopped journals `ScanStarted`, so the session always matches the logger.
+- After a VCT restart the session decides, at the first init of each host only: a logger whose last
+  scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
+  logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
+  scan a logger the session marks stopped journals `ScanStarted` - and so does the first init when no
+  session was open to ask (held until it reopens) - so the session always matches the logger.
 
 ## Alerts are a closed contract with the web app
 

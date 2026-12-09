@@ -1083,6 +1083,10 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             public int Stored;
             public readonly List<LogsResponse> Entries = new List<LogsResponse>();
             public readonly HashSet<int> Retried = new HashSet<int>();
+            /// <summary>Indexes still unusable after their retry; asked once more after the last one.</summary>
+            public List<int> Failed = new List<int>();
+            /// <summary>The pass that asks again for <see cref="Failed"/>, once the others are in.</summary>
+            public Queue<int> FinalPass;
             public Action<bool> Done;
         }
 
@@ -1141,8 +1145,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// Every step stops when <paramref name="generation"/> is retired (a re-init or a stop came
         /// meanwhile, and that one reads back again).
         /// <paramref name="done"/> gets true when the read-back settled the memory - read and cleared,
-        /// empty, or left in the logger on purpose because something could not be read or written -
-        /// and false when it could not run at all (no link).
+        /// empty, or left in the logger because something could not be read or written (see
+        /// <see cref="JournalStoredScans"/> for what then becomes of it) - and false when it could not run
+        /// at all (no link).
         /// </summary>
         internal void ReadBackStoredScans(string why, int generation, bool stopScanFirst, Action<bool> done)
         {
@@ -1214,7 +1219,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         /// <summary>
         /// <c>LOGGED? index</c>, the next one only once it is answered, so a retired read-back leaves no
-        /// pile of requests in the queue. A reply that cannot be used is asked for once more.
+        /// pile of requests in the queue. A reply that cannot be used is asked for again at once, and an
+        /// index still unusable then is asked for a last time after all the others, when a passing
+        /// disturbance on the line has had time to clear.
         /// </summary>
         private void ReadStoredScan(ReadBackRun run, int index)
         {
@@ -1227,21 +1234,41 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 {
                     run.Entries.Add(entry);
                 }
-                else if (run.Retried.Add(index))
+                else if (run.FinalPass == null && run.Retried.Add(index))
                 {
                     ReadStoredScan(run, index);
                     return;
                 }
+                else if (run.FinalPass == null)
+                {
+                    run.Failed.Add(index);
+                }
 
-                if (index < run.Stored)
+                if (run.FinalPass == null && index < run.Stored)
                 {
                     ReadStoredScan(run, index + 1);
+                    return;
                 }
-                else
+                if (run.FinalPass == null && run.Failed.Count > 0)
                 {
-                    JournalStoredScans(run.Entries, run.Stored, run.Why, run.Generation, run.Done);
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) asking once more for {1} stored scan(s) that could not be read", run.Why, run.Failed.Count);
+                    run.FinalPass = new Queue<int>(run.Failed);
                 }
+                if (run.FinalPass != null && run.FinalPass.Count > 0)
+                {
+                    ReadStoredScan(run, run.FinalPass.Dequeue());
+                    return;
+                }
+                JournalStoredScans(run.Entries, run.Stored, run.Why, run.Generation, run.Done);
             });
+        }
+
+        /// <summary>What happens next to scans a read-back leaves in the logger, for the log line.</summary>
+        private static string WhatBecomesOfScansLeft(string why)
+        {
+            return why == "init"
+                ? "the init clears the logger before its polling loop starts, so they are lost"
+                : "they stay in the logger, and the next Start's read-back tries them again";
         }
 
         /// <summary>
@@ -1257,9 +1284,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// <summary>
         /// Writes the scans read back, oldest first, against the channels they were scanned with: the
         /// ones this BL programmed, or after a VCT restart the ones the open session recorded. Clears the
-        /// logger only when every stored scan was read and none failed to reach the journal; otherwise
-        /// they stay in it, for the next read-back to try again. Under <see cref="_readBackLock"/>, so the
-        /// init's new epoch cannot start part way through.
+        /// logger only when every stored scan was read and none failed to reach the journal; otherwise it
+        /// leaves them. After a stop they then stay in the logger until the next Start's read-back tries
+        /// again. An init, though, clears the memory itself before its polling loop starts (the
+        /// <c>Logs</c> state's <c>LOG_CLR</c>), so there they are lost - counted in the event as
+        /// <c>leftInLogger</c> and logged. Under <see cref="_readBackLock"/>, so the init's new epoch
+        /// cannot start part way through.
         /// </summary>
         internal void JournalStoredScans(List<LogsResponse> entries, int stored, string why, int generation, Action<bool> done)
         {
@@ -1278,8 +1308,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 int unreadable = stored - read.Count;
                 if (channels == null || channels.Count == 0)
                 {
-                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the open session has no configuration for this logger; {1} stored scan(s) not journaled, and left in the logger",
-                        why, read.Count);
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the open session has no configuration for this logger; {1} stored scan(s) not journaled - {2}",
+                        why, read.Count, WhatBecomesOfScansLeft(why));
                     done(true);
                     return;
                 }
@@ -1311,6 +1341,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                     ["written"] = written,
                     ["unreadable"] = unreadable,
                 };
+                if (unreadable + failed > 0) data["leftInLogger"] = unreadable + failed;
                 if (read.Count > 0)
                 {
                     data["from"] = read[0].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
@@ -1322,8 +1353,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
                 if (unreadable > 0 || failed > 0)
                 {
-                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) not clearing the logger: {1} scan(s) could not be read or written and stay in it for the next read-back",
-                        why, unreadable + failed);
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) not clearing the logger: {1} scan(s) could not be read or written - {2}",
+                        why, unreadable + failed, WhatBecomesOfScansLeft(why));
                     done(true);
                     return;
                 }

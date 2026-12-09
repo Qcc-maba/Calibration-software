@@ -391,6 +391,7 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual(1, Samples(journal).Count, "a scan with no time of its own is not journaled as 'now'");
                 var recovered = Events(journal, "StoredScansRecovered").Single()["data"];
                 Assert.AreEqual(2, (int)recovered["unreadable"]);
+                Assert.AreEqual(2, (int)recovered["leftInLogger"]);
                 Assert.AreEqual("2026-09-29T22:52:44", (string)recovered["from"]);
             }
         }
@@ -413,6 +414,41 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual("set up and scanning again", (string)Events(journal, "ScanStarted").Single()["data"]["reason"]);
                 Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
                 Assert.IsFalse(stopped, "the session matches what the logger does");
+            }
+        }
+
+        [TestMethod]
+        public void NoSessionOpenAtTheFirstInit_TheLoggerIsSetUp_AndTheReopenedSessionDoesNotStopItLater()
+        {
+            string id;
+            using (var journal = new SessionJournal(_root))
+            {
+                ConnectedHydra(journal, out var host, out var bus);
+                Init(new PrivateObject(host.BL));
+                host.RequestStopScanning("stop scan from web app");
+                id = journal.SessionId;
+            }
+
+            var clock = new StepClock();
+            using (var journal = new SessionJournal(_root, clock))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                // VCT starts while the stopped session's files are locked: there is no session to ask.
+                using (new FileStream(Path.Combine(_root, id, "samples.jsonl"), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert.IsNull(journal.OpenLatest());
+                    Assert.IsFalse(host.ResumeJournaledStop(), "no answer: the logger is set up");
+                    Init(po);
+                }
+
+                // The lock clears and the session reopens: the held records, ScanStarted among them, are written.
+                clock.Now += TimeSpan.FromSeconds(31);
+                host.JournalFlushHeld();
+                Assert.AreEqual(id, journal.SessionId);
+                Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
+                Assert.IsFalse(stopped, "the session matches the logger, which is scanning");
+                Assert.IsFalse(host.ResumeJournaledStop(), "asked at the first init only: a later init leaves it running");
+                Assert.IsFalse(host.ScanStopped);
             }
         }
 

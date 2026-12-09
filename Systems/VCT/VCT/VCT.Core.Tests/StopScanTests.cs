@@ -522,6 +522,34 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AStoredScanStillUnreadableAfterItsRetry_IsAskedForOnceMoreAfterTheOthers()
+        {
+            var hydra = ConnectedHydra();
+            var before = hydra.Com.SentStrings.Count;
+            Func<string, int> sent = cmd => hydra.Com.SentStrings.Skip(before).Count(s => s.Trim() == cmd);
+
+            Assert.IsTrue(hydra.Host.StopScanning("stop scan from web app"));
+            PumpUntilSent(hydra, "SCAN 0");
+            Reply(hydra);
+            PumpUntilSent(hydra, "FORMAT 1");
+            Reply(hydra);
+            PumpUntilSent(hydra, "LOG_COUNT?");
+            Reply(hydra, "2");
+            PumpUntilSent(hydra, "LOGGED? 1");
+            Reply(hydra, "!>");
+            PumpUntil(hydra, () => sent("LOGGED? 1") == 2, "LOGGED? 1 retried");
+            Reply(hydra, "!>");
+            PumpUntilSent(hydra, "LOGGED? 2");
+            Reply(hydra, "22,52,44,9,29,26,23.5,23.6,0,0,0");
+            PumpUntil(hydra, () => sent("LOGGED? 1") == 3, "LOGGED? 1 asked a last time");
+            Reply(hydra, "22,52,14,9,29,26,23.3,23.4,0,0,0");
+            PumpUntilSent(hydra, "*RST");
+
+            CollectionAssert.AreEqual(new[] { "SCAN 0", "FORMAT 1", "LOG_COUNT?", "LOGGED? 1", "LOGGED? 1", "LOGGED? 2", "LOGGED? 1", "*RST" },
+                hydra.Com.SentStrings.Skip(before).Select(s => s.Trim()).ToArray());
+        }
+
+        [TestMethod]
         public void AnInitReadsBackWhatTheLoggerHolds_BeforeItResetsIt()
         {
             var hydra = ConnectedHydra();

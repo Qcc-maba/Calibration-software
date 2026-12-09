@@ -148,8 +148,11 @@ that send time, and evenly spaced scans showed up 29/30/31 s apart.
 - **The memory is read back before anything wipes it (MBA-1012 PR 4).** Every init starts with the
   `Read back` state, and every stop reads back after its `SCAN 0`: `SCAN 0` (init only), `FORMAT 1`,
   `LOG_COUNT?`, then `LOGGED? 1..n` one at a time (an unusable reply is asked for once more), the scans
-  journaled, and `LOG_CLR` only when every one was read and is in the journal. Anything it could not read
-  or write stays in the logger for the next read-back. While it runs, the data watchdog leaves the
+  journaled, and `LOG_CLR` only when every one was read and is in the journal. An index still unusable
+  after its retry is asked for a last time after the others. What it still cannot read or write is left:
+  after a stop it stays in the logger for the next Start's read-back; on an init it is lost to the
+  `Logs` state's own `LOG_CLR` (counted as `leftInLogger` in `StoredScansRecovered`). Whether `*RST`
+  itself keeps the memory is still to be confirmed on the bench. While it runs, the data watchdog leaves the
   device alone (`HardwareDeviceHost.BeginReadBack`, up to 15 min). Never put a command that clears or
   resets the logger in front of it.
 
