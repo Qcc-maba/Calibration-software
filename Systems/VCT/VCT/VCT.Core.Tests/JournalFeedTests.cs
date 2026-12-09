@@ -180,6 +180,7 @@ namespace Maba.VCT.Core.Tests
             public int PendingSends => 0;
             public void SessionStarted(string sessionId, long afterSeq, bool resumed) => Sessions.Enqueue((sessionId, afterSeq, resumed));
             public void Reading(FeedReading reading) => Readings.Enqueue(reading);
+            public void BrowserEvent(string sessionId, long seq, JObject line) { }
         }
 
         /// <summary>A session with one logger, a flat +0.5 certificate on S and the configuration of channel 1.</summary>
@@ -320,6 +321,7 @@ namespace Maba.VCT.Core.Tests
             private int _calls;
             public int PendingSends => 0;
             public void SessionStarted(string sessionId, long afterSeq, bool resumed) { }
+            public void BrowserEvent(string sessionId, long seq, JObject line) { }
             public void Reading(FeedReading reading)
             {
                 if (System.Threading.Interlocked.Increment(ref _calls) == 1) throw new InvalidOperationException("socket gone for a moment");

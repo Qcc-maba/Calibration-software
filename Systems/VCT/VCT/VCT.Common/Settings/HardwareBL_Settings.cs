@@ -778,6 +778,44 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             return target != null;
         }
 
+        /// <summary>
+        /// MBA-1012 PR 5: one logger's setup from the session journal, applied straight to the family the
+        /// session bound it to (<c>LoggerBound.family</c>) - not routed by its MABA id like a message from the
+        /// app. Routing falls back to the single live family, which after a restart is the FIRST logger's
+        /// family by the time a second is identified, and would put the second logger's channels and sensors
+        /// on the first. Replaces the family's channel list, rate and interval, and its per-channel sensors,
+        /// as a Confirm does; drops anything held for the logger. Null when the family is unknown.
+        /// </summary>
+        /// <param name="sensors">Each sensor's MABA id and its channels.</param>
+        public string RestoreFamilyConfig(string familyName, string loggerId, string rate, string interval, string channelsCsv,
+                                          IEnumerable<KeyValuePair<string, string>> sensors)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(loggerId)) return null;
+            var id = loggerId.Trim();
+            var fam = Families().FirstOrDefault(f => string.Equals(f.Key, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (fam.Value == null) return null;
+
+            ClearPendingWebSocketConfig(id);
+            var name = fam.Key + " (restored from the session journal)";
+            var summary = ApplyTo(fam.Value, name, id, rate, interval, channelsCsv);
+
+            if (ChannelMasterFamilies.Contains(fam.Key))
+            {
+                var map = ChannelMasterMap.Empty;
+                foreach (var sensor in sensors ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                {
+                    if (string.IsNullOrWhiteSpace(sensor.Key)) continue;
+                    map = map.With(ParseChannels(sensor.Value), sensor.Key.Trim(), replace: false);
+                }
+                if (!map.IsEmpty || !fam.Value.ChannelMasters.IsEmpty)
+                {
+                    fam.Value.ChannelMasters = map;
+                    summary = (summary ?? string.Format("{0} (master {1}): ", name, id)) + (summary == null ? "" : ", ") + "compensation " + map;
+                }
+            }
+            return summary ?? name + ": unchanged";
+        }
+
         #region configuration that arrives before the logger is identified (MBA-967)
 
         /*  On the operator's first Confirm the app sends LoggerConfiguration, SensorsAssociation and

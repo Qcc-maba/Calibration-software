@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Maba.VCT.Common;
 using Maba.VCT.CommServer.BL.HydraDevices.Settings;
 using Maba.VCT.ComLayer.Com_Layer;
@@ -69,6 +70,16 @@ namespace Maba.VCT.Core
                     Subscribe(client, message);
                     return;
                 }
+                if (string.Equals(op, "Event", StringComparison.OrdinalIgnoreCase))
+                {
+                    RecordBrowserEvent(client, message);
+                    return;
+                }
+                if (string.Equals(op, "GetSetup", StringComparison.OrdinalIgnoreCase))
+                {
+                    SendSetup(client);
+                    return;
+                }
                 Libs.Trace.Tracer.Info("[WS RX] #{0} unknown envelope op '{1}'", client.SN, op);
                 Reply(client, new JObject { ["op"] = "Error", ["error"] = "unknown op", ["for"] = op });
             }
@@ -113,6 +124,154 @@ namespace Maba.VCT.Core
             }, client.ConnectedAt);
             pending.Inner = subscription;
             client.SetJournalSubscription(subscription, startSession, startSeq, disposePrevious: false);
+        }
+
+        /// <summary>Longest browser event data accepted, as JSON text.</summary>
+        internal const int MaxBrowserEventLength = 256 * 1024;
+
+        private static readonly System.Text.RegularExpressions.Regex BrowserEventType =
+            new System.Text.RegularExpressions.Regex("^[A-Z][A-Za-z0-9]{2,40}$");
+
+        /// <summary>
+        /// MBA-1012 PR 5: <c>{"op":"Event","id":"&lt;browser's id&gt;","type":"LoggerSetup","data":{...}}</c>
+        /// - one change the calibrator made, journaled before it counts. Answered
+        /// <c>{"op":"EventSaved","id","seq","session"}</c> (also for a retry of one already saved, with its
+        /// first seq) or <c>{"op":"EventRejected","id","error","retry"}</c>; <c>retry</c> true means the same
+        /// event may be sent again later. Subscribed tabs then get it from the feed as
+        /// <c>{"op":"Event",...}</c>. VCT acts on <c>LoggerRemoved</c> itself: a connected logger is read
+        /// back and stopped.
+        /// </summary>
+        private void RecordBrowserEvent(WebSocketDeviceHost client, JObject message)
+        {
+            var id = message["id"]?.Type == JTokenType.String ? ((string)message["id"]).Trim() : null;
+            var type = message["type"]?.Type == JTokenType.String ? ((string)message["type"]).Trim() : null;
+            var data = message["data"] as JObject ?? new JObject();
+
+            string error = null;
+            if (string.IsNullOrEmpty(id) || id.Length > 64) error = "id missing or longer than 64";
+            else if (type == null || !BrowserEventType.IsMatch(type)) error = "type must be a name like LoggerSetup";
+            else if (Journal.SessionJournal.VctEventTypes.Contains(type)) error = "type " + type + " is written by VCT only";
+            else if (data.ToString(Newtonsoft.Json.Formatting.None).Length > MaxBrowserEventLength) error = "data longer than " + MaxBrowserEventLength;
+            else error = ValidateKnownBrowserEvent(type, data);
+            if (error != null)
+            {
+                Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = id, ["error"] = error, ["retry"] = false });
+                return;
+            }
+
+            var journal = MainEventsBus?.Journal;
+            if (journal == null)
+            {
+                Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = id, ["error"] = "no journal on this station", ["retry"] = false });
+                return;
+            }
+
+            var result = journal.RecordBrowserEvent(id, type, data, out var seq, out var sessionId);
+            switch (result)
+            {
+                case Journal.SessionJournal.BrowserEventResult.Saved:
+                case Journal.SessionJournal.BrowserEventResult.AlreadySaved:
+                    Libs.Trace.Tracer.Info("[Journal] #{0} browser event {1} '{2}' {3} at seq {4}", client.SN, type, id,
+                        result == Journal.SessionJournal.BrowserEventResult.Saved ? "saved" : "already saved", seq);
+                    Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = seq, ["session"] = sessionId });
+                    if (result == Journal.SessionJournal.BrowserEventResult.Saved) ActOnBrowserEvent(type, data);
+                    break;
+                default:
+                    Reply(client, new JObject
+                    {
+                        ["op"] = "EventRejected",
+                        ["id"] = id,
+                        ["error"] = result == Journal.SessionJournal.BrowserEventResult.NoSession ? "no session can be opened yet" : "not written",
+                        ["retry"] = true,
+                    });
+                    break;
+            }
+        }
+
+        /// <summary>The fields VCT itself relies on, for the event types it reads; any other type is kept as sent.</summary>
+        internal static string ValidateKnownBrowserEvent(string type, JObject data)
+        {
+            switch (type)
+            {
+                case "LoggerSetup":
+                    if (data["loggerId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)data["loggerId"])) return "LoggerSetup needs loggerId";
+                    foreach (var field in new[] { "rate", "interval", "channels" })
+                    {
+                        if (!IsTextOrNumber(data[field])) return "LoggerSetup " + field + " must be text";
+                    }
+                    if (data["sensors"] != null && !(data["sensors"] is JArray)) return "LoggerSetup sensors must be a list";
+                    if (data["sensors"] is JArray sensors)
+                    {
+                        if (sensors.Any(s => !(s is JObject) || s["sensorId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)s["sensorId"])))
+                            return "every LoggerSetup sensor needs sensorId";
+                        if (sensors.Any(s => !IsTextOrNumber(s["channels"]) || !IsTextOrNumber(s["units"]) || !IsTextOrNumber(s["resolution"])))
+                            return "LoggerSetup sensor channels, units and resolution must be text";
+                    }
+                    return null;
+                case "LoggerRemoved":
+                    return data["loggerId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["loggerId"]) ? null : "LoggerRemoved needs loggerId";
+                case "SensorRemoved":
+                    return data["sensorId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["sensorId"]) ? null : "SensorRemoved needs sensorId";
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>Absent, null, text or a number: what the setup's fields are read as.</summary>
+        private static bool IsTextOrNumber(JToken token)
+        {
+            return token == null || token.Type == JTokenType.Null || token.Type == JTokenType.String
+                || token.Type == JTokenType.Integer || token.Type == JTokenType.Float;
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5 (Jira 38697): a logger removed from the session that is still connected is read
+        /// back - what it holds up to now is kept - and stopped, so nothing is recorded after the removal.
+        /// Found by the MABA id the browsers named it by, or - after a restart, before any browser has -
+        /// by the serial the session bound to that id. One not connected now is held stopped when it is
+        /// identified again (HardwareDeviceHost.ApplyJournalOnIdentification).
+        /// </summary>
+        private void ActOnBrowserEvent(string type, JObject data)
+        {
+            if (!string.Equals(type, "LoggerRemoved", StringComparison.Ordinal)) return;
+            var loggerId = ((string)data["loggerId"]).Trim();
+            var serials = new HashSet<string>(MainEventsBus?.Journal?.SerialsOf(loggerId) ?? new List<string>(), StringComparer.Ordinal);
+            var devices = new List<Device.HardwareDeviceHost>();
+            DeviceHost_Slim.MyReadLock(list =>
+            {
+                devices.AddRange(list.Values.Where(d => d != null
+                    && (string.Equals(d.LastKnownLoggerId, loggerId, StringComparison.OrdinalIgnoreCase) || serials.Contains(d.SN))));
+            });
+            foreach (var device in devices)
+            {
+                if (device.ScanStopped) continue;
+                Libs.Trace.Tracer.Info("[Journal] logger {0} (SN={1}) removed from the session: reading back what it holds, then stopping it", loggerId, device.SN);
+                device.RequestStopScanning("removed from the session");
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5: <c>{"op":"GetSetup"}</c> - the open session's logger setup, rebuilt from the
+        /// journal (each logger's last LoggerSetup, minus the removals since). Answered
+        /// <c>{"op":"Setup","journal":true,"session","loggers":[...]}</c>; the page sends a reconnect's
+        /// setup from this, never from a copy in its own memory, so a removed logger cannot come back.
+        /// </summary>
+        private void SendSetup(WebSocketDeviceHost client)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null)
+            {
+                Reply(client, new JObject { ["op"] = "Setup", ["journal"] = false });
+                return;
+            }
+            var loggers = journal.GetSetup(out var sessionId);
+            Reply(client, new JObject
+            {
+                ["op"] = "Setup",
+                ["journal"] = true,
+                ["session"] = sessionId,
+                ["loggers"] = new JArray(loggers),
+            });
         }
 
         private static void Reply(WebSocketDeviceHost client, JObject message)
@@ -192,6 +351,23 @@ namespace Maba.VCT.Core
                     ["session"] = sessionId,
                     ["afterSeq"] = afterSeq,
                     ["resumed"] = resumed,
+                });
+            }
+
+            public void BrowserEvent(string sessionId, long seq, JObject line)
+            {
+                var data = (JObject)line["data"].DeepClone();
+                var id = (string)data["eventId"];
+                data.Remove("eventId");
+                Reply(_client, new JObject
+                {
+                    ["op"] = "Event",
+                    ["session"] = sessionId,
+                    ["seq"] = seq,
+                    ["id"] = id,
+                    ["type"] = line["type"],
+                    ["pc"] = line["pc"],
+                    ["data"] = data,
                 });
             }
 

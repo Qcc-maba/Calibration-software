@@ -3,6 +3,7 @@ using Maba.VCT.Common;
 using Maba.VCT.Common.API.RemoteProtocolService;
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace Maba.VCT.Core.Device
@@ -511,16 +512,108 @@ namespace Maba.VCT.Core.Device
             if (journal == null) return fallback;
             try
             {
+                T result;
                 lock (_journalLock)
                 {
-                    return call(journal);
+                    result = call(journal);
                 }
+                if (_journalSessionReached)
+                {
+                    _journalSessionReached = false;
+                    ApplyJournal(reinitWhenRestored: true);
+                }
+                return result;
             }
             catch (Exception ex)
             {
                 Libs.Trace.Tracer.Info("[Journal] #{0} journal call failed: {1}", SN, ex.Message);
                 return fallback;
             }
+        }
+
+        /*  MBA-1012 PR 5: what the open session holds for this logger is applied as it is identified - by its
+            serial, through the session's LoggerBound - rather than once for every logger when VCT starts,
+            when none is identified yet: held side by side, several loggers' setups cancelled each other out,
+            and a hold expires after five minutes. When no session can be read at identification (the last
+            one is locked and being retried), the check waits for the first record that reaches one. */
+        private volatile bool _journalCheckPending;
+        private volatile bool _journalSessionReached;
+        private volatile bool _setupRestored;
+
+        /// <summary>
+        /// MBA-1012 PR 5: the logger was identified, or found again on a new link (ServerCore, before its BL
+        /// starts or its link is re-initialised). Takes its MABA id from the session, sets it up again with
+        /// the session's setup - once per run of VCT, the first time it is identified - and holds it stopped
+        /// when it was removed from the session.
+        /// </summary>
+        public void ApplyJournalOnIdentification()
+        {
+            ApplyJournal(reinitWhenRestored: false);
+        }
+
+        private void ApplyJournal(bool reinitWhenRestored)
+        {
+            if (MainEventsBus?.Journal == null) return;
+            string mabaId = null;
+            string family = null;
+            Newtonsoft.Json.Linq.JObject setup = null;
+            bool removed = false;
+            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed, out family), false);
+            if (!sessionOpen)
+            {
+                _journalCheckPending = true;
+                return;
+            }
+            _journalCheckPending = false;
+            if (string.IsNullOrEmpty(mabaId)) return;
+
+            if (string.IsNullOrEmpty(LastKnownLoggerId))
+            {
+                // The browsers name it by this id; until one does, alerts and a removal find it by it.
+                LastKnownLoggerId = mabaId;
+            }
+
+            if (removed)
+            {
+                if (_scanStopped) return;
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) was removed from the session; holding it stopped", SN, mabaId);
+                RequestStopScanning("removed from the session");
+                return;
+            }
+
+            if (setup == null || _setupRestored) return;
+            _setupRestored = true;
+            try
+            {
+                var summary = RestoreSetupToSettings(setup, family ?? BL?.SettingsFamily);
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) set up again from the session: channels {2}, {3} sensor(s) - {4}",
+                    SN, mabaId, (string)setup["channels"] ?? "-", (setup["sensors"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, summary);
+                if (reinitWhenRestored) MarkPendingReconfigure("setup restored from the session journal");
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) the session's setup was not applied: {2}", SN, mabaId, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// One logger's setup from the session into the settings of its own family (the one the session
+        /// bound it under), the way a Confirm puts it there: channel list, rate, interval, and each sensor
+        /// on its channels in place of the per-channel sensors before. Never routed by MABA id - see
+        /// HardwareBL_Settings.RestoreFamilyConfig.
+        /// </summary>
+        internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup, string family)
+        {
+            var loggerId = ((string)setup["loggerId"]).Trim();
+            if (string.IsNullOrWhiteSpace(family))
+            {
+                return "not applied: the session does not say which family the logger is";
+            }
+            var sensors = (setup["sensors"] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray())
+                .Select(s => new System.Collections.Generic.KeyValuePair<string, string>((string)s["sensorId"], (string)s["channels"]));
+            return Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read().RestoreFamilyConfig(
+                       family, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors)
+                   ?? "not applied: no settings family '" + family + "'";
         }
 
         /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is none. Call under _journalLock.</summary>
@@ -535,6 +628,9 @@ namespace Maba.VCT.Core.Device
             {
                 _journalSessionId = sessionId;
                 _journalLoggerRef = -1;
+                // MBA-1012 PR 5: a session that could not be read when this logger was identified - checked
+                // once this call has let go of the lock (JournalGuarded).
+                if (_journalCheckPending) _journalSessionReached = true;
             }
             if (_journalLoggerRef < 0)
             {

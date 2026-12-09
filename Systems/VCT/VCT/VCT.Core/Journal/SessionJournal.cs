@@ -366,6 +366,121 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
+        /// <summary>What became of a browser's event (<see cref="RecordBrowserEvent"/>).</summary>
+        public enum BrowserEventResult
+        {
+            /// <summary>Written now.</summary>
+            Saved,
+            /// <summary>An event with this id is already in the session: the retry of one that was saved.</summary>
+            AlreadySaved,
+            /// <summary>No session could be opened (the last one is locked and being retried, or the disk refuses): retry later.</summary>
+            NoSession,
+            /// <summary>The write failed: retry later.</summary>
+            NotWritten,
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5: the event types VCT writes itself. A browser cannot write one of these - they
+        /// drive the session's state (configuration, clock, certificates, scan start/stop).
+        /// </summary>
+        public static readonly ISet<string> VctEventTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "SessionStarted", "SessionClosed", "LoggerBound", "ScanConfig", "ClockOffset", "CertificateLoaded",
+            "ScanStarted", "ScanStopped", "StoredScansRecovered", "ChannelDisconnected", "ChannelRestored",
+            "DataTimeout", "StorageWarning",
+        };
+
+        /// <summary>
+        /// MBA-1012 PR 5: one change the calibrator made in the browser (a logger setup, a removal, a
+        /// cycle, a marker ...). <paramref name="eventId"/> is the browser's own id for it, written into
+        /// the data, so a retry of an event already saved is answered with its seq instead of being
+        /// written again. Opens a session when none is open, as a logger's first record does.
+        /// </summary>
+        public BrowserEventResult RecordBrowserEvent(string eventId, string type, JObject data, out long seq, out string sessionId)
+        {
+            seq = 0;
+            sessionId = null;
+            if (EnsureSession("browser event") == null) return BrowserEventResult.NoSession;
+
+            lock (_lock)
+            {
+                if (_state == null) return BrowserEventResult.NoSession;
+                sessionId = _state.SessionId;
+                long existing;
+                if (_state.BrowserEvents.TryGetValue(eventId, out existing))
+                {
+                    seq = existing;
+                    return BrowserEventResult.AlreadySaved;
+                }
+
+                var copy = (JObject)(data ?? new JObject()).DeepClone();
+                copy["eventId"] = eventId;
+                seq = AppendEventLocked(type, copy);
+                return seq > 0 ? BrowserEventResult.Saved : BrowserEventResult.NotWritten;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5: what the open session holds for the logger with this serial, as it is identified:
+        /// its MABA id (LoggerBound; null when the session does not know the logger), a copy of its setup
+        /// (null when there is none), and whether it was removed from the session. False when no session is
+        /// open. Opens no session.
+        /// </summary>
+        public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed)
+        {
+            return TryGetLoggerSetup(serial, out mabaId, out setup, out removed, out _);
+        }
+
+        /// <inheritdoc cref="TryGetLoggerSetup(string, out string, out JObject, out bool)"/>
+        /// <param name="family">The settings family the session bound the logger under (LoggerBound), else null.</param>
+        public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed, out string family)
+        {
+            mabaId = null;
+            setup = null;
+            removed = false;
+            family = null;
+            lock (_lock)
+            {
+                if (_state == null) return false;
+                var logger = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
+                family = logger?.Family;
+                mabaId = logger?.MabaId;
+                if (string.IsNullOrWhiteSpace(mabaId)) return true;
+                mabaId = mabaId.Trim();
+                removed = _state.RemovedLoggers.Contains(mabaId);
+                JObject found;
+                if (_state.Setup.TryGetValue(mabaId, out found)) setup = (JObject)found.DeepClone();
+                return true;
+            }
+        }
+
+        /// <summary>MBA-1012 PR 5: the serials the open session bound to a logger's MABA id (LoggerBound).</summary>
+        public IList<string> SerialsOf(string mabaId)
+        {
+            lock (_lock)
+            {
+                if (_state == null || string.IsNullOrWhiteSpace(mabaId)) return new List<string>();
+                return _state.Loggers.Where(l => string.Equals((l.MabaId ?? "").Trim(), mabaId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    .Select(l => l.Serial).ToList();
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5: the open session's logger setup (<see cref="SessionState.Setup"/>), as copies,
+        /// ordered by logger. Empty with a null <paramref name="sessionId"/> when no session is open. Opens
+        /// no session.
+        /// </summary>
+        public IList<JObject> GetSetup(out string sessionId)
+        {
+            lock (_lock)
+            {
+                sessionId = _state?.SessionId;
+                if (_state == null) return new List<JObject>();
+                return _state.Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(s => (JObject)s.Value.DeepClone()).ToList();
+            }
+        }
+
         /// <summary>
         /// MBA-1012 PR 4: whether a scan with this logger time is already in the journal - same clock
         /// epoch, logger time not newer than the newest journaled (the check <see cref="RecordScan(int, DateTime?, DateTime?, IList{double?}, IDictionary{int, string})"/> makes).
