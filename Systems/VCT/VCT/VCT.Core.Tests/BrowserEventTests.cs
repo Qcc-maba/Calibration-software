@@ -193,6 +193,10 @@ namespace Maba.VCT.Core.Tests
                 var reply = s.LastReply("Setup");
                 Assert.AreEqual(0, ((JArray)reply["loggers"]).Count);
                 Assert.AreEqual(true, (bool)reply["hasSetup"], "every logger removed: the page re-sends nothing");
+
+                var snapshot = JObject.Parse(File.ReadAllText(Path.Combine(_root, s.Journal.SessionId, "session.json")));
+                Assert.AreEqual(0, ((JArray)snapshot["setup"]).Count);
+                Assert.AreEqual(true, (bool)snapshot["hasSetup"], "session.json tells the two apart too");
             }
 
             using (var journal = new SessionJournal(_root))

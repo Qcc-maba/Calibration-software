@@ -215,6 +215,7 @@ namespace Maba.VCT.Core.Journal
                 ["certificates"] = new JObject(Certificates.OrderBy(c => c.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(c => new JProperty(c.Key, c.Value))),
                 ["setup"] = new JArray(Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase).Select(s => s.Value.DeepClone())),
+                ["hasSetup"] = HasSetup,
             };
         }
     }
