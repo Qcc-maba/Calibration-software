@@ -166,6 +166,7 @@ BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     |
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForOrderDetailItem           | MBA-895 sent value returned as after offset; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-895 same as the singular procedure; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetMasterValuesAfterCorrection                   | MBA-895 optional IsCompensated per row; not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetTemperatureHumidityDevicesByReportNumber     | MBA-895 report-number lookup (CS PR #115), on STAGE 2026-12-09; not deployed to PROD yet
 
 # ---- MBA-1005 report approver: on STAGE 2026-12-07, PROD after Nofar names the authorized users (PENDING.md) ----
 # Order on PROD: the three schema files, then data/Move-SecondCalibratorToReportApprover.sql (REQUIRED before the
