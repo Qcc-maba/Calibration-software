@@ -314,10 +314,16 @@ namespace Maba.VCT.Core.Tests
         /// <summary>A stop's read-back runs in a generation of its own, after the init that programmed the logger.</summary>
         private static void StopRetiresTheLoop(PrivateObject bl) => bl.SetField("_pollGeneration", Generation(bl) + 1);
 
-        private static void ReadBack(PrivateObject bl, int stored, params string[] replies)
+        /// <returns>
+        /// What the read-back told its caller straight away: true when it settled the memory without
+        /// clearing it; null when it sent LOG_CLR and waits for the reply (none comes in these tests).
+        /// </returns>
+        private static bool? ReadBack(PrivateObject bl, int stored, params string[] replies)
         {
+            bool? settled = null;
             var entries = replies.Select(Entry).ToList();
-            bl.Invoke("JournalStoredScans", entries, stored, "init", Generation(bl), (Action<bool>)(_ => { }));
+            bl.Invoke("JournalStoredScans", entries, stored, "init", Generation(bl), (Action<bool>)(s => settled = s));
+            return settled;
         }
 
         [TestMethod]
@@ -345,10 +351,10 @@ namespace Maba.VCT.Core.Tests
                 var broadcasts = 0;
                 bus.DeviceOnIncomingEvent += (o, e) => broadcasts++;
 
-                ReadBack(po, 3,
+                Assert.IsNull(ReadBack(po, 3,
                     "22,53,44,9,29,26,23.7,23.8,0,0,0\r\n",
                     "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n", // already in the journal
-                    "22,53,14,9,29,26,23.5,23.6,0,0,0\r\n");
+                    "22,53,14,9,29,26,23.5,23.6,0,0,0\r\n"), "all read and in the journal: cleared");
 
                 var samples = Samples(journal);
                 CollectionAssert.AreEqual(new[] { "2026-09-29T22:52:44", "2026-09-29T22:53:14", "2026-09-29T22:53:44" },
@@ -364,6 +370,68 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual(3, (int)recovered["read"]);
                 Assert.AreEqual(2, (int)recovered["written"]);
                 Assert.AreEqual("2026-09-29T22:53:44", (string)recovered["to"]);
+            }
+        }
+
+        [TestMethod]
+        public void StoredScansThatCouldNotBeRead_AreLeftInTheLogger_AndCounted()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+                StopRetiresTheLoop(po);
+
+                // Three stored: one came back garbled twice, one without its scan time.
+                var settled = ReadBack(po, 3,
+                    "22,52,44,9,29,26,23.3,23.4,0,0,0\r\n",
+                    "23.5,23.6\r\n");
+
+                Assert.AreEqual(true, settled, "settled without LOG_CLR: the next read-back tries them again");
+                Assert.AreEqual(1, Samples(journal).Count, "a scan with no time of its own is not journaled as 'now'");
+                var recovered = Events(journal, "StoredScansRecovered").Single()["data"];
+                Assert.AreEqual(2, (int)recovered["unreadable"]);
+                Assert.AreEqual("2026-09-29T22:52:44", (string)recovered["from"]);
+            }
+        }
+
+        [TestMethod]
+        public void TheJournaledStop_IsAskedOncePerHost_AndAnInitThatScansAnywayRecordsScanStarted()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                var po = new PrivateObject(ConnectedHydra(journal, out var host, out var bus));
+                Init(po);
+                Assert.IsFalse(host.ResumeJournaledStop(), "the first init after the start: not stopped");
+
+                // The session says stopped while this host scans it (a ScanStarted that was never written).
+                journal.AppendEvent("ScanStopped", new JObject { ["logger"] = 0 });
+                Assert.IsFalse(host.ResumeJournaledStop(), "asked once: a later init does not stop a logger the operator sees running");
+                Assert.IsFalse(host.ScanStopped);
+
+                po.Invoke("StartJournalEpoch");
+                Assert.AreEqual("set up and scanning again", (string)Events(journal, "ScanStarted").Single()["data"]["reason"]);
+                Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
+                Assert.IsFalse(stopped, "the session matches what the logger does");
+            }
+        }
+
+        [TestMethod]
+        public void WhileReadingBack_TheWatchdogLeavesTheDeviceAlone_AndCountsFromTheEnd()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                ConnectedHydra(journal, out var host, out var bus);
+                var measured = DateTime.UtcNow.AddMinutes(-5);
+                new PrivateObject(host).SetProperty("LastMeasurementUtc", (DateTime?)measured);
+
+                host.BeginReadBack(DateTime.UtcNow.AddMinutes(15));
+                Assert.IsTrue(host.IsReadingBack(DateTime.UtcNow));
+                Assert.IsFalse(host.IsReadingBack(DateTime.UtcNow.AddMinutes(16)), "bounded by the read-back's own timeout");
+
+                host.EndReadBack();
+                Assert.IsFalse(host.IsReadingBack(DateTime.UtcNow));
+                Assert.IsTrue(host.LastMeasurementUtc > measured, "the watchdog's 60 s count from the end of the read-back");
             }
         }
 

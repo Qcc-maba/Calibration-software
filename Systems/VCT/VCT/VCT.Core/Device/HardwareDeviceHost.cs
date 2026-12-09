@@ -739,12 +739,65 @@ namespace Maba.VCT.Core.Device
         /// sends it to the browsers once written. False when it was not written now (held, a scan the
         /// journal already has, no journal).
         /// </summary>
-        public bool JournalStoredScan(DateTime? loggerTime, System.Collections.Generic.IList<double?> raw,
+        public StoredScanResult JournalStoredScan(DateTime loggerTime, System.Collections.Generic.IList<double?> raw,
             System.Collections.Generic.IDictionary<int, string> flags)
         {
-            return JournalGuarded(journal => JournalRecord(journal,
-                (j, r) => j.RecordScan(r, loggerTime, loggerTime.HasValue ? (DateTime?)null : DateTime.Now, raw, flags),
-                isScan: true, live: false), false);
+            return JournalGuarded(journal =>
+            {
+                bool alreadyJournaled = false;
+                if (JournalRecord(journal, (j, r) =>
+                    {
+                        alreadyJournaled = j.IsJournaled(r, loggerTime);
+                        return !alreadyJournaled && j.RecordScan(r, loggerTime, null, raw, flags);
+                    }, isScan: true, live: false))
+                {
+                    return StoredScanResult.Written;
+                }
+                if (alreadyJournaled) return StoredScanResult.AlreadyJournaled;
+                return _lastRecordHeld ? StoredScanResult.Held : StoredScanResult.NotWritten;
+            }, StoredScanResult.NotWritten);
+        }
+
+        /// <summary>What became of a scan read back from the logger's memory.</summary>
+        public enum StoredScanResult
+        {
+            /// <summary>Written to the journal now.</summary>
+            Written,
+            /// <summary>The journal already has it (same clock epoch, logger time not newer).</summary>
+            AlreadyJournaled,
+            /// <summary>No session can be opened yet; held in memory and written once one opens.</summary>
+            Held,
+            /// <summary>Not written: no journal, no configuration for the logger, or a write failure.</summary>
+            NotWritten,
+        }
+
+        /*  MBA-1012 PR 4: reading back a full logger memory takes minutes, and the logger sends nothing
+            live meanwhile. The data watchdog would read that as a power cut and re-initialise the
+            device every minute, each re-init retiring the read-back in progress. While a read-back
+            runs the tick leaves the device's watchdog alone (bounded by the read-back's own timeout),
+            and the watchdog's clock restarts when it ends. */
+        private long _readBackUntilTicks;
+
+        /// <summary>A read-back of the logger's memory starts; the data watchdog leaves the device alone until <paramref name="untilUtc"/> or <see cref="EndReadBack"/>.</summary>
+        public void BeginReadBack(DateTime untilUtc)
+        {
+            System.Threading.Interlocked.Exchange(ref _readBackUntilTicks, untilUtc.Ticks);
+        }
+
+        /// <summary>The read-back ended (or was retired by a re-init): the watchdog judges the device again, counting from now.</summary>
+        public void EndReadBack()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _readBackUntilTicks, 0) != 0)
+            {
+                RestartWatchdogClockForReconfiguration(DateTime.UtcNow);
+            }
+        }
+
+        /// <summary>Whether a read-back is running now (ServerCore.CheckDataTimeouts skips the watchdog then).</summary>
+        public bool IsReadingBack(DateTime nowUtc)
+        {
+            var until = System.Threading.Interlocked.Read(ref _readBackUntilTicks);
+            return until != 0 && nowUtc.Ticks < until;
         }
 
         /// <summary>
@@ -883,14 +936,37 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public bool ResumeJournaledStop()
         {
-            if (_scanStopped) return false;
-            var stopped = JournalGuarded(journal => journal.TryGetLoggerState(SN, out var s, out _) && s, false);
+            if (_journaledStopChecked || _scanStopped) return false;
+            var stopped = JournalGuarded(journal =>
+            {
+                // Asked once per host, the first time a session can answer - at the first init after VCT
+                // starts. Every later init is the operator's or the watchdog's, and the host knows.
+                if (journal.SessionId == null) return false;
+                _journaledStopChecked = true;
+                return journal.TryGetLoggerState(SN, out var s, out _) && s;
+            }, false);
             if (!stopped) return false;
 
             _scanStopped = true;
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, "stopped by the operator before VCT restarted");
             Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped and not resumed; keeping it stopped", SN);
             return true;
+        }
+
+        private volatile bool _journaledStopChecked;
+
+        /// <summary>
+        /// MBA-1012 PR 4: an init is about to set this logger up and scan, while the open session still
+        /// says it is stopped (the restart's check did not run, or a resume's ScanStarted was not
+        /// written). Records ScanStarted, so a later init does not find a stop the operator does not see.
+        /// </summary>
+        public void JournalScanStartedIfMarkedStopped(string reason)
+        {
+            if (_scanStopped) return;
+            if (JournalGuarded(journal => journal.TryGetLoggerState(SN, out var s, out _) && s, false))
+            {
+                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason });
+            }
         }
 
         /// <summary>Atomically reads and clears the pending stop, or null when none is set.</summary>

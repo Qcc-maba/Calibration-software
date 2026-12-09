@@ -286,6 +286,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             // (StateWork__ReadBack), and they belong to the configuration and clock they were recorded
             // under. When VCT starts, HW_Device is also still null here, so nothing was journaled then.
             _initCertificates = certificates;
+            // A read-back of the init this one replaces is retired with it; the watchdog judges again.
+            HW_Device?.EndReadBack();
 
             if (this.StateMachine_ReadBack == null)
             {
@@ -773,9 +775,10 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 }
                 if (index == 0)
                 {
-                    // The scan timer is stopped: what the logger holds now is all it will hold. When the
-                    // read-back has cleared it, the stop's own LOG_CLR is not sent again.
-                    ReadBackStoredScans("stop", generation, cleared => SendStopCommand(cleared ? 2 : 1, generation, unacknowledged));
+                    // The scan timer is stopped: what the logger holds now is all it will hold. Once the
+                    // read-back has settled the memory - cleared it, or left in it on purpose what it could
+                    // not read - the stop's own LOG_CLR is not sent; it goes out only when no read-back ran.
+                    ReadBackStoredScans("stop", generation, false, settled => SendStopCommand(settled ? 2 : 1, generation, unacknowledged));
                     return;
                 }
                 SendStopCommand(index + 1, generation, unacknowledged);
@@ -1049,7 +1052,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             VCT was restarting, while the link was down, or since the last poll. Those are read back
             into the journal first - under the configuration and clock epoch they were recorded in, so
             the journal's own duplicate check (same epoch, logger time not newer) skips the ones it
-            already has - and the memory is cleared only once they are written. */
+            already has - and the memory is cleared only when every one of them was read. */
 
         /// <summary>Longest an init waits for the read-back: a full memory, 2047 scans, read one by one.</summary>
         internal static readonly TimeSpan ReadBackTimeout = TimeSpan.FromMinutes(15);
@@ -1059,27 +1062,49 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         /// <summary>
         /// The polling generation whose init has journaled its new epoch. A read-back of that generation
-        /// that finishes after it (its state timed out and the init went on) writes nothing: its scans
-        /// would land in the new epoch and configuration.
+        /// that finishes after it (its state timed out and the init went on) writes and clears nothing:
+        /// its scans would land in the new epoch and configuration. Read and set under
+        /// <see cref="_readBackLock"/>.
         /// </summary>
         private int _epochGeneration = -1;
 
         /// <summary>
-        /// The init's first state. Reads back what the logger holds, then - after a VCT restart - keeps a
-        /// logger the operator stopped stopped instead of setting it up again (the tick carries out the
-        /// stop, which halts this state machine).
+        /// Held by <see cref="StartJournalEpoch"/> and by the read-back while it writes and clears, so the
+        /// new epoch never starts half way through the scans read back. Taken before the host's journal
+        /// lock, never inside it.
+        /// </summary>
+        private readonly object _readBackLock = new object();
+
+        /// <summary>One read-back in progress.</summary>
+        private sealed class ReadBackRun
+        {
+            public string Why;
+            public int Generation;
+            public int Stored;
+            public readonly List<LogsResponse> Entries = new List<LogsResponse>();
+            public readonly HashSet<int> Retried = new HashSet<int>();
+            public Action<bool> Done;
+        }
+
+        /// <summary>
+        /// The init's first state. After a VCT restart, a logger the operator stopped is kept stopped
+        /// (the tick carries out the stop, which reads back and halts this state machine); otherwise
+        /// what the logger holds is read back before the init resets it.
         /// </summary>
         private CommonBL.SingleState.StepWorkResponses StateWork__ReadBack(CommonBL.SingleState singleState)
         {
             switch (singleState.CurrentStep)
             {
                 case 0:
+                    if (HW_Device != null && HW_Device.ResumeJournaledStop())
+                    {
+                        return CommonBL.SingleState.StepWorkResponses.Wait4Work;
+                    }
                     var step = singleState.CurrentStep;
                     var generation = System.Threading.Volatile.Read(ref _pollGeneration);
-                    ReadBackStoredScans("init", generation, _ =>
+                    ReadBackStoredScans("init", generation, true, _ =>
                     {
                         if (IsStalePoll(generation, "the read-back")) return;
-                        if (HW_Device != null && HW_Device.ResumeJournaledStop()) return;
                         singleState.NextStepFrom(step);
                     });
                     return CommonBL.SingleState.StepWorkResponses.Wait4Work;
@@ -1096,22 +1121,30 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// </summary>
         private void StartJournalEpoch()
         {
-            System.Threading.Volatile.Write(ref _epochGeneration, System.Threading.Volatile.Read(ref _pollGeneration));
-            HW_Device?.JournalClockOffset(null, DateTime.Now, true);
-            _journalChannels = (settings.Hydra2type.Channels ?? new List<int>()).ToList();
-            JournalConfiguration(_initCertificates ?? new List<string>());
+            lock (_readBackLock)
+            {
+                _epochGeneration = System.Threading.Volatile.Read(ref _pollGeneration);
+                HW_Device?.JournalClockOffset(null, DateTime.Now, true);
+                _journalChannels = (settings.Hydra2type.Channels ?? new List<int>()).ToList();
+                JournalConfiguration(_initCertificates ?? new List<string>());
+                // A logger this init goes on to scan is scanning, whatever the session says.
+                HW_Device?.JournalScanStartedIfMarkedStopped("set up and scanning again");
+            }
         }
 
         /// <summary>
-        /// FORMAT 1, LOG_COUNT?, LOGGED? 1..n, journal them, LOG_CLR - then <paramref name="done"/>, told
-        /// whether the memory was cleared (acknowledged LOG_CLR).
-        /// <c>FORMAT 1</c> first: a logger power-cycled while VCT was away answers in its default format,
-        /// which the reply parser does not read. Every step stops when <paramref name="generation"/> is
-        /// retired (a re-init or a stop came meanwhile; that one reads back again). When the count fails,
-        /// or nothing could be written, the memory is not cleared here and <paramref name="done"/> still
-        /// runs.
+        /// [SCAN 0,] FORMAT 1, LOG_COUNT?, LOGGED? 1..n one after the other, journal them, LOG_CLR - then
+        /// <paramref name="done"/>. <c>SCAN 0</c> first for an init, so nothing new is stored while the
+        /// scans are read (the stop has sent its own). <c>FORMAT 1</c>: a logger power-cycled while VCT
+        /// was away answers in its default format, which the reply parser does not read. The data
+        /// watchdog leaves the device alone meanwhile (<see cref="HardwareDeviceHost.BeginReadBack"/>).
+        /// Every step stops when <paramref name="generation"/> is retired (a re-init or a stop came
+        /// meanwhile, and that one reads back again).
+        /// <paramref name="done"/> gets true when the read-back settled the memory - read and cleared,
+        /// empty, or left in the logger on purpose because something could not be read or written -
+        /// and false when it could not run at all (no link).
         /// </summary>
-        internal void ReadBackStoredScans(string why, int generation, Action<bool> done)
+        internal void ReadBackStoredScans(string why, int generation, bool stopScanFirst, Action<bool> done)
         {
             if (HW_Device == null || !HW_Device.IsConnected)
             {
@@ -1119,121 +1152,194 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 return;
             }
 
-            var format = new InitSystemRequest();
-            format.Packet = HydraProtocolHelper.Build_SetFormatPacket();
-            HW_Device.Format(format, _ =>
+            HW_Device.BeginReadBack(DateTime.UtcNow + ReadBackTimeout);
+            var run = new ReadBackRun
             {
-                if (IsStalePoll(generation, "read-back FORMAT")) return;
-                var count = new LogsRequest(LogsRequest.LogCommands.LogCount);
-                count.Packet = HydraProtocolHelper.Build_LogCountPacket();
-                HW_Device.GetLogs(count, r => OnStoredScanCount(r, why, generation, done));
+                Why = why,
+                Generation = generation,
+                Done = settled =>
+                {
+                    HW_Device?.EndReadBack();
+                    done(settled);
+                },
+            };
+
+            Action format = () =>
+            {
+                var req = new InitSystemRequest();
+                req.Packet = HydraProtocolHelper.Build_SetFormatPacket();
+                HW_Device.Format(req, _ =>
+                {
+                    if (IsStalePoll(generation, "read-back FORMAT")) return;
+                    var count = new LogsRequest(LogsRequest.LogCommands.LogCount);
+                    count.Packet = HydraProtocolHelper.Build_LogCountPacket();
+                    HW_Device.GetLogs(count, r => OnStoredScanCount(r, run));
+                });
+            };
+
+            if (!stopScanFirst)
+            {
+                format();
+                return;
+            }
+            var stop = new LogsRequest(LogsRequest.LogCommands.StopScan);
+            stop.Packet = HydraProtocolHelper.Build_ScanLogsPacket(stop);
+            HW_Device.GetLogs(stop, _ =>
+            {
+                if (IsStalePoll(generation, "read-back SCAN 0")) return;
+                format();
             });
         }
 
-        private void OnStoredScanCount(LogsResponse response, string why, int generation, Action<bool> done)
+        private void OnStoredScanCount(LogsResponse response, ReadBackRun run)
         {
-            if (IsStalePoll(generation, "read-back LOG_COUNT?")) return;
+            if (IsStalePoll(run.Generation, "read-back LOG_COUNT?")) return;
             if (response == null || !response.Result)
             {
-                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_COUNT? got no answer; the scans the logger may still hold are not read back", why);
-                done(false);
+                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_COUNT? got no answer; whatever the logger holds is left in it", run.Why);
+                run.Done(true);
                 return;
             }
 
-            int stored = response.LogCount;
-            if (stored <= 0)
+            run.Stored = response.LogCount;
+            if (run.Stored <= 0)
             {
-                done(false);
+                run.Done(true);
                 return;
             }
 
-            Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the logger holds {1} scan(s); reading them back", why, stored);
-            var entries = new List<LogsResponse>(stored);
-            int remaining = stored;
-            for (var i = 0; i < stored; i++)
+            Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the logger holds {1} scan(s); reading them back", run.Why, run.Stored);
+            ReadStoredScan(run, 1);
+        }
+
+        /// <summary>
+        /// <c>LOGGED? index</c>, the next one only once it is answered, so a retired read-back leaves no
+        /// pile of requests in the queue. A reply that cannot be used is asked for once more.
+        /// </summary>
+        private void ReadStoredScan(ReadBackRun run, int index)
+        {
+            var req = new LogsRequest(LogsRequest.LogCommands.GetLogs);
+            req.Packet = HydraProtocolHelper.Build_GetChannelLogPacket(index);
+            HW_Device.GetLogs(req, entry =>
             {
-                var req = new LogsRequest(LogsRequest.LogCommands.GetLogs);
-                req.Packet = HydraProtocolHelper.Build_GetChannelLogPacket(i + 1);
-                HW_Device.GetLogs(req, entry =>
+                if (IsStalePoll(run.Generation, "read-back LOGGED?")) return;
+                if (IsUsableStoredScan(entry))
                 {
-                    lock (entries)
-                    {
-                        if (entry != null) entries.Add(entry);
-                        if (--remaining > 0) return;
-                    }
-                    JournalStoredScans(entries, stored, why, generation, done);
-                });
-            }
+                    run.Entries.Add(entry);
+                }
+                else if (run.Retried.Add(index))
+                {
+                    ReadStoredScan(run, index);
+                    return;
+                }
+
+                if (index < run.Stored)
+                {
+                    ReadStoredScan(run, index + 1);
+                }
+                else
+                {
+                    JournalStoredScans(run.Entries, run.Stored, run.Why, run.Generation, run.Done);
+                }
+            });
+        }
+
+        /// <summary>
+        /// A reply with readings and the logger's own scan time. Without the time a stored scan cannot be
+        /// placed - it would be journaled as "now" and escape the duplicate check - so it counts as
+        /// unreadable.
+        /// </summary>
+        internal static bool IsUsableStoredScan(LogsResponse entry)
+        {
+            return entry != null && entry.Result && entry.Measurements.Count > 0 && entry.LogDate != default(DateTime);
         }
 
         /// <summary>
         /// Writes the scans read back, oldest first, against the channels they were scanned with: the
-        /// ones this BL programmed, or after a VCT restart the ones the open session recorded. Then
-        /// <c>LOG_CLR</c> - a scan the journal already had, or one held until a session opens, is safe to
-        /// clear too; a write failure is logged by the journal.
+        /// ones this BL programmed, or after a VCT restart the ones the open session recorded. Clears the
+        /// logger only when every stored scan was read and none failed to reach the journal; otherwise
+        /// they stay in it, for the next read-back to try again. Under <see cref="_readBackLock"/>, so the
+        /// init's new epoch cannot start part way through.
         /// </summary>
         internal void JournalStoredScans(List<LogsResponse> entries, int stored, string why, int generation, Action<bool> done)
         {
             if (IsStalePoll(generation, "read-back journal")) return;
-            if (System.Threading.Volatile.Read(ref _epochGeneration) == generation)
-            {
-                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the init went on before the read-back finished; {1} stored scan(s) not journaled", why, entries.Count);
-                return;
-            }
 
-            var channels = _journalChannels ?? HW_Device?.JournalProgrammedChannels();
-            var read = OrderByScanTime(entries.Where(e => e.Result && e.Measurements.Count > 0));
-            if (channels == null || channels.Count == 0)
+            lock (_readBackLock)
             {
-                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the open session has no configuration for this logger; {1} stored scan(s) not journaled, and left in the logger",
-                    why, read.Count);
-                done(false);
-                return;
-            }
-
-            int written = 0;
-            foreach (var entry in read)
-            {
-                try
+                if (_epochGeneration == generation)
                 {
-                    ToJournalRow(entry, channels, out var raw, out var flags);
-                    DateTime? loggerTime = entry.LogDate == default(DateTime) ? (DateTime?)null : entry.LogDate;
-                    if (HW_Device.JournalStoredScan(loggerTime, raw, flags)) written++;
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the init went on before the read-back finished; {1} stored scan(s) not journaled", why, entries.Count);
+                    return;
                 }
-                catch (Exception ex)
-                {
-                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) a stored scan was not journaled: {1}", why, ex.Message);
-                }
-            }
 
-            int unreadable = stored - read.Count;
-            var data = new Newtonsoft.Json.Linq.JObject
-            {
-                ["reason"] = why,
-                ["stored"] = stored,
-                ["read"] = read.Count,
-                ["written"] = written,
-                ["unreadable"] = unreadable,
-            };
-            if (read.Count > 0)
-            {
-                data["from"] = read[0].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                data["to"] = read[read.Count - 1].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-            }
-            HW_Device.JournalEvent("StoredScansRecovered", data);
-            Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) {1} stored, {2} read, {3} new in the journal, {4} unreadable",
-                why, stored, read.Count, written, unreadable);
-
-            var clear = new LogsRequest(LogsRequest.LogCommands.ClearLogs);
-            clear.Packet = HydraProtocolHelper.Build_ClearLogsPacket();
-            HW_Device.GetLogs(clear, r =>
-            {
-                if (r == null || !r.Result)
+                var channels = _journalChannels ?? HW_Device?.JournalProgrammedChannels();
+                var read = OrderByScanTime(entries.Where(IsUsableStoredScan));
+                int unreadable = stored - read.Count;
+                if (channels == null || channels.Count == 0)
                 {
-                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_CLR after the read-back was not acknowledged; the scans stay in the logger and the journal skips them next time", why);
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the open session has no configuration for this logger; {1} stored scan(s) not journaled, and left in the logger",
+                        why, read.Count);
+                    done(true);
+                    return;
                 }
-                done(r != null && r.Result);
-            });
+
+                int written = 0, failed = 0;
+                foreach (var entry in read)
+                {
+                    try
+                    {
+                        ToJournalRow(entry, channels, out var raw, out var flags);
+                        switch (HW_Device.JournalStoredScan(entry.LogDate, raw, flags))
+                        {
+                            case Maba.VCT.Core.Device.HardwareDeviceHost.StoredScanResult.Written: written++; break;
+                            case Maba.VCT.Core.Device.HardwareDeviceHost.StoredScanResult.NotWritten: failed++; break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) a stored scan was not journaled: {1}", why, ex.Message);
+                    }
+                }
+
+                var data = new Newtonsoft.Json.Linq.JObject
+                {
+                    ["reason"] = why,
+                    ["stored"] = stored,
+                    ["read"] = read.Count,
+                    ["written"] = written,
+                    ["unreadable"] = unreadable,
+                };
+                if (read.Count > 0)
+                {
+                    data["from"] = read[0].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                    data["to"] = read[read.Count - 1].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                }
+                HW_Device.JournalEvent("StoredScansRecovered", data);
+                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) {1} stored, {2} read, {3} new in the journal, {4} unreadable, {5} not written",
+                    why, stored, read.Count, written, unreadable, failed);
+
+                if (unreadable > 0 || failed > 0)
+                {
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) not clearing the logger: {1} scan(s) could not be read or written and stay in it for the next read-back",
+                        why, unreadable + failed);
+                    done(true);
+                    return;
+                }
+
+                var clear = new LogsRequest(LogsRequest.LogCommands.ClearLogs);
+                clear.Packet = HydraProtocolHelper.Build_ClearLogsPacket();
+                HW_Device.GetLogs(clear, r =>
+                {
+                    if (IsStalePoll(generation, "read-back LOG_CLR")) return;
+                    if (r == null || !r.Result)
+                    {
+                        Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_CLR after the read-back was not acknowledged; the scans stay in the logger and the journal skips them next time", why);
+                    }
+                    done(true);
+                });
+            }
         }
 
         #endregion
