@@ -102,6 +102,13 @@ if (exposure is not null)
     throw new InvalidOperationException(exposure);
 }
 
+/* LocalCatcher sends without TLS or a login: only towards a loopback catcher, only in Development. */
+if (SmtpGuard.Check(options.Smtp, app.Environment.IsDevelopment()) is { } smtpRefusal)
+{
+    app.Logger.LogCritical("{Reason}", smtpRefusal);
+    throw new InvalidOperationException(smtpRefusal);
+}
+
 /* A predictable login code must never be quiet about itself. */
 if (DevLoginCode.Resolve(options.DevLoginCode, app.Environment.IsDevelopment(),
         builder.Configuration["Urls"] ?? Environment.GetEnvironmentVariable("ASPNETCORE_URLS")) is { } devCode)
@@ -137,7 +144,7 @@ app.MapGet("/health", () => Results.Ok(new
 {
     status = "ok",
     database = string.IsNullOrWhiteSpace(options.ConnectionString) ? "unconfigured" : "configured",
-    smtp = string.IsNullOrWhiteSpace(options.Smtp.User) ? "unconfigured" : "configured",
+    smtp = options.Smtp.IsConfigured ? "configured" : "unconfigured",
 }));
 
 /* Steps 1-3 of the login: is this a customer contact, and if so mail it a fresh code. */

@@ -7,6 +7,9 @@
 #   docker compose down -v                        # stop + wipe the database
 #
 # Password: taken from MSSQL_SA_PASSWORD (DBA/.env); the default below is DEV-ONLY.
+# Mailpit (local mail catcher): SMTP localhost:1025, web UI http://localhost:8025. Point a local
+# service's SMTP at it to read the mail it sends; nothing is relayed onward.
+#   docker compose up -d mailpit                  # just the catcher, without the database
 
 services:
   sqlserver:
@@ -29,7 +32,9 @@ services:
       start_period: 30s
 
   init:
-    image: mcr.microsoft.com/mssql-tools18
+    # Same image as sqlserver: it ships sqlcmd at /opt/mssql-tools18/bin, the path entrypoint.sh uses.
+    # (There is no standalone mcr.microsoft.com/mssql-tools18 image.)
+    image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: calibrator-test-init
     depends_on:
       sqlserver:
@@ -43,6 +48,14 @@ services:
       - ../sql:/project-sql:ro        # the fix scripts (DBA/sql)
     entrypoint: ["/bin/bash", "/init/entrypoint.sh"]
     restart: "no"
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: calibrator-test-mailpit
+    ports:
+      - "127.0.0.1:1025:1025"         # SMTP: plain, no auth - loopback only
+      - "127.0.0.1:8025:8025"         # web UI
+    restart: unless-stopped
 
 volumes:
   mssql-data:

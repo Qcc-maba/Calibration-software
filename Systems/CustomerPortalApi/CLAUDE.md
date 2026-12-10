@@ -20,6 +20,13 @@ The portal's own API (`Systems/CustomerPortalApi`, net10) is what sends the sign
 dotnet run --project Systems/CustomerPortalApi --urls http://localhost:5314
 ```
 
+**Read the sign-in mail in Mailpit, not a real inbox.** `DBA/docker` runs a Mailpit catcher
+(`docker compose up -d mailpit`, UI http://localhost:8025). Set `Smtp` in
+`appsettings.Development.json` to `Host` `localhost`, `Port` 1025, `LocalCatcher` true, empty
+`User`/`Password`. `LocalCatcher` drops TLS and the login, so `SmtpGuard` refuses to start with it
+outside Development or towards a non-loopback host. Left pointing at Office 365, Development really
+mails whatever address the contact row holds.
+
 **Port 5312 is already taken** by the installed MabaInstructionAssistant service, hence 5314. Keep
 `CUSTOMER_PORTAL_API_URL` in the app's env in step with whatever port you pick, and keep
 `CUSTOMER_SESSION_SECRET` identical on both sides or the session cookie the API mints is rejected by

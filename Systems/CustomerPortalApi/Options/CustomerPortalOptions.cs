@@ -88,6 +88,17 @@ public sealed class SmtpOptions
     /// </summary>
     public bool UseImplicitTls { get; set; }
 
+    /// <summary>
+    /// Development only: plain SMTP with no TLS and no login, for a local mail catcher such as the
+    /// Mailpit container in <c>DBA/docker</c> (localhost:1025). The code is then read in the
+    /// catcher's web UI and reaches nobody. <see cref="Mail.SmtpGuard"/> refuses to start with this
+    /// set outside Development or towards a host that is not loopback.
+    /// </summary>
+    public bool LocalCatcher { get; set; }
+
+    /// <summary>Whether there is anywhere to send: a relay account, or a local catcher.</summary>
+    public bool IsConfigured => LocalCatcher || !string.IsNullOrWhiteSpace(User);
+
     public string User { get; set; } = string.Empty;
 
     public string Password { get; set; } = string.Empty;
