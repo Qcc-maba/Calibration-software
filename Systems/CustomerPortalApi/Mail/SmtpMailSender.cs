@@ -30,6 +30,19 @@ public sealed class SmtpMailSender(IOptions<CustomerPortalOptions> options, ILog
 
         using var client = new SmtpClient();
 
+        if (smtp.LocalCatcher)
+        {
+            /* A local catcher (Mailpit) speaks plain SMTP and takes no login. SmtpGuard has already
+               refused this setting outside Development and for a non-loopback host. */
+            await client.ConnectAsync(smtp.Host, smtp.Port, SecureSocketOptions.None, cancellationToken);
+            await client.SendAsync(message, cancellationToken);
+            await client.DisconnectAsync(true, cancellationToken);
+
+            logger.LogInformation("Sent portal OTP mail to {Recipient} via local catcher {Host}:{Port}",
+                message.To.ToString(), smtp.Host, smtp.Port);
+            return;
+        }
+
         /* On 587 Microsoft 365 expects STARTTLS; StartTlsWhenAvailable would let the session stay
            in plaintext if the greeting omitted the capability, so the upgrade is made mandatory. */
         var socketOptions = smtp.UseImplicitTls

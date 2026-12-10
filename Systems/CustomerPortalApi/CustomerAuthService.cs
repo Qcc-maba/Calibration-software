@@ -95,7 +95,7 @@ public sealed class CustomerAuthService(
             logger.LogInformation("{Email} resolved from Priority and added to CustomerContacts", email);
         }
 
-        if (_devLoginCode is not null && string.IsNullOrWhiteSpace(_options.Smtp.User))
+        if (_devLoginCode is not null && !_options.Smtp.IsConfigured)
         {
             /* No relay to send through, and the code is the configured one anyway - so there is
                nothing an e-mail could add. Without this, a workstation with no SMTP account fails

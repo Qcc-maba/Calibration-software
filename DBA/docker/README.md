@@ -31,11 +31,19 @@ docker compose down -v    # עצירה + מחיקת ה-DB
 3. **פעולות בטיחות** (`10_safety.sql`): יוצר login מוגבל `calib_test` (ואחרי restore מחבר מחדש את
    ה-user היתום שהגיע עם הגיבוי), מערבל **כל** עמודת אימייל בכל הסכימות - `dbo.Users`,
    `dbo.CustomerContacts`, טבלאות ה-`stg` והלוגים - ומנתק כל linked server.
-   - ברירת מחדל: `user<ID>@example.test`, `contact<ID>@example.test`.
-   - עם `SCRAMBLE_MAILBOX=name@domain` ב-`DBA/.env`: `name+u<ID>@domain`, `name+c<ID>@domain` -
-     קודי הכניסה לפורטל ומיילים מגיעים אליך בלבד, ולא ללקוח.
+   - הכתובות הופכות ל-`user<ID>@example.test`, `contact<ID>@example.test` (כתובת אחת לכל שורה,
+     כך שחיפוש לפי מייל בפורטל עדיין מוצא איש קשר אחד).
    - הערבול רץ רק באתחול הראשון. גיבוי ששוחזר מחדש מחזיר את הכתובות שבו.
 4. מחיל את תשתית הלוגים `DBA/sql/03_etl_logging_framework.sql`.
+
+## קריאת מיילים מקומית — Mailpit
+ה-compose מריץ גם **Mailpit**: שרת SMTP שתופס כל מייל ולא מעביר אותו הלאה.
+- SMTP: `localhost:1025` (ללא TLS וללא סיסמה, מאזין רק ל-loopback) · ממשק: http://localhost:8025
+- רק Mailpit, בלי ה-DB: `docker compose up -d mailpit`
+- ה-API של הפורטל (`Systems/CustomerPortalApi`) ב-Development: ב-`appsettings.Development.json`
+  להגדיר `Smtp` עם `"Host": "localhost"`, `"Port": 1025`, `"LocalCatcher": true` ו-`From` כלשהו
+  (`User`/`Password` ריקים). קוד הכניסה מופיע ב-Mailpit, ולא נשלח לאף אחד.
+  השירות מסרב לעלות עם `LocalCatcher` מחוץ ל-Development או מול host שאינו loopback.
 
 ## אחרי ההרצה — הצעדים מהתוכנית
 - `sql/01_fix_MergeOrdersData.sql` ו-`sql/02_usp_SyncHealthCheck.sql` דורשים את טבלאות הבסיס

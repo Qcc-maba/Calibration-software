@@ -34,8 +34,7 @@ else
 fi
 
 echo "[init] applying safety toggles..."
-"$SQLCMD" "${CONN[@]}" -v CALIB_TEST_PASSWORD="$CALIB_TEST_PASSWORD" \
-  -v SCRAMBLE_MAILBOX="${SCRAMBLE_MAILBOX:-none}" -i /init/sql/10_safety.sql || exit 1
+"$SQLCMD" "${CONN[@]}" -v CALIB_TEST_PASSWORD="$CALIB_TEST_PASSWORD" -i /init/sql/10_safety.sql || exit 1
 
 echo "[init] applying the etl logging framework (DBA/sql/03)..."
 "$SQLCMD" "${CONN[@]}" -d CalibratorTest -i /project-sql/03_etl_logging_framework.sql || \

@@ -4,8 +4,7 @@
 --   * a measured login (calib_test) instead of app_prod's db_owner habit  [also the init marker]
 --   * scrambling every real e-mail address if production data was restored
 --   * defensively removing any linked server that a restore might have carried
--- Scripting variables: CALIB_TEST_PASSWORD, SCRAMBLE_MAILBOX ('none', or a mailbox such as
--- name@domain to turn every address into a plus-address of it - see 2) below).
+-- Scripting variable: CALIB_TEST_PASSWORD.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
@@ -47,27 +46,14 @@ GO
 
 -- 2) Scramble every real e-mail address: each (n)varchar/(n)char column named like '%mail%' in
 --    every schema (dbo, stg, etl), except Source.EmailDomain, which holds a domain, not an address.
---    dbo.Users and dbo.CustomerContacts get one stable address per row, keyed by their id, so a
---    portal lookup by e-mail still lands on exactly one contact. Other columns (logs, staging)
---    get one address per table.
---    SCRAMBLE_MAILBOX = 'none'          -> user<ID>@example.test, contact<ID>@example.test, <table>@example.test
---    SCRAMBLE_MAILBOX = name@domain     -> name+u<ID>@domain,     name+c<ID>@domain,     name+<table>@domain
---    The second form lets a developer receive portal codes and report mails for any user or contact,
---    and nobody else does.
+--    dbo.Users and dbo.CustomerContacts get one stable address per row, keyed by their id
+--    (user<ID>@example.test, contact<ID>@example.test), so a portal lookup by e-mail still lands on
+--    exactly one contact. Other columns (logs, staging) get <table>@example.test.
+--    .test is reserved (RFC 2606) and never delivers. To read the mail a local service sends, point
+--    it at the Mailpit catcher in docker-compose.yml (http://localhost:8025), not at a real relay.
 IF DB_ID('CalibratorTest') IS NOT NULL
 BEGIN
     USE CalibratorTest;
-
-    DECLARE @mailbox nvarchar(256) = LTRIM(RTRIM(N'$(SCRAMBLE_MAILBOX)'));
-    DECLARE @local nvarchar(128) = NULL, @domain nvarchar(128) = NULL;
-    IF @mailbox LIKE N'_%@_%' AND @mailbox NOT LIKE N'%@%@%'
-    BEGIN
-        SET @local  = LEFT(@mailbox, CHARINDEX(N'@', @mailbox) - 1);
-        SET @domain = SUBSTRING(@mailbox, CHARINDEX(N'@', @mailbox) + 1, 128);
-        PRINT 'Scrambling e-mails to plus-addresses of ' + @mailbox + '.';
-    END
-    ELSE IF @mailbox NOT IN (N'', N'none')
-        PRINT 'WARN: SCRAMBLE_MAILBOX is not name@domain - scrambling to @example.test instead.';
 
     DECLARE @schema sysname, @table sysname, @col sysname, @sql nvarchar(max), @addr nvarchar(400);
     DECLARE c CURSOR LOCAL FAST_FORWARD FOR
@@ -83,17 +69,11 @@ BEGIN
     BEGIN
         -- @addr is a T-SQL expression evaluated per row.
         IF @schema = 'dbo' AND @table = 'Users' AND COL_LENGTH('dbo.Users', 'ID') IS NOT NULL
-            SET @addr = CASE WHEN @local IS NULL
-                THEN N'CONCAT(''user'', [ID], ''@example.test'')'
-                ELSE N'CONCAT(N' + QUOTENAME(@local + N'+u', '''') + N', [ID], N' + QUOTENAME(N'@' + @domain, '''') + N')' END;
+            SET @addr = N'CONCAT(''user'', [ID], ''@example.test'')';
         ELSE IF @schema = 'dbo' AND @table = 'CustomerContacts' AND COL_LENGTH('dbo.CustomerContacts', 'CustomerContactId') IS NOT NULL
-            SET @addr = CASE WHEN @local IS NULL
-                THEN N'CONCAT(''contact'', [CustomerContactId], ''@example.test'')'
-                ELSE N'CONCAT(N' + QUOTENAME(@local + N'+c', '''') + N', [CustomerContactId], N' + QUOTENAME(N'@' + @domain, '''') + N')' END;
+            SET @addr = N'CONCAT(''contact'', [CustomerContactId], ''@example.test'')';
         ELSE
-            SET @addr = QUOTENAME(CASE WHEN @local IS NULL
-                THEN LOWER(@table) + N'@example.test'
-                ELSE @local + N'+' + LOWER(@table) + N'@' + @domain END, '''');
+            SET @addr = QUOTENAME(LOWER(@table) + N'@example.test', '''');
 
         SET @sql = N'UPDATE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@table) +
                    N' SET ' + QUOTENAME(@col) + N' = ' + @addr +
