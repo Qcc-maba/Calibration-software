@@ -14,10 +14,18 @@
 --   That keeps it from becoming a second general-purpose status writer. The acting user is
 --   recorded in UpdateUserID / UpdatedDate, the same columns the other order writers use.
 --
+--   Dry run by default (@Apply = 0): every check runs and the rows that WOULD be reopened are
+--   returned, nothing is written. @Apply = 1 writes.
+--
+--   Deliberately cross-source: the caller's SourceId (MABA / SE PHARMA) is not checked. Reopening
+--   is an administrator's correction, not a screen action scoped by the user's company; the order
+--   numbers are named explicitly and the user is recorded. Revisit if a screen ever calls it.
+--
 -- Inputs:
 --   @OrderNumbers       NVARCHAR(2000)  CSV of order numbers, as dbo.SetOrderStatus takes them
 --   @OrderStatus        INT             the OrderStatus to reopen to; anything but Finished
 --   @LoggedInUserEmail  NVARCHAR(100)   resolved through dbo.GetSourceFilterByEmail
+--   @Apply              BIT = 0         0 = report only, 1 = write
 --
 -- Errors:
 --   51262  unknown user
@@ -27,13 +35,14 @@
 --   51266  order(s) not Finished
 --   51267  no OrderStatus named Finished (the status was renamed; same in dbo.SetOrderStatus)
 --
--- Returns one row per reopened work plan: OrderNumber, OrderWorkPlanId, PreviousStatusId,
--- OrderStatusId.
+-- Returns one row per (would-be) reopened work plan: OrderNumber, OrderWorkPlanId,
+-- PreviousStatusId, OrderStatusId.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[ReopenOrder]
     @OrderNumbers      NVARCHAR(2000),
     @OrderStatus       INT,
-    @LoggedInUserEmail NVARCHAR(100)
+    @LoggedInUserEmail NVARCHAR(100),
+    @Apply             BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -68,7 +77,9 @@ BEGIN
         THROW 51263, 'ReopenOrder: @OrderStatus must be an order status other than Finished.', 1;
 
     DROP TABLE IF EXISTS #Orders;
-    CREATE TABLE #Orders (OrderNumber NVARCHAR(20) COLLATE Latin1_General_100_CI_AI_SC PRIMARY KEY);
+    /* Wider than OrderNumber's 20 so a mistyped long value reaches the 51265 "not found" check
+       instead of failing the INSERT with a truncation error. */
+    CREATE TABLE #Orders (OrderNumber NVARCHAR(100) COLLATE Latin1_General_100_CI_AI_SC PRIMARY KEY);
 
     INSERT #Orders (OrderNumber)
     SELECT DISTINCT LTRIM(RTRIM(v.Value))
@@ -102,6 +113,17 @@ BEGIN
     END
 
     DECLARE @Reopened TABLE (OrderNumber NVARCHAR(20), OrderWorkPlanId INT, PreviousStatusId INT, OrderStatusId INT);
+
+    IF ISNULL(@Apply, 0) = 0
+    BEGIN
+        SELECT LTRIM(RTRIM(o.OrderNumber)) AS OrderNumber, o.OrderWorkPlanId,
+               o.OrderOverallStatusId AS PreviousStatusId, @OrderStatus AS OrderStatusId
+        FROM [dbo].[OrderWorkPlans] AS o
+        JOIN #Orders AS f ON o.OrderNumber = f.OrderNumber
+        WHERE o.OrderOverallStatusId = @FinishedStatusId
+        ORDER BY 1, 2;
+        RETURN;
+    END
 
     BEGIN TRAN;
 

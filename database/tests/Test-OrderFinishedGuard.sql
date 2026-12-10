@@ -142,7 +142,7 @@ UPDATE dbo.OrderWorkPlans SET OrderOverallStatusId = @Finished WHERE OrderNumber
 SET @Err = 0;
 DELETE @Reopened;
 BEGIN TRY
-    INSERT @Reopened EXEC dbo.ReopenOrder @OrderNumbers = @A, @OrderStatus = @Waiting, @LoggedInUserEmail = @Email;
+    INSERT @Reopened EXEC dbo.ReopenOrder @OrderNumbers = @A, @OrderStatus = @Waiting, @LoggedInUserEmail = @Email, @Apply = 1;
 END TRY
 BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH;
 SELECT @StA = OrderOverallStatusId, @Upd = UpdateUserID FROM dbo.OrderWorkPlans WHERE OrderNumber = @A;
@@ -151,6 +151,22 @@ IF @@TRANCOUNT > 0 ROLLBACK;
 INSERT @Out VALUES (N'6 ReopenOrder Finished -> WaitingForCalibration', N'no error, status 76, user recorded, 1 row',
                     CONCAT(N'error ', @Err, N', status ', @StA, N', user ', @Upd, N', rows ', @Rows),
                     IIF(@Err = 0 AND @StA = @Waiting AND @Upd = @UserId AND @Rows = 1, N'PASS', N'FAIL'));
+
+/* 6b. The default is a dry run: the would-be row is returned and nothing is written. */
+BEGIN TRAN;
+UPDATE dbo.OrderWorkPlans SET OrderOverallStatusId = @Finished WHERE OrderNumber = @A;
+SET @Err = 0;
+DELETE @Reopened;
+BEGIN TRY
+    INSERT @Reopened EXEC dbo.ReopenOrder @OrderNumbers = @A, @OrderStatus = @Waiting, @LoggedInUserEmail = @Email;
+END TRY
+BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH;
+SELECT @StA = OrderOverallStatusId FROM dbo.OrderWorkPlans WHERE OrderNumber = @A;
+SELECT @Rows = COUNT(*) FROM @Reopened WHERE PreviousStatusId = @Finished AND OrderStatusId = @Waiting;
+IF @@TRANCOUNT > 0 ROLLBACK;
+INSERT @Out VALUES (N'6b ReopenOrder dry run (default)', N'no error, still 75, 1 would-be row',
+                    CONCAT(N'error ', @Err, N', status ', @StA, N', rows ', @Rows),
+                    IIF(@Err = 0 AND @StA = @Finished AND @Rows = 1, N'PASS', N'FAIL'));
 
 /* 7. ReopenOrder refuses an order that is not Finished - it is not a general status writer. */
 BEGIN TRAN;
@@ -192,7 +208,7 @@ INSERT @Out VALUES (N'9 ReopenOrder target Finished / not an order status', N'er
 /* 10. Unknown order number, unknown user, empty list. */
 BEGIN TRAN;
 SET @Err = 0;
-BEGIN TRY EXEC dbo.ReopenOrder @OrderNumbers = N'NO-SUCH-ORDER-926', @OrderStatus = @Waiting, @LoggedInUserEmail = @Email; END TRY
+BEGIN TRY EXEC dbo.ReopenOrder @OrderNumbers = N'NO-SUCH-ORDER-926-LONGER-THAN-TWENTY-CHARACTERS', @OrderStatus = @Waiting, @LoggedInUserEmail = @Email; END TRY
 BEGIN CATCH SET @Err = ERROR_NUMBER(); END CATCH;
 IF @@TRANCOUNT > 0 ROLLBACK;
 INSERT @Out VALUES (N'10a ReopenOrder unknown order', N'error 51265', CONCAT(N'error ', @Err), IIF(@Err = 51265, N'PASS', N'FAIL'));
