@@ -15,10 +15,10 @@
     typed one: that covers saved, already-stored and not-allowed alike.
 
     Decisions from the review of PR #102 (user, 2026-12-07):
-      - Only a missing name is written. A name already stored (set in user management, or by
-        another dialog meanwhile) is kept, and is what the procedure returns, so the report prints
-        the stored name. Changing someone else's existing name is done in user management
-        (EditUserRecord); changing one's own is done here (next decision).
+      - For anyone else, only a missing name is written. A name already stored (set in user
+        management, or by another dialog meanwhile) is kept, and is what the procedure returns,
+        so the report prints the stored name. Changing someone else's existing name is done in
+        user management (EditUserRecord). One's OWN name is the exception (next decision).
       - Who may save: the user themselves, or a role that may manage the user's role in user
         management. The same table as the app's get-assignable-user-roles.ts, matched by
         UserRoleName (never by id):
@@ -36,14 +36,23 @@
         UPDATE, because this procedure could not change an existing name and EditUserRecord needs
         the whole record). Written only when it differs, compared exactly (case and trailing
         spaces count), so saving the same name again is Saved = 0.
+      - This applies from the report dialog too (review of PR #117, user 2026-12-10): a signer
+        making a report for themselves with half a name stored sees the stored half pre-filled,
+        and whatever they leave in both fields is their name. It is their own name, which they
+        may change in user management anyway.
       - Anyone else's name: unchanged, only missing names, only when the role allows.
+      - 54305: the signed-in e-mail belongs to more than one user. The caller's id (and so "self"
+        and the role check) comes from that e-mail; with two matches it would be arbitrary, and
+        "self" now replaces a stored name. PROD 2026-12-10: 38 shared e-mails (79 users), all
+        customers, none of them a staff user, so no one who can sign in to the app is refused.
 
     It exists because dbo.EditUserRecord is not safe for a partial call: a NULL @DepartmentIdsList
     removes every department of the user, so the dialog cannot use it with only the two names.
 
     Both names are required, trimmed, and checked by dbo.fnEnglishNameRefusal (54301). The
     parameters are wider than the NVARCHAR(50) columns so that a long name is refused rather than
-    silently cut. 54302: no such user. 54303: @LoggedInUserEmail is not a user.
+    silently cut. 54302: no such user. 54303: @LoggedInUserEmail is not a user. 54305: it is
+    more than one user.
 
     Returns ID, FirstNameEng, LastNameEng as stored after the call (NULL when still missing), and
     Saved: 1 = this call wrote at least one of the two names; 0 = nothing written, because the
@@ -66,12 +75,15 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
 
-    /* the same lookup as CreateUserRecord / EditUserRecord (an assignment, not a subquery: two
-       users may share an e-mail, and a subquery would fail with 512) */
-    DECLARE @LoggedInUserId INT;
-    SELECT @LoggedInUserId = d.UserId FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) AS d;
-    IF @LoggedInUserId IS NULL
+    /* the same lookup as CreateUserRecord / EditUserRecord, but an e-mail shared by two users is
+       refused: "self" and the role check both rest on this id (review of PR #117) */
+    DECLARE @LoggedInUserId INT, @EmailMatches INT;
+    SELECT @LoggedInUserId = MIN(d.UserId), @EmailMatches = COUNT(*)
+    FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) AS d;
+    IF @EmailMatches = 0
         THROW 54303, 'The signed-in user was not found.', 1;
+    IF @EmailMatches > 1
+        THROW 54305, 'The signed-in e-mail belongs to more than one user.', 1;
 
     DECLARE @TargetRole NVARCHAR(100), @CallerRole NVARCHAR(100);
     SELECT @TargetRole = ur.UserRoleName

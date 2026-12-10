@@ -287,11 +287,48 @@ BEGIN
         SELECT @V = CONCAT(r.FirstNameEng, N' saved=', r.Saved) FROM @Ret AS r;
         INSERT @Out SELECT N'another user''s existing name: kept, even for a SuperAdmin', N'RENAMED saved=0', @V,
                IIF(@V COLLATE Latin1_General_100_BIN2 = N'RENAMED saved=0', N'PASS', N'FAIL');
+
+        /* review of PR #117: the report dialog for oneself with half a name stored. The dialog
+           pre-fills the stored half; the user's own name is what they leave in both fields
+           (user decision 2026-12-10), whether the stored half is kept or edited. */
+        UPDATE dbo.Users SET FirstNameEng = N'Keep', LastNameEng = NULL WHERE ID = @PeerId;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Keep',
+             @LastNameEng = N'Filled', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'[', FirstNameEng, N'] [', LastNameEng, N'] saved=', Saved) FROM @Ret;
+        INSERT @Out SELECT N'own half name, stored half left as is: the missing half is filled', N'[Keep] [Filled] saved=1', @V,
+               IIF(@V = N'[Keep] [Filled] saved=1', N'PASS', N'FAIL');
+
+        UPDATE dbo.Users SET FirstNameEng = N'Keep', LastNameEng = NULL WHERE ID = @PeerId;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Edited',
+             @LastNameEng = N'Filled', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'[', FirstNameEng, N'] [', LastNameEng, N'] saved=', Saved) FROM @Ret;
+        INSERT @Out SELECT N'own half name, stored half edited: both are the typed names', N'[Edited] [Filled] saved=1', @V,
+               IIF(@V = N'[Edited] [Filled] saved=1', N'PASS', N'FAIL');
         ROLLBACK;
     END TRY
     BEGIN CATCH
         IF @@TRANCOUNT > 0 ROLLBACK;
         INSERT @Out SELECT N'SetUserEnglishName fill / keep / role', N'no error', ERROR_MESSAGE(), N'FAIL';
+    END CATCH;
+
+    /* review of PR #117: an e-mail shared by two users is refused (54305), and nothing is written */
+    BEGIN TRY
+        BEGIN TRAN;
+        UPDATE dbo.Users SET FirstNameEng = N'Stored', LastNameEng = N'Name' WHERE ID = @PeerId;
+        UPDATE dbo.Users SET Email = @Peer WHERE ID = @Target;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Hijack',
+             @LastNameEng = N'Name', @LoggedInUserEmail = @Peer;
+        INSERT @Out SELECT N'a shared signed-in e-mail is refused', N'54305', N'no error', N'FAIL';
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SELECT @Err = ERROR_NUMBER(), @V = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        INSERT @Out SELECT N'a shared signed-in e-mail is refused', N'54305', CONCAT(@Err, N' ', @V),
+               IIF(@Err = 54305, N'PASS', N'FAIL');
     END CATCH;
 
     /* refusals: empty, invalid, no such user, unknown signed-in user */
