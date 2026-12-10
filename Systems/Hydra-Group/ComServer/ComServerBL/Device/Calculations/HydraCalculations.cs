@@ -1,4 +1,5 @@
 using ComServerBL.Hydra2.DAL.Calibration;
+using Maba.DAL.BaseDAL.Records;
 using Maba.VCT.Common;
 using Maba.VCT.Common.API.RemoteProtocolService;
 using Maba.VCT.Common.Calibration_results;
@@ -30,6 +31,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
         #region Members
 
         private readonly CalibrationRepository _repository;
+        /// <summary>Masters already logged as having no ITS-90 coefficients, so a run logs each once.</summary>
+        private readonly HashSet<string> _warnedNoCoefficients = new HashSet<string>();
         public CalibrationResults CalibrationResult { get; set; }
 
         #endregion
@@ -59,6 +62,30 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
         public Tuple<double, CalibrationRepository.ResultStatus> CalcDeviationForTemperature(double value, string sensorID)
         {
             return _repository.CalcDeviationForTemperature(value, sensorID);
+        }
+
+        /// <summary>MBA-1007: whether <paramref name="sensorID"/>'s correction certificate is loaded.</summary>
+        public bool HasCorrectionValues(string sensorID)
+        {
+            return _repository.HasCorrectionValues(sensorID);
+        }
+
+        /// <summary>MBA-1012: the loaded certificate rows of <paramref name="sensorID"/>, or null.</summary>
+        public List<CorrectionValues> GetCorrectionValues(string sensorID)
+        {
+            return _repository.GetCorrectionValues(sensorID);
+        }
+
+        /// <summary>MBA-1007: whether the database answered that <paramref name="sensorID"/> has no certificate (not merely failed to say).</summary>
+        public bool IsKnownToHaveNoCorrections(string sensorID)
+        {
+            return _repository.IsKnownToHaveNoCorrections(sensorID);
+        }
+
+        /// <summary>MBA-1007: forgets a "no certificate on file" answer, so the next load asks again.</summary>
+        public void ForgetNoCorrectionsOnFile(string sensorID)
+        {
+            _repository.ForgetNoCorrectionsOnFile(sensorID);
         }
 
         #endregion
@@ -175,8 +202,64 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
             return new Tuple<double, CalibrationRepository.ResultStatus>(P, CalibrationRepository.ResultStatus.OK);
         }
 
+        /// <summary>Whether <paramref name="masterID"/> has ITS-90 coefficients loaded (MBA-1058: tells "none on file"
+        /// apart from a resistance they could not convert, which both answer WrongValue).</summary>
+        public bool HasSensorCoefficients(string masterID)
+        {
+            return _repository.TryGetSensorCoefficients(masterID, out _);
+        }
+
+        /// <summary>MBA-1012: the loaded ITS-90 coefficients of <paramref name="masterID"/>, or null.</summary>
+        public SensorCoefficients GetSensorCoefficients(string masterID)
+        {
+            return _repository.TryGetSensorCoefficients(masterID, out var coefficients) ? coefficients : null;
+        }
+
         /// <summary>
-        /// Converts a platinum resistance thermometer's reading (ohms) to degrees Celsius per ITS-90.
+        /// Converts the master's reading (ohms) to degrees Celsius per ITS-90, with that master's own
+        /// coefficients - loaded by Init from dbo.GetSensorCoefficients (MBA-816, MBA-831).
+        /// </summary>
+        /// <remarks>
+        /// Until MBA-831 every precision sensor was converted with sensor 21-214's coefficients,
+        /// hard-coded here. A master with no coefficients on file is now refused - 9999 and
+        /// WrongValue, as CalcDeviationForTemperature answers for a master with no correction table -
+        /// because another sensor's coefficients give a plausible temperature that is wrong.
+        /// Coefficients saved after Init are picked up by the next one (Confirm, or a reconnect).
+        /// </remarks>
+        public Tuple<double, CalibrationRepository.ResultStatus> CalcResistanceToTemperatureITS90(string masterID, double value)
+        {
+            if (!_repository.TryGetSensorCoefficients(masterID, out var coefficients))
+            {
+                bool firstTime;
+                lock (_warnedNoCoefficients)
+                    firstTime = _warnedNoCoefficients.Add(masterID ?? string.Empty);
+                // Tracer, not Trace.WriteLine: nothing listens to Trace on a station, and this is the
+                // line an operator needs in logs\server.log to see why the readings stopped.
+                if (firstTime)
+                    Libs.Trace.Tracer.Info("[ITS-90] master '{0}' has no ITS-90 coefficients on file - its readings are not converted (MBA-831)", masterID);
+                return new Tuple<double, CalibrationRepository.ResultStatus>(9999, CalibrationRepository.ResultStatus.WrongValue);
+            }
+
+            return ResistanceToTemperatureITS90(value, coefficients);
+        }
+
+        /// <summary>
+        /// MBA-831: where a converted temperature lies against the master's working range - 0 inside it, or
+        /// when the master has no coefficients or no range on file; -1 below; +1 above. Outside the range
+        /// the master's coefficients can be off by degrees, so the reading is shown with a warning
+        /// (Nofar, Jira 38172: warn and keep working). <paramref name="range"/> is the range as text.
+        /// </summary>
+        public int CompareToMasterWorkRange(string masterID, double celsius, out string range, double insideMargin = 0)
+        {
+            range = null;
+            if (!_repository.TryGetSensorCoefficients(masterID, out var coefficients))
+                return 0;
+            range = coefficients.WorkRangeText("degC");
+            return coefficients.CompareToWorkRange(celsius, insideMargin);
+        }
+
+        /// <summary>
+        /// The ITS-90 conversion itself, for one sensor's coefficients.
         /// </summary>
         /// <remarks>
         /// Two kinds of constants appear here, and only one of them belongs in code.
@@ -188,47 +271,15 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
         ///
         /// RTP, A4, B4, A7, B7 and C7 are NOT ITS-90 constants. They are one sensor's own calibration
         /// results - RTP its resistance at the triple point of water, A4/B4 its deviation function below
-        /// 0 degC (W &lt;= 1), A7/B7/C7 above it - and every sensor has its own. The values below are sensor
-        /// 21-214's, and today every precision sensor is converted with them. MBA-816 stores each
-        /// sensor's coefficients by MabaID (dbo.ConversionParameters); they should be loaded per
-        /// sensor from there instead.
+        /// 0 degC (W &lt;= 1), A7/B7/C7 above it - and every sensor has its own, stored by MabaID in
+        /// dbo.ConversionParameters.
         /// </remarks>
-        public Tuple<double, CalibrationRepository.ResultStatus> CalcResistanceToTemperatureITS90(string masterID, double value)
+        public static Tuple<double, CalibrationRepository.ResultStatus> ResistanceToTemperatureITS90(double value, SensorCoefficients coefficients)
         {
-            // Sensor 21-214's coefficients, not ITS-90 constants - see the remarks above.
-            // TODO: load them per sensor (masterID) from DB via repository
-            double A4 = -0.0188349;
-            double B4 = 0.00064590173677;
-            double C7 = 0.00022327774;
-            double B7 = -0.00032928408;
-            double A7 = -0.01943119;
-            double RTP = 100.0018614;
-
-            if (RTP == 0)
-                return new Tuple<double, CalibrationRepository.ResultStatus>(0, CalibrationRepository.ResultStatus.WrongValue);
-
-            var W = Math.Abs(value / RTP);
-            double dW;
-
-            if (W <= 1)
-            {
-                dW = (A4 + B4 * Math.Log(W, Math.E)) * (W - 1);
-                double x = (Math.Pow((W - dW), 0.1666666666666667) - 0.65) / 0.35;
-                var res = 0.183324722 + 0.240975303 * x + 0.209108771 * Math.Pow(x, 2) + 0.190439972 * Math.Pow(x, 3)
-                    + 0.142648498 * Math.Pow(x, 4) + 0.077993465 * Math.Pow(x, 5) + 0.012475611 * Math.Pow(x, 6)
-                    - 0.032267127 * Math.Pow(x, 7) - 0.075291522 * Math.Pow(x, 8) - 0.056470670 * Math.Pow(x, 9)
-                    + 0.076201285 * Math.Pow(x, 10) + 0.123893204 * Math.Pow(x, 11) - 0.029201193 * Math.Pow(x, 12)
-                    - 0.091173542 * Math.Pow(x, 13) + 0.001317696 * Math.Pow(x, 14) + 0.026025526 * Math.Pow(x, 15);
-                return new Tuple<double, CalibrationRepository.ResultStatus>(273.16 * res - 273.15, CalibrationRepository.ResultStatus.OK);
-            }
-            else
-            {
-                dW = B7 * Math.Pow(W - 1, 2) + C7 * Math.Pow(W - 1, 3) + A7 * Math.Pow(W - 1, 1);
-                var x = (W - dW - 2.64) / 1.64;
-                return new Tuple<double, CalibrationRepository.ResultStatus>(439.932854 + 472.418020 * x + 37.684494 * Math.Pow(x, 2) + 7.472018 * Math.Pow(x, 3)
-                    + 2.920828 * Math.Pow(x, 4) + 0.005184 * Math.Pow(x, 5) - 0.963864 * Math.Pow(x, 6)
-                    - 0.188732 * Math.Pow(x, 7) + 0.191203 * Math.Pow(x, 8) + 0.049025 * Math.Pow(x, 9), CalibrationRepository.ResultStatus.OK);
-            }
+            // MBA-1012: the arithmetic lives in CorrectionMath, shared with the session journal's feed.
+            // MBA-831 (review of #63): a NaN result is WrongValue, not an OK reading.
+            var result = CorrectionMath.ResistanceToCelsiusIts90(value, coefficients);
+            return new Tuple<double, CalibrationRepository.ResultStatus>(result.Item1, (CalibrationRepository.ResultStatus)(int)result.Item2);
         }
 
         public Tuple<double, CalibrationRepository.ResultStatus> CalcConversionUnits(double value, ConversionUnits source, ConversionUnits destination, string ID)

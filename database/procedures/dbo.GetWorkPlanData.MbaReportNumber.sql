@@ -17,6 +17,22 @@
 --      confirmed whose assignment fell in the last week, so an older order still on the road does
 --      not disappear. 708 rows -> 467 on STAGE. Scheduling is manual and most orders carry no
 --      assignment at all, which is expected - those match on the first leg alone.
+--   3. MBA-1026: every sort ends with wp.OrderWorkPlanId (the primary key), in the requested
+--      direction, so OFFSET/FETCH paging is deterministic. The work assignment screen now opens on
+--      WorkPlanOpenDate DESC, and that column is a date with no time: on STAGE 1,959 rows share
+--      120 dates, up to 39 orders on one day, with a 50-row page. Without a unique last key, the
+--      order inside a day is undefined and a row can repeat on, or vanish from, the next page.
+--      A NULL or blank @OrderBy now means OrderWorkPlanId (the parameter default) instead of
+--      building "ORDER BY  OFFSET", which failed. On STAGE since 2026-11-22; NOT on PROD yet.
+--   4. MBA-885: the "קוד לקוח" filter (@ClientCode, and @ClientId read as a code) returns the
+--      orders of every active customer with that code, not of one picked by TOP (1). See the
+--      customer filter block at the top of the body.
+--   5. MBA-1046: the work diary (@Page = 'external-orders' with a date range) lists an order
+--      when it has a live car day in the week and a live calibrator on that car-day, or on
+--      the order with no car yet. It used to require the calibrator's date to equal the car's
+--      date and counted deleted calibrator rows, so LA26104798 (calibrator 08.11, car 11.11)
+--      never showed. Its PlacementDate is the first car day inside the week. See the filter
+--      block and #CarsAndPlacement.
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -94,25 +110,43 @@ BEGIN
 	   different company ('פינקלמן') with no work plans - so filtering by the typed code
 	   against CustomerId silently returned an empty screen.
 	   @ClientCode is the correct input. @ClientId is kept for back-compat and is resolved
-	   as a CODE first (that is what the UI sends today), falling back to a real CustomerId.
+	   as a CODE first, falling back to a real CustomerId.
+
+	   MBA-885: a code resolves to EVERY active customer carrying it, not to one of them.
+	   CustomerCode is not unique: on STAGE 30 codes are shared by two non-deleted customers
+	   each (60 rows; e.g. T000070 = CustomerId 4702 and 11042). The previous TOP (1) with no
+	   ORDER BY kept one of the two at random, so the screen showed one company's orders and
+	   could show the other's on the next call. None of those 60 customers has a work plan on
+	   STAGE yet, so this changes no result today. The ids go into #ClientCustomerIds and are
+	   joined like the other id filters, so the typed code is never spliced into @sql.
 	   --------------------------------------------------------------------------------- */
-	DECLARE @ResolvedCustomerId INT = NULL;
+	-- A blank or padded code is no filter / the trimmed code, not "no customer has code ''".
+	SET @ClientCode = NULLIF(LTRIM(RTRIM(@ClientCode)), N'');
+
+	DROP TABLE IF EXISTS #ClientCustomerIds;
+	CREATE TABLE #ClientCustomerIds (CustomerId INT NOT NULL PRIMARY KEY);
+	DECLARE @FilterByClient BIT = IIF(@ClientCode IS NOT NULL OR @ClientId IS NOT NULL, 1, 0);
 
 	IF @ClientCode IS NOT NULL
 	BEGIN
-		SELECT TOP (1) @ResolvedCustomerId = c.CustomerId
+		INSERT INTO #ClientCustomerIds (CustomerId)
+		SELECT DISTINCT c.CustomerId
 		FROM dbo.Customers AS c
 		WHERE c.CustomerCode = @ClientCode AND ISNULL(c.IsDeleted, 0) = 0;
-
-		IF @ResolvedCustomerId IS NULL SET @ResolvedCustomerId = -1;  -- unknown code -> no rows
+		-- unknown code -> #ClientCustomerIds stays empty -> the JOIN returns no rows
 	END
 	ELSE IF @ClientId IS NOT NULL
 	BEGIN
-		SELECT TOP (1) @ResolvedCustomerId = c.CustomerId
+		INSERT INTO #ClientCustomerIds (CustomerId)
+		SELECT DISTINCT c.CustomerId
 		FROM dbo.Customers AS c
 		WHERE c.CustomerCode = CAST(@ClientId AS NVARCHAR(20)) AND ISNULL(c.IsDeleted, 0) = 0;
 
-		IF @ResolvedCustomerId IS NULL SET @ResolvedCustomerId = @ClientId;  -- treat as a real CustomerId
+		-- no such code -> treat it as a real CustomerId, with the same IsDeleted rule as the code lookup
+		IF NOT EXISTS (SELECT 1 FROM #ClientCustomerIds)
+			INSERT INTO #ClientCustomerIds (CustomerId)
+			SELECT c.CustomerId FROM dbo.Customers AS c
+			WHERE c.CustomerId = @ClientId AND ISNULL(c.IsDeleted, 0) = 0;
 	END
 
 	DECLARE @LoggedInUserId INT = 0
@@ -177,6 +211,18 @@ BEGIN
 	--ExpectedReturnDate|ActualReturnDate
 	--|Location|WorkPlanOpenDate|Cars|Calibrators|EquipmentNames|Notes|MainCategory|CalibDate|ClientConfirmationStatus', 1;
 
+	/* MBA-1026: a unique last sort key, so a page boundary inside a run of equal values is stable.
+	   Captured here, before the blocks below rewrite @OrderBy and set @OrderByAsc to NULL.
+	   Left out when the caller already sorts by the key: SQL Server rejects the same column twice
+	   in one ORDER BY (Msg 169). Brackets are stripped before the alias, so [wp].[OrderWorkPlanId]
+	   is recognised too. */
+	SET @OrderBy = ISNULL(NULLIF(LTRIM(RTRIM(@OrderBy)), N''), N'OrderWorkPlanId')
+	DECLARE @TieBreak NVARCHAR(100) =
+		CASE WHEN REPLACE(REPLACE(REPLACE(@OrderBy, N'[', N''), N']', N''), N'wp.', N'') = N'OrderWorkPlanId'
+		     THEN N''
+		     ELSE CONCAT(N', wp.[OrderWorkPlanId]', CASE WHEN @OrderByAsc = 0 THEN N' DESC' ELSE N' ASC' END)
+		END
+
 	/* MBA-902: the sparse CRM columns. Sorting one of them ascending put every empty row first, so
 	   the screen opened on nothing but dashes even though values exist further down - 6 of 38 rows
 	   carry a report number and 11 carry the return dates. Rows that HAVE a value now always come
@@ -227,14 +273,35 @@ BEGIN
 			DROP TABLE IF EXISTS #FilterExternalOrdersForCalibrator
 			CREATE TABLE #FilterExternalOrdersForCalibrator
 			(
-			[OrderWorkPlanId] INT
+			[OrderWorkPlanId] INT,
+			[FirstCarDay] DATE   -- MBA-1046: the first car-day in the range that qualified the order
 			)
-			INSERT #FilterExternalOrdersForCalibrator([OrderWorkPlanId])
-			SELECT DISTINCT cal.OrderWorkPlanId 
-			FROM [dbo].[CalibratorsToWorkPlan] as cal
-			JOIN [dbo].[CarsToOrder] as c ON cal.OrderWorkPlanId = c.OrderWorkPlanId AND cal.AssigmentDate = c.AssignDate AND c.IsDeleted = 0
-			WHERE (cal.CalibratorId = @LoggedInUserId OR @SourceId IS NULL)
-			AND cal.AssigmentDate >= @DateFrom AND cal.AssigmentDate <=@DateTo
+			/* MBA-1046: the work diary (external calibrations -> work diary) is driven by the CAR day.
+			   An order is in the week when it has a live car day in the range and a live
+			   calibrator row (the logged-in calibrator's, or anyone's for staff) that rides that
+			   car on that day, or is on the order with no car yet and rides no other car that day.
+			   dbo.AssignCalibratorsToOrder writes a
+			   calibrator with the order's start date and no car, and dbo.AssignCarToOrder did
+			   not adopt such a row, so the old rule "calibrator date = car date" dropped the
+			   order whenever the two dates differed (LA26104798: calibrator 08.11, car 11.11).
+			   The old rule also counted soft-deleted calibrator rows. */
+			INSERT #FilterExternalOrdersForCalibrator([OrderWorkPlanId], [FirstCarDay])
+			SELECT c.OrderWorkPlanId, MIN(CAST(c.AssignDate AS DATE))
+			FROM [dbo].[CarsToOrder] as c
+			WHERE c.IsDeleted = 0
+			AND c.AssignDate >= @DateFrom AND c.AssignDate <= @DateTo
+			AND EXISTS (
+				SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as cal
+				WHERE cal.OrderWorkPlanId = c.OrderWorkPlanId
+				AND cal.IsDeleted = 0
+				AND (cal.CalibratorId = @LoggedInUserId OR @SourceId IS NULL)
+				AND ((cal.CarId = c.CarId AND cal.AssigmentDate = c.AssignDate)
+				     /* on the order with no car yet, and not riding another car that day */
+				     OR (cal.CarId IS NULL
+				         AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
+				                         WHERE busy.CalibratorId = cal.CalibratorId AND busy.AssigmentDate = c.AssignDate
+				                           AND busy.CarId IS NOT NULL AND busy.CarId <> c.CarId AND busy.IsDeleted = 0))))
+			GROUP BY c.OrderWorkPlanId
 		END
 
 	DROP TABLE IF EXISTS #AssignedCalibrators
@@ -392,6 +459,23 @@ BEGIN
 		SELECT co.OrderWorkPlanId, STRING_AGG(CAST(co.CarId as NVARCHAR(MAX)),','), CONVERT(NVARCHAR(19), MIN(co.AssignDate), 120)
 		FROM [dbo].[CarsToOrder] as co 
 		WHERE co.IsDeleted = 0 AND co.[AssignDate] >= @DateFrom AND co.[AssignDate] <= @DateTo
+		GROUP BY co.OrderWorkPlanId;
+	END
+	ELSE IF @DateFrom IS NOT NULL AND @DateTo IS NOT NULL AND @Page = N'external-orders'
+	BEGIN
+		/* MBA-1046: the work diary files an order under PlacementDate, so for a multi-day order
+		   it must be the first car day INSIDE the week, not the order's first day overall: an
+		   order running 11.11 and 18.11 was in the week of 18.11 but placed on 11.11, outside
+		   the grid. For a calibrator it is the first car-day in the week that THEY are on (the
+		   filter's FirstCarDay), not another car's day. Cars still lists every car of the order. */
+		INSERT INTO #CarsAndPlacement (OrderWorkPlanId, Cars, PlacementDate)
+		SELECT co.OrderWorkPlanId, STRING_AGG(CAST(co.CarId as NVARCHAR(MAX)),','),
+		       CONVERT(NVARCHAR(19), COALESCE(CAST(MIN(f.FirstCarDay) AS DATETIME2(0)),
+		                                      MIN(CASE WHEN co.[AssignDate] >= @DateFrom AND co.[AssignDate] <= @DateTo THEN co.AssignDate END),
+		                                      MIN(co.AssignDate)), 120)
+		FROM [dbo].[CarsToOrder] as co
+		LEFT JOIN #FilterExternalOrdersForCalibrator as f ON f.OrderWorkPlanId = co.OrderWorkPlanId
+		WHERE co.IsDeleted = 0
 		GROUP BY co.OrderWorkPlanId;
 	END
 	ELSE
@@ -562,6 +646,7 @@ CONCAT(
 	,IIF(@EquipmentIds IS NOT NULL,' JOIN #EquipmentId as eid ON wp.OrderWorkPlanId = eid.OrderWorkPlanId ',' ')
 	,IIF(@CarsIds IS NOT NULL,' JOIN #CarsIds as cid ON wp.OrderWorkPlanId = cid.OrderWorkPlanId ',' ')
 	,IIF(@OrderNumber IS NOT NULL,' JOIN #OrderNumbers as ordnf ON wp.OrderWorkPlanId = ordnf.OrderWorkPlanId ',' ')
+	,IIF(@FilterByClient = 1,' JOIN #ClientCustomerIds as ccid ON wp.CustomerId = ccid.CustomerId ',' ')
 	,'JOIN [dbo].[OrderDetails] as od ON wp.OrderWorkPlanId = od.OrderWorkPlanId
 	  LEFT JOIN [dbo].[OrderDetailsItems] as itm ON itm.OrderDetailId = od.OrderDetailId
 	  LEFT JOIN [dbo].[Customers] as c ON wp.[CustomerId] = c.[CustomerId]
@@ -598,7 +683,6 @@ CONCAT(
 	,CASE WHEN @LoggedInUserEmail IS NOT NULL AND @SourceId IS NOT NULL THEN ' AND wp.SourceId = '+CAST(@SourceId AS NVARCHAR(50))  ELSE ' ' END
 	,CASE WHEN @ExcludeRejectedOrders = 1 THEN ' AND COALESCE(wp.ClientConfirmationStatusId,0) NOT IN ('+@ClientConfirmationStatus+') 'ELSE ' ' END
 	,CASE WHEN @ClientName IS NOT NULL THEN ' AND c.CustomerName LIKE N''%'+ @ClientName +'%'' 'ELSE ' ' END
-	,CASE WHEN @ResolvedCustomerId IS NOT NULL THEN ' AND wp.CustomerId = '+ CAST(@ResolvedCustomerId AS NVARCHAR(20)) +' 'ELSE ' ' END
 --	,CASE WHEN @Date IS NOT NULL AND  @Date > '1900-01-01' THEN ' AND wp.AssigmentDate = '''+CAST(@Date as NVARCHAR(MAX)) +''' 'ELSE ' ' END
 	,CASE WHEN @Location  IS NOT NULL THEN ' AND IIF(css.CustomerSiteId IS NOT NULL,CONCAT_WS('', '',css.CustomerSiteAddress,css.CustomerSiteState,css.CustomerSiteZIP), CONCAT_WS('', '',c.CustomerAddress, c.CustomerCity)) LIKE N''%'+@Location +'%'' 'ELSE ' ' END
 	,CASE WHEN @ProductType IS NOT NULL THEN ' AND od.PartName LIKE N''%'+ @ProductType +'%'' 'ELSE ' ' END
@@ -652,7 +736,7 @@ CONCAT(
 	sp.StatusDescriptionHEB, 
 	wp.[IsCancelled],
 	wp.OrderSourceId '
-  ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
+  ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , @TieBreak , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
 PRINT LEN(@sql)
 PRINT CAST(@sql as VARCHAR(MAX))
 EXEC (@sql)

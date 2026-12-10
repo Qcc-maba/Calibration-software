@@ -187,6 +187,18 @@ namespace Maba.VCT.Core.Device
                 Libs.Trace.Tracer.Info("[WS] SensorsAssociation: DeviceID={0}, LoggerID={1}, BatchID={2}, Units={3}, Resolution={4}",
                     AssociatedDeviceId, AssociatedLoggerId, AssociatedBatchId, AssociatedUnits, AssociatedResolution);
 
+                // MBA-1007: this sensor compensates its channels. Recorded before the channel list is
+                // applied, so a re-init that the list triggers already sees it. Replaced or added exactly
+                // as the channels and their labels are below.
+                var masters = HardwareBL_Settings.Read().SetWebSocketChannelMasters(association.LoggerId,
+                    association.BatchChannels, association.DeviceId,
+                    replace: !string.IsNullOrEmpty(association.BatchChannels) && !HasConfiguredLogger(association.LoggerId));
+                if (masters != null)
+                    Libs.Trace.Tracer.Info("[WS->HW] Compensation from SensorsAssociation: {0}", masters);
+                else if (HardwareBL_Settings.IsWebSocketConfigHeld(association.LoggerId))
+                    Libs.Trace.Tracer.Info("[WS->HW] Compensation sensor {0} for logger '{1}' held until the logger is identified (MBA-1007).",
+                        association.DeviceId, association.LoggerId);
+
                 // MBA-485: the sensor association also carries the channel list — apply it live.
                 if (!string.IsNullOrEmpty(association.BatchChannels))
                 {
@@ -238,6 +250,12 @@ namespace Maba.VCT.Core.Device
                     // its old channels.
                     ClearChannelLabels(cfg.LoggerId, cfg.BatchChannels);
                     MarkLoggerConfigured(cfg.LoggerId);
+
+                    // MBA-1007 (review of #41): and the sensor each channel was compensated with, for the
+                    // same reason - keeping the last one, which the cleared channels are labelled with.
+                    var clearedMasters = settings.ClearWebSocketChannelMasters(cfg.LoggerId);
+                    if (clearedMasters != null)
+                        Libs.Trace.Tracer.Info("[WS->HW] {0}", clearedMasters);
 
                     var summary = settings.ApplyWebSocketConfig(cfg.LoggerId, cfg.Rate, cfg.Interval, cfg.BatchChannels);
                     if (summary != null)
@@ -386,9 +404,112 @@ namespace Maba.VCT.Core.Device
         {
             if (!string.IsNullOrEmpty(e.DataString))
             {
+                if (TryHandleEnvelope(e.DataString)) return;
                 ProtocolParser.OnData(e.DataString);
             }
         }
+
+        #region MBA-1012 JSON envelope and journal subscription
+
+        /// <summary>Handles a JSON-envelope message (<c>{"op": ...}</c>) from this client. Set by ServerCore.</summary>
+        internal Action<WebSocketDeviceHost, Newtonsoft.Json.Linq.JObject> EnvelopeHandler { get; set; }
+
+        /// <summary>
+        /// MBA-1012: when this connection opened (SessionJournal.HoldStamp). From then on it gets the plain
+        /// broadcast, held scans included, so the feed does not send it a held scan broadcast after this.
+        /// </summary>
+        internal long ConnectedAt { get; } = Journal.SessionJournal.HoldStamp();
+
+        private readonly object _subscriptionLock = new object();
+        private IDisposable _journalSubscription;
+        private string _feedSession;
+        private long _feedStartSeq;
+
+        /// <summary>
+        /// This client is fed from the session journal (it sent Subscribe and VCT has a journal): its
+        /// readings come from there, and the plain broadcast skips readings that are in the journal.
+        /// </summary>
+        public bool JournalSubscribed
+        {
+            get { lock (_subscriptionLock) { return _journalSubscription != null; } }
+        }
+
+        /// <summary>
+        /// Replaces this client's journal subscription (null ends it). <paramref name="session"/> and
+        /// <paramref name="startSeq"/> are where its feed starts: it sends everything after that seq.
+        /// </summary>
+        internal void SetJournalSubscription(IDisposable subscription, string session = null, long startSeq = 0, bool disposePrevious = true)
+        {
+            IDisposable previous;
+            lock (_subscriptionLock)
+            {
+                previous = _journalSubscription;
+                _journalSubscription = subscription;
+                _feedSession = session;
+                _feedStartSeq = startSeq;
+            }
+            try
+            {
+                if (disposePrevious) previous?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal feed] #{0} ending a subscription: {1}", SN, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Whether this client's journal feed sends the reading in <paramref name="packet"/>, so the plain
+        /// broadcast must not: it is subscribed, the reading is in the journal (or held for it), and it
+        /// comes after the point the feed started from. A reading at or before that point the feed will
+        /// never send - it was written before the subscription - so it goes out the old way, once.
+        /// </summary>
+        internal bool FeedSends(Common.HardwarePacket packet)
+        {
+            if (packet == null || !packet.InJournal) return false;
+            lock (_subscriptionLock)
+            {
+                if (_journalSubscription == null) return false;
+                if (packet.JournalSeq == 0) return true; // held: written later, after any start point
+                if (!string.Equals(packet.JournalSession, _feedSession, StringComparison.Ordinal)) return true; // a session the feed restarts at 0
+                return packet.JournalSeq > _feedStartSeq;
+            }
+        }
+
+        /// <summary>
+        /// New commands use a JSON envelope: an object with a string <c>op</c> and no <c>CMD</c>. The
+        /// web app already sends some CMD messages JSON-shaped (<c>{"CMD":"Status",...}</c>), so a
+        /// leading brace alone is not enough - those, and anything that is not JSON, go to the old
+        /// parser unchanged. True when the message was an envelope (handled or not).
+        /// </summary>
+        internal bool TryHandleEnvelope(string text)
+        {
+            var trimmed = text.TrimStart();
+            if (!trimmed.StartsWith("{", StringComparison.Ordinal)) return false;
+
+            Newtonsoft.Json.Linq.JObject message;
+            try
+            {
+                message = Newtonsoft.Json.Linq.JObject.Parse(trimmed);
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                return false;
+            }
+            if (message.Property("CMD", StringComparison.OrdinalIgnoreCase) != null) return false;
+            if (message["op"] == null || message["op"].Type != Newtonsoft.Json.Linq.JTokenType.String) return false;
+
+            var handler = EnvelopeHandler;
+            if (handler == null)
+            {
+                Libs.Trace.Tracer.Info("[WS RX] #{0} envelope '{1}' with no handler - ignored", SN, (string)message["op"]);
+                return true;
+            }
+            handler(this, message);
+            return true;
+        }
+
+        #endregion
 
 
         public void SendPacket(Common.IPacket p)

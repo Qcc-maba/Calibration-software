@@ -14,6 +14,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
     {
         #region CONSTANTS
 
+        /// <summary>MBA-1012 PR 4: reads back the scans stored in the logger before the init resets it.</summary>
+        public const int STATE_MACHINE__ReadBack = 0;
         public const int STATE_MACHINE__InitSystem = 1;
         public const int STATE_MACHINE__Date_Sync = 2;
         public const int STATE_MACHINE__Rate = 3;
@@ -37,6 +39,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
 
 
+        public CommonBL.SingleState StateMachine_ReadBack { get; private set; }
         public CommonBL.SingleState StateMachine_InitSystem { get; private set; }
         public CommonBL.SingleState StateMachine_DateSync { get; private set; }
         public CommonBL.SingleState StateMachine_Rate { get; private set; }
@@ -135,6 +138,43 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// </para>
         /// </summary>
         private readonly HashSet<int> _disconnectedChannels = new HashSet<int>();
+
+        /*  MBA-1007: loading the certificate of a sensor the app associates mid-run, without a re-init.
+            Every init loads them all before the first scan; these cover what happens between inits.
+
+            - A missing certificate is loaded in the background, never on the poll thread (review of #41):
+              a load is two queries of up to 30 s each, and a poll stalled that long lets the 60 s data
+              watchdog reset a working logger. Until it arrives, that sensor's channels are not sent.
+            - "No certificate on file" is an answer (CalibrationRepository.IsKnownToHaveNoCorrections) and is
+              not asked again until the next init. A failed read is not an answer: it is retried, at most
+              every CertificateRetryInterval. Before, a single timeout during Confirm dropped that sensor's
+              channels for the whole run.
+            - Loads are serialised (_certificateLoadLock), so an init and a background load never fetch the
+              same certificate at once.
+            - Each sensor's channels held back are logged once per init, not per channel per scan - three
+              channels at a 2 s rate were about 130,000 identical lines a day.
+            - MBA-1008: the operator is told too, with a CorrectionUnavailable alert per held-back channel,
+              only once the reason is settled (the database answered "none", or a read failed); a load still
+              running is not alerted, it usually succeeds. Once per sensor and reason (review of #42): a failed
+              read that turns into "none on file" is alerted again, since it asks the operator for something
+              else. Kept across re-inits - recovery and reconnects re-init without the operator, and each
+              used to repeat the toasts - and cleared by an association, which the app sends on every
+              Confirm and whenever its graph loads, so a reloaded page is told again. Also cleared when the
+              sensor's certificate loads (background load or init): its readings flow again, so holding them
+              back later is news.
+
+            Guarded by _certificateLock; nothing marks a sensor before its load has been attempted, so a scan
+            racing a re-init cannot find a sensor "looked up" that was never loaded.  */
+        private readonly object _certificateLock = new object();
+        private readonly object _certificateLoadLock = new object();
+        private readonly HashSet<string> _certificatesLoading = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _certificateRetryUtc = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _certificatesReported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Per sensor, the reason last alerted: true for "none on file", false for a failed read.</summary>
+        private readonly Dictionary<string, bool> _certificatesAlerted = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>How soon a certificate whose load failed is tried again.</summary>
+        internal static readonly TimeSpan CertificateRetryInterval = TimeSpan.FromSeconds(30);
         #endregion
 
         #region ctor
@@ -143,6 +183,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             HC = new HydraCalculations(new ComServerBL.Hydra2.DAL.Calibration.CalibrationRepository());
             settings = parent.DeviceSettings;
+            settings.Hydra2type.ChannelMastersChanged += OnChannelMastersChanged;
         }
 
         #endregion
@@ -216,7 +257,46 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
             ForgetChannelsNoLongerScanned();
 
-            HC.Init(settings.Hydra2type.Masters).GetAwaiter().GetResult();
+            // MBA-1007: the operator's sensors as well as the file's master - the readings are
+            // compensated with the sensor associated with each channel.
+            var certificates = (settings.Hydra2type.Masters ?? new List<string>())
+                .Concat((settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty).AllMasters())
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            lock (_certificateLock)
+            {
+                _certificateRetryUtc.Clear();
+                _certificatesReported.Clear();
+                // _certificatesAlerted is kept: a re-init alone does not change what the operator was told
+            }
+            lock (_certificateLoadLock)
+            {
+                HC.Init(certificates).GetAwaiter().GetResult();
+            }
+            lock (_certificateLock)
+            {
+                // ...but a certificate that loaded did: its channels flow again, and holding them back later is news
+                foreach (var sensor in certificates.Where(HC.HasCorrectionValues))
+                {
+                    _certificatesAlerted.Remove(sensor);
+                }
+            }
+
+            // MBA-1012: the new clock epoch and configuration are journaled just before *RST
+            // (StartJournalEpoch), not here: the scans still stored in the logger are read back first
+            // (StateWork__ReadBack), and they belong to the configuration and clock they were recorded
+            // under. When VCT starts, HW_Device is also still null here, so nothing was journaled then.
+            _initCertificates = certificates;
+            // A read-back of the init this one replaces is retired with it; the watchdog judges again.
+            HW_Device?.EndReadBack();
+
+            if (this.StateMachine_ReadBack == null)
+            {
+                this.StateMachine_ReadBack = new CommonBL.SingleState(STATE_MACHINE__ReadBack, "Read back")
+                {
+                    Action_DoWork = StateWork__ReadBack,
+                    DefaultTimeOut = ReadBackTimeout
+                };
+            }
 
             if (this.StateMachine_InitSystem == null)
             {
@@ -260,6 +340,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             }
 
 
+            this.StateMachine_ReadBack.IsActive = true;
             this.StateMachine_InitSystem.IsActive = true;
             this.StateMachine_DateSync.IsActive = true;
             this.StateMachine_Rate.IsActive = true;
@@ -269,6 +350,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
             var states = new CommonBL.SingleState[]
             {
+                this.StateMachine_ReadBack,
                 this.StateMachine_InitSystem,
                 this.StateMachine_DateSync,
                 this.StateMachine_Rate,
@@ -335,6 +417,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             switch (singleState.CurrentStep)
             {
                 case 0:
+                    StartJournalEpoch();
                     req.Packet = Common.HydraProtocolHelper.Build_ResetPacket(true);
                     HW_Device.Reset(req, AdvanceWhenAnswered(singleState, "*RST"));
                     return CommonBL.SingleState.StepWorkResponses.Wait4Work;
@@ -441,8 +524,16 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
             _loggerClockReadSucceeded = true;
             var measured = MeasureLoggerClockOffset(pcNow, loggerClock);
+            var previous = _loggerClockOffset;
             var adopted = ChooseLoggerClockOffset(_loggerClockOffset, measured);
             _loggerClockOffset = adopted;
+
+            // MBA-1012: the journal keeps logger times as read and the offset beside them.
+            // The epoch was started by the init (OnCreateStates); a first or changed offset joins it.
+            if (previous != adopted)
+            {
+                HW_Device?.JournalClockOffset(adopted.TotalSeconds, pcNow, false);
+            }
 
             Libs.Trace.Tracer.Info("[HYDRA Clock] Logger {0:HH:mm:ss}, PC {1:HH:mm:ss.fff}: measured offset {2:F1}s, using {3:F1}s",
                 loggerClock, pcNow, measured.TotalSeconds, adopted.TotalSeconds);
@@ -526,6 +617,10 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             switch (singleState.CurrentStep)
             {
                 case 0:
+                    // MBA-1012: the list programmed now is what the logger scans until the next init,
+                    // whatever reaches the settings meanwhile; the journal maps each scan with it.
+                    _journalChannels = settings.Hydra2type.Channels.ToList();
+                    JournalScanConfigNow();
                     _initChannelsPending = settings.Hydra2type.Channels.Count;
                     Libs.Trace.Tracer.Info("[HYDRA InitChannels] Queuing FUNC for {0} channels, waiting for all callbacks...", _initChannelsPending);
                     for (var i = 0; i < settings.Hydra2type.Channels.Count; i++)
@@ -588,6 +683,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// What "stop scan" sends, in order: <c>SCAN 0</c> stops the scan timer, <c>LOG_CLR</c> drops
         /// the scans still stored, <c>*RST</c> resets the logger. The sequence that stopped the logger
         /// cleanly on the bench. Each waits for the previous reply, so they never overlap on the line.
+        /// MBA-1012 PR 4: between <c>SCAN 0</c> and <c>LOG_CLR</c> the scans still stored are read
+        /// back into the journal (<see cref="ReadBackStoredScans"/>), so a stop loses none of them.
         /// </summary>
         internal static readonly string[] StopCommands = { "SCAN 0", "LOG_CLR", "*RST" };
 
@@ -675,6 +772,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                     Libs.Trace.Tracer.Info("[HYDRA Stop] {0} was not acknowledged{1}; carrying on",
                         StopCommands[index], res != null && res.Expired ? " (no reply in time)" : "");
                     unacknowledged.Add(StopCommands[index]);
+                }
+                if (index == 0)
+                {
+                    // The scan timer is stopped: what the logger holds now is all it will hold. Once the
+                    // read-back has settled the memory - cleared it, or left in it on purpose what it could
+                    // not read - the stop's own LOG_CLR is not sent; it goes out only when no read-back ran.
+                    ReadBackStoredScans("stop", generation, false, settled => SendStopCommand(settled ? 2 : 1, generation, unacknowledged));
+                    return;
                 }
                 SendStopCommand(index + 1, generation, unacknowledged);
             };
@@ -939,6 +1044,459 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             return entries.OrderBy(e => e.LogDate).ToList();
         }
 
+        #region MBA-1012 stored scans (PR 4)
+
+        /*  The 2625A keeps every scan in its own memory (up to 2047) until LOG_CLR. The polling loop
+            reads and clears them as they come, but every init (*RST ... LOG_CLR) and every stop
+            (SCAN 0 / LOG_CLR / *RST) used to wipe what had not been read yet: the scans taken while
+            VCT was restarting, while the link was down, or since the last poll. Those are read back
+            into the journal first - under the configuration and clock epoch they were recorded in, so
+            the journal's own duplicate check (same epoch, logger time not newer) skips the ones it
+            already has - and the memory is cleared only when every one of them was read. */
+
+        /// <summary>Longest an init waits for the read-back: a full memory, 2047 scans, read one by one.</summary>
+        internal static readonly TimeSpan ReadBackTimeout = TimeSpan.FromMinutes(15);
+
+        /// <summary>The certificates this init corrects with, journaled with its configuration (<see cref="StartJournalEpoch"/>).</summary>
+        private List<string> _initCertificates;
+
+        /// <summary>
+        /// The polling generation whose init has journaled its new epoch. A read-back of that generation
+        /// that finishes after it (its state timed out and the init went on) writes and clears nothing:
+        /// its scans would land in the new epoch and configuration. Read and set under
+        /// <see cref="_readBackLock"/>.
+        /// </summary>
+        private int _epochGeneration = -1;
+
+        /// <summary>
+        /// Held by <see cref="StartJournalEpoch"/> and by the read-back while it writes and clears, so the
+        /// new epoch never starts half way through the scans read back. Taken before the host's journal
+        /// lock, never inside it.
+        /// </summary>
+        private readonly object _readBackLock = new object();
+
+        /// <summary>One read-back in progress.</summary>
+        private sealed class ReadBackRun
+        {
+            public string Why;
+            public int Generation;
+            public int Stored;
+            public readonly List<LogsResponse> Entries = new List<LogsResponse>();
+            public readonly HashSet<int> Retried = new HashSet<int>();
+            /// <summary>Indexes still unusable after their retry; asked once more after the last one.</summary>
+            public List<int> Failed = new List<int>();
+            /// <summary>The pass that asks again for <see cref="Failed"/>, once the others are in.</summary>
+            public Queue<int> FinalPass;
+            public Action<bool> Done;
+        }
+
+        /// <summary>
+        /// The init's first state. After a VCT restart, a logger the operator stopped is kept stopped
+        /// (the tick carries out the stop, which reads back and halts this state machine); otherwise
+        /// what the logger holds is read back before the init resets it.
+        /// </summary>
+        private CommonBL.SingleState.StepWorkResponses StateWork__ReadBack(CommonBL.SingleState singleState)
+        {
+            switch (singleState.CurrentStep)
+            {
+                case 0:
+                    if (HW_Device != null && HW_Device.ResumeJournaledStop())
+                    {
+                        return CommonBL.SingleState.StepWorkResponses.Wait4Work;
+                    }
+                    var step = singleState.CurrentStep;
+                    var generation = System.Threading.Volatile.Read(ref _pollGeneration);
+                    ReadBackStoredScans("init", generation, true, _ =>
+                    {
+                        if (IsStalePoll(generation, "the read-back")) return;
+                        singleState.NextStepFrom(step);
+                    });
+                    return CommonBL.SingleState.StepWorkResponses.Wait4Work;
+            }
+            return CommonBL.SingleState.StepWorkResponses.StateFinished;
+        }
+
+        /// <summary>
+        /// MBA-1012: the init about to run sets the logger clock, so a new clock epoch starts here - not
+        /// at the first clock read, which may fail: the first scans after the init carry logger times up
+        /// to 59 s older than the last ones journaled, and in the old epoch they would be dropped as
+        /// duplicates while the app was shown them. The offset follows when measured. Just before *RST,
+        /// after the read-back, so the scans read back stay in the epoch they were recorded in.
+        /// </summary>
+        private void StartJournalEpoch()
+        {
+            lock (_readBackLock)
+            {
+                _epochGeneration = System.Threading.Volatile.Read(ref _pollGeneration);
+                HW_Device?.JournalClockOffset(null, DateTime.Now, true);
+                _journalChannels = (settings.Hydra2type.Channels ?? new List<int>()).ToList();
+                JournalConfiguration(_initCertificates ?? new List<string>());
+                // A logger this init goes on to scan is scanning, whatever the session says.
+                HW_Device?.JournalScanStartedIfMarkedStopped("set up and scanning again");
+            }
+        }
+
+        /// <summary>
+        /// [SCAN 0,] FORMAT 1, LOG_COUNT?, LOGGED? 1..n one after the other, journal them, LOG_CLR - then
+        /// <paramref name="done"/>. <c>SCAN 0</c> first for an init, so nothing new is stored while the
+        /// scans are read (the stop has sent its own). <c>FORMAT 1</c>: a logger power-cycled while VCT
+        /// was away answers in its default format, which the reply parser does not read. The data
+        /// watchdog leaves the device alone meanwhile (<see cref="HardwareDeviceHost.BeginReadBack"/>).
+        /// Every step stops when <paramref name="generation"/> is retired (a re-init or a stop came
+        /// meanwhile, and that one reads back again).
+        /// <paramref name="done"/> gets true when the read-back settled the memory - read and cleared,
+        /// empty, or left in the logger because something could not be read or written (see
+        /// <see cref="JournalStoredScans"/> for what then becomes of it) - and false when it could not run
+        /// at all (no link).
+        /// </summary>
+        internal void ReadBackStoredScans(string why, int generation, bool stopScanFirst, Action<bool> done)
+        {
+            if (HW_Device == null || !HW_Device.IsConnected)
+            {
+                done(false);
+                return;
+            }
+
+            HW_Device.BeginReadBack(DateTime.UtcNow + ReadBackTimeout);
+            var run = new ReadBackRun
+            {
+                Why = why,
+                Generation = generation,
+                Done = settled =>
+                {
+                    HW_Device?.EndReadBack();
+                    done(settled);
+                },
+            };
+
+            Action format = () =>
+            {
+                var req = new InitSystemRequest();
+                req.Packet = HydraProtocolHelper.Build_SetFormatPacket();
+                HW_Device.Format(req, _ =>
+                {
+                    if (IsStalePoll(generation, "read-back FORMAT")) return;
+                    var count = new LogsRequest(LogsRequest.LogCommands.LogCount);
+                    count.Packet = HydraProtocolHelper.Build_LogCountPacket();
+                    HW_Device.GetLogs(count, r => OnStoredScanCount(r, run));
+                });
+            };
+
+            if (!stopScanFirst)
+            {
+                format();
+                return;
+            }
+            var stop = new LogsRequest(LogsRequest.LogCommands.StopScan);
+            stop.Packet = HydraProtocolHelper.Build_ScanLogsPacket(stop);
+            HW_Device.GetLogs(stop, _ =>
+            {
+                if (IsStalePoll(generation, "read-back SCAN 0")) return;
+                format();
+            });
+        }
+
+        private void OnStoredScanCount(LogsResponse response, ReadBackRun run)
+        {
+            if (IsStalePoll(run.Generation, "read-back LOG_COUNT?")) return;
+            if (response == null || !response.Result)
+            {
+                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_COUNT? got no answer; whatever the logger holds is left in it", run.Why);
+                run.Done(true);
+                return;
+            }
+
+            run.Stored = response.LogCount;
+            if (run.Stored <= 0)
+            {
+                run.Done(true);
+                return;
+            }
+
+            Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the logger holds {1} scan(s); reading them back", run.Why, run.Stored);
+            ReadStoredScan(run, 1);
+        }
+
+        /// <summary>
+        /// <c>LOGGED? index</c>, the next one only once it is answered, so a retired read-back leaves no
+        /// pile of requests in the queue. A reply that cannot be used is asked for again at once, and an
+        /// index still unusable then is asked for a last time after all the others, when a passing
+        /// disturbance on the line has had time to clear.
+        /// </summary>
+        private void ReadStoredScan(ReadBackRun run, int index)
+        {
+            var req = new LogsRequest(LogsRequest.LogCommands.GetLogs);
+            req.Packet = HydraProtocolHelper.Build_GetChannelLogPacket(index);
+            HW_Device.GetLogs(req, entry =>
+            {
+                if (IsStalePoll(run.Generation, "read-back LOGGED?")) return;
+                if (IsUsableStoredScan(entry))
+                {
+                    run.Entries.Add(entry);
+                }
+                else if (run.FinalPass == null && run.Retried.Add(index))
+                {
+                    ReadStoredScan(run, index);
+                    return;
+                }
+                else if (run.FinalPass == null)
+                {
+                    run.Failed.Add(index);
+                }
+
+                if (run.FinalPass == null && index < run.Stored)
+                {
+                    ReadStoredScan(run, index + 1);
+                    return;
+                }
+                if (run.FinalPass == null && run.Failed.Count > 0)
+                {
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) asking once more for {1} stored scan(s) that could not be read", run.Why, run.Failed.Count);
+                    run.FinalPass = new Queue<int>(run.Failed);
+                }
+                if (run.FinalPass != null && run.FinalPass.Count > 0)
+                {
+                    ReadStoredScan(run, run.FinalPass.Dequeue());
+                    return;
+                }
+                JournalStoredScans(run.Entries, run.Stored, run.Why, run.Generation, run.Done);
+            });
+        }
+
+        /// <summary>What happens next to scans a read-back leaves in the logger, for the log line.</summary>
+        private static string WhatBecomesOfScansLeft(string why)
+        {
+            return why == "init"
+                ? "the init clears the logger before its polling loop starts, so they are lost"
+                : "they stay in the logger, and the next Start's read-back tries them again";
+        }
+
+        /// <summary>
+        /// A reply with readings and the logger's own scan time. Without the time a stored scan cannot be
+        /// placed - it would be journaled as "now" and escape the duplicate check - so it counts as
+        /// unreadable.
+        /// </summary>
+        internal static bool IsUsableStoredScan(LogsResponse entry)
+        {
+            return entry != null && entry.Result && entry.Measurements.Count > 0 && entry.LogDate != default(DateTime);
+        }
+
+        /// <summary>
+        /// Writes the scans read back, oldest first, against the channels they were scanned with: the
+        /// ones this BL programmed, or after a VCT restart the ones the open session recorded. Clears the
+        /// logger only when every stored scan was read and none failed to reach the journal; otherwise it
+        /// leaves them. After a stop they then stay in the logger until the next Start's read-back tries
+        /// again. An init, though, clears the memory itself before its polling loop starts (the
+        /// <c>Logs</c> state's <c>LOG_CLR</c>), so there they are lost - counted in the event as
+        /// <c>leftInLogger</c> and logged. Under <see cref="_readBackLock"/>, so the init's new epoch
+        /// cannot start part way through.
+        /// </summary>
+        internal void JournalStoredScans(List<LogsResponse> entries, int stored, string why, int generation, Action<bool> done)
+        {
+            if (IsStalePoll(generation, "read-back journal")) return;
+
+            lock (_readBackLock)
+            {
+                if (_epochGeneration == generation)
+                {
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the init went on before the read-back finished; {1} stored scan(s) not journaled", why, entries.Count);
+                    return;
+                }
+
+                var channels = _journalChannels ?? HW_Device?.JournalProgrammedChannels();
+                var read = OrderByScanTime(entries.Where(IsUsableStoredScan));
+                int unreadable = stored - read.Count;
+                if (channels == null || channels.Count == 0)
+                {
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) the open session has no configuration for this logger; {1} stored scan(s) not journaled - {2}",
+                        why, read.Count, WhatBecomesOfScansLeft(why));
+                    done(true);
+                    return;
+                }
+
+                int written = 0, failed = 0;
+                foreach (var entry in read)
+                {
+                    try
+                    {
+                        ToJournalRow(entry, channels, out var raw, out var flags);
+                        switch (HW_Device.JournalStoredScan(entry.LogDate, raw, flags))
+                        {
+                            case Maba.VCT.Core.Device.HardwareDeviceHost.StoredScanResult.Written: written++; break;
+                            case Maba.VCT.Core.Device.HardwareDeviceHost.StoredScanResult.NotWritten: failed++; break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) a stored scan was not journaled: {1}", why, ex.Message);
+                    }
+                }
+
+                var data = new Newtonsoft.Json.Linq.JObject
+                {
+                    ["reason"] = why,
+                    ["stored"] = stored,
+                    ["read"] = read.Count,
+                    ["written"] = written,
+                    ["unreadable"] = unreadable,
+                };
+                if (unreadable + failed > 0) data["leftInLogger"] = unreadable + failed;
+                if (read.Count > 0)
+                {
+                    data["from"] = read[0].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                    data["to"] = read[read.Count - 1].LogDate.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                }
+                HW_Device.JournalEvent("StoredScansRecovered", data);
+                Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) {1} stored, {2} read, {3} new in the journal, {4} unreadable, {5} not written",
+                    why, stored, read.Count, written, unreadable, failed);
+
+                if (unreadable > 0 || failed > 0)
+                {
+                    Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) not clearing the logger: {1} scan(s) could not be read or written - {2}",
+                        why, unreadable + failed, WhatBecomesOfScansLeft(why));
+                    done(true);
+                    return;
+                }
+
+                var clear = new LogsRequest(LogsRequest.LogCommands.ClearLogs);
+                clear.Packet = HydraProtocolHelper.Build_ClearLogsPacket();
+                HW_Device.GetLogs(clear, r =>
+                {
+                    if (IsStalePoll(generation, "read-back LOG_CLR")) return;
+                    if (r == null || !r.Result)
+                    {
+                        Libs.Trace.Tracer.Info("[HYDRA ReadBack] ({0}) LOG_CLR after the read-back was not acknowledged; the scans stay in the logger and the journal skips them next time", why);
+                    }
+                    done(true);
+                });
+            }
+        }
+
+        #endregion
+
+        #region MBA-1012 session journal
+
+        /// <summary>A logged entry against the channels it was scanned with: raw values in that order, a missing or open channel null with its flag.</summary>
+        internal static void ToJournalRow(LogsResponse entry, IList<int> configured, out List<double?> raw, out Dictionary<int, string> flags)
+        {
+            raw = new List<double?>(configured.Count);
+            flags = new Dictionary<int, string>();
+            for (int i = 0; i < configured.Count; i++)
+            {
+                if (i >= entry.Measurements.Count)
+                {
+                    raw.Add(null);
+                    flags[configured[i]] = "M";
+                }
+                else if (entry.Measurements[i] >= DISCONNECTED_CHANNEL_READING)
+                {
+                    raw.Add(null);
+                    flags[configured[i]] = "D";
+                }
+                else
+                {
+                    raw.Add(entry.Measurements[i]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The channel list last programmed into the logger (OnCreateStates, then the InitChannels
+        /// state). Each scan is journaled against it rather than the live settings: a new channel
+        /// list reaches the settings before the re-init that programs it, and the scans in between
+        /// are still in the old order. Replaced whole, never changed in place.
+        /// </summary>
+        private volatile List<int> _journalChannels;
+
+        /// <summary>What this init programs into the logger, and the certificates its readings are corrected with.</summary>
+        private void JournalConfiguration(IEnumerable<string> certificates)
+        {
+            JournalScanConfigNow();
+            foreach (var sensor in certificates)
+            {
+                JournalCertificateOf(sensor);
+            }
+        }
+
+        /// <summary>
+        /// The programmed channels with the sensor now associated with each. Written at each init and
+        /// whenever the association changes (a sensor swapped in mid-run needs no re-init); the
+        /// journal keeps the same version when nothing changed.
+        /// </summary>
+        private void JournalScanConfigNow()
+        {
+            try
+            {
+                if (HW_Device == null) return;
+
+                var sensors = settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty;
+                var fileMaster = settings.Hydra2type.Masters?.FirstOrDefault();
+                var channels = new Newtonsoft.Json.Linq.JArray();
+                foreach (var channel in _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>())
+                {
+                    channels.Add(new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["ch"] = channel,
+                        ["sensor"] = sensors.IsEmpty ? fileMaster : sensors.MasterFor(channel),
+                    });
+                }
+
+                HW_Device.JournalScanConfig(new Newtonsoft.Json.Linq.JObject
+                {
+                    ["family"] = SETTINGS_FAMILY,
+                    ["channels"] = channels,
+                    ["intervalSec"] = settings.Hydra2type.Interval,
+                    ["rate"] = settings.Hydra2type.MeasurementRate.ToString(),
+                });
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Hydra configuration not journaled: {0}", ex.Message);
+            }
+        }
+
+        /// <summary>The rows of a loaded certificate, as [temperature, deviation, humidity] - what a correction reads.</summary>
+        private void JournalCertificateOf(string sensor)
+        {
+            try
+            {
+                var rows = HC.GetCorrectionValues(sensor);
+                if (rows == null || rows.Count == 0 || HW_Device == null) return;
+                HW_Device.JournalCertificate(sensor, new Newtonsoft.Json.Linq.JArray(
+                    rows.Select(r => new Newtonsoft.Json.Linq.JArray(r.TemperatureValue, r.Deviation, r.HumidityValue))));
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Certificate of '{0}' not journaled: {1}", sensor, ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// The scan as read: every programmed channel in order, raw. A disconnected channel is null
+        /// with "D"; a channel the reply did not reach is null with "M". Held-back channels (no
+        /// certificate) are kept raw - the journal stores raw values and corrects when serving.
+        /// Never throws: it runs just before the broadcast.
+        /// </summary>
+        private void JournalEntry(LogsResponse entry)
+        {
+            try
+            {
+                if (HW_Device == null) return;
+
+                var configured = _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>();
+                ToJournalRow(entry, configured, out var raw, out var flags);
+                DateTime? loggerTime = entry.LogDate == default(DateTime) ? (DateTime?)null : entry.LogDate;
+                HW_Device.JournalScan(loggerTime, loggerTime.HasValue ? (DateTime?)null : DateTime.Now, raw, flags);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] Hydra scan not journaled: {0}", ex.Message);
+            }
+        }
+
+        #endregion
+
         /// <summary>
         /// One logged scan to the clients, with its own time: the logger's scan time moved onto the PC
         /// clock (<see cref="ScanTimeOnPcClock"/>), and the raw scan time for the stale-data check.
@@ -968,10 +1526,18 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 _lastBroadcastScanTime = entry.LogDate;
             }
 
+            // MBA-1012: on disk before anyone is sent it.
+            JournalEntry(entry);
+
             var channels = new System.Collections.Generic.List<int>();
             var values = new System.Collections.Generic.List<double>();
 
-            var masterID = settings.Hydra2type.Masters.FirstOrDefault();
+            // MBA-1007: each channel is compensated with the sensor the operator associated with it. Only
+            // a client that never associated one (an app from before SensorsAssociation) gets the file's
+            // master, as every channel did until now - 21-449 on the bench, for sensor 31-98.
+            var sensors = settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty;
+            var fileMaster = settings.Hydra2type.Masters?.FirstOrDefault();
+            var heldBack = new List<int>();
             for (int i = 0; i < entry.Measurements.Count && i < settings.Hydra2type.Channels.Count; i++)
             {
                 int channel = settings.Hydra2type.Channels[i];
@@ -985,6 +1551,19 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
                 NoteChannelRestored(channel);
 
+                var masterID = sensors.IsEmpty ? fileMaster : sensors.MasterFor(channel);
+                var source = sensors.IsEmpty ? "settings file" : "sensor";
+
+                // MBA-1007: a sensor whose certificate is not loaded is not compensated with another
+                // sensor's, and its reading is not sent: an uncorrected value in the graph and the DB
+                // cannot be told from a corrected one. The data watchdog is not starved by this -
+                // the scan is still broadcast, as when every sensor is unplugged.
+                if (!sensors.IsEmpty && !EnsureCertificate(masterID))
+                {
+                    heldBack.Add(channel);
+                    continue;
+                }
+
                 // Apply deviation correction before broadcasting
                 var corrected = HC.CalcDeviationForTemperature(rawValue, masterID);
                 // Tracer.Info goes to logs\server.log, which is the file publish-logs.ps1 ships off
@@ -992,11 +1571,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 // "correction.log" - relative to the working directory, which for the service is
                 // system32, and never rotated or deleted. It reached 53 MB on the bench machine
                 // holding nothing that was not already here.
-                Libs.Trace.Tracer.Info("[HYDRA Correction] CH{0} | Raw={1:F4} | Corrected={2:F4} | Status={3} | MasterID={4}",
-                    channel, rawValue, corrected.Item1, corrected.Item2, masterID);
+                Libs.Trace.Tracer.Info("[HYDRA Correction] CH{0} | Raw={1:F4} | Corrected={2:F4} | Status={3} | MasterID={4} | From={5}",
+                    channel, rawValue, corrected.Item1, corrected.Item2, masterID, source);
                 channels.Add(channel);
                 values.Add(corrected.Item1);
             }
+
+            ReportHeldBack(heldBack, sensors);
 
             DateTime? scanTime = entry.LogDate == default(DateTime) ? (DateTime?)null : entry.LogDate;
             var measuredAt = ScanTimeOnPcClock(entry.LogDate, _loggerClockOffset);
@@ -1009,6 +1590,157 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 string.Join(",", values.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
 
             HW_Device.BroadcastAllMeasurements(channels, values, scanTime, measuredAt);
+        }
+
+        /// <summary>
+        /// MBA-1007: whether <paramref name="sensor"/>'s certificate is loaded. When it is not, and the
+        /// database has not answered "none on file", a background load is started (see the notes on
+        /// _certificateLock) and this scan goes without it. Never blocks the poll thread.
+        /// </summary>
+        private bool EnsureCertificate(string sensor)
+        {
+            if (string.IsNullOrWhiteSpace(sensor)) return false;
+            if (HC.HasCorrectionValues(sensor)) return true;
+            if (HC.IsKnownToHaveNoCorrections(sensor)) return false;
+
+            lock (_certificateLock)
+            {
+                if (_certificatesLoading.Contains(sensor)) return false;
+                if (_certificateRetryUtc.TryGetValue(sensor, out var retryAt) && DateTime.UtcNow < retryAt) return false;
+                _certificatesLoading.Add(sensor);
+            }
+
+            System.Threading.Tasks.Task.Run(() => LoadCertificate(sensor));
+            return false;
+        }
+
+        /// <summary>
+        /// MBA-1007 (re-review of #41): the app associated sensors (every association of every Confirm).
+        /// Each one is asked about afresh and its certificate fetched now, in the background:
+        /// <list type="bullet">
+        /// <item>A sensor answered "none on file" is asked again. A Confirm with the same setup does not
+        /// re-init the logger, so before this a certificate saved after that answer stayed unused until the
+        /// service restarted - while the log told the operator that confirming again was enough.</item>
+        /// <item>A sensor switched in mid-run is loaded before the next scan instead of by it, so its
+        /// channels are no longer held back for that scan (bench, 2026-10-29 11:06:24).</item>
+        /// </list>
+        /// A certificate already loaded is kept, as before; the next init reloads it.
+        /// </summary>
+        private void OnChannelMastersChanged(ChannelMasterMap sensors)
+        {
+            // MBA-1012: a new association re-labels the channels from the next scan on.
+            JournalScanConfigNow();
+            foreach (var sensor in sensors.AllMasters())
+            {
+                if (string.IsNullOrWhiteSpace(sensor) || HC.HasCorrectionValues(sensor)) continue;
+                HC.ForgetNoCorrectionsOnFile(sensor);
+                lock (_certificateLock)
+                {
+                    _certificateRetryUtc.Remove(sensor);
+                    _certificatesReported.Remove(sensor);
+                    _certificatesAlerted.Remove(sensor);
+                }
+                EnsureCertificate(sensor);
+            }
+        }
+
+        private void LoadCertificate(string sensor)
+        {
+            try
+            {
+                lock (_certificateLoadLock)
+                {
+                    HC.Init(new List<string> { sensor }).GetAwaiter().GetResult();
+                }
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[HYDRA Correction] Sensor '{0}': loading its certificate failed: {1}", sensor, ex.Message);
+            }
+            finally
+            {
+                var loaded = HC.HasCorrectionValues(sensor);
+                var none = !loaded && HC.IsKnownToHaveNoCorrections(sensor);
+                if (loaded)
+                {
+                    JournalCertificateOf(sensor);
+                }
+                lock (_certificateLock)
+                {
+                    _certificatesLoading.Remove(sensor);
+                    if (loaded || none) _certificateRetryUtc.Remove(sensor);
+                    else _certificateRetryUtc[sensor] = DateTime.UtcNow + CertificateRetryInterval;
+                    // The next scan's held-back channels get a fresh line, naming the outcome.
+                    _certificatesReported.Remove(sensor);
+                    // its channels flow again: should they be held back later, that is news (review of #42)
+                    if (loaded) _certificatesAlerted.Remove(sensor);
+                }
+                Libs.Trace.Tracer.Info(loaded
+                    ? "[HYDRA Correction] Sensor '{0}': correction certificate loaded"
+                    : none
+                        ? "[HYDRA Correction] Sensor '{0}': no correction certificate on file"
+                        : "[HYDRA Correction] Sensor '{0}': certificate could not be read - retrying in {1:F0} s",
+                    sensor, CertificateRetryInterval.TotalSeconds);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1007: one line per sensor per init for the channels held back because its certificate is not
+        /// loaded, saying why. Logged again only once the reason has changed (a load attempt finished).
+        /// MBA-1008: and alerted to the app, once per sensor and reason until the next association.
+        /// </summary>
+        private void ReportHeldBack(List<int> heldBack, ChannelMasterMap sensors)
+        {
+            if (heldBack.Count == 0) return;
+
+            // a non-empty map names a sensor for every channel (MasterFor falls back to Last)
+            foreach (var group in heldBack.GroupBy(ch => sensors.MasterFor(ch) ?? "", StringComparer.OrdinalIgnoreCase))
+            {
+                var sensor = group.Key;
+                bool none, first, alert;
+                lock (_certificateLock)
+                {
+                    // read under the lock with the marks, so an association clearing both cannot fall between
+                    // them and leave a stale reason marked as told (review of #42)
+                    none = HC.IsKnownToHaveNoCorrections(sensor);
+                    first = _certificatesReported.Add(sensor);
+                    // a load still running is not alerted yet: the scan after it ends is
+                    var settled = none || _certificateRetryUtc.ContainsKey(sensor);
+                    alert = settled && (!_certificatesAlerted.TryGetValue(sensor, out var alertedNone) || alertedNone != none);
+                    if (alert) _certificatesAlerted[sensor] = none;
+                }
+
+                if (first)
+                {
+                    string why;
+                    if (none)
+                        why = "no correction certificate on file - not sent until one is saved and the logger is confirmed again";
+                    else
+                        why = "correction certificate not loaded yet - not sent until it is";
+                    Libs.Trace.Tracer.Info("[HYDRA Correction] CH{0} | NOT SENT: sensor '{1}': {2}",
+                        string.Join(",", group), sensor, why);
+                }
+
+                if (alert) AlertHeldBack(group, sensor, none);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1008: a CorrectionUnavailable alert per channel held back for <paramref name="sensor"/>, so the
+        /// operator sees why its readings are missing - before this only the server log said so. The app
+        /// toasts the sensor's channels together, and needs the type in its TAlertType union.
+        /// </summary>
+        private void AlertHeldBack(IEnumerable<int> channels, string sensor, bool noneOnFile)
+        {
+            var why = noneOnFile
+                ? "has no correction certificate on file"
+                : "correction certificate could not be read - retrying";
+            foreach (var channel in channels)
+            {
+                HW_Device?.RaiseAlert("CorrectionUnavailable",
+                    string.Format("Channel {0} not sent - sensor {1} {2}", channel, sensor, why),
+                    channel.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
         }
     }
 

@@ -1,5 +1,12 @@
 # Deploying STAGE → PROD
 
+> **Historical record. Do not rerun.** Tranches A, B and C were applied to PROD on 2026-08-31, and the
+> later files on the dates given below. Every object here is a snapshot of STAGE from 30/08 or the day the
+> file was added, and many have changed since: rerunning `02-tranche-B-changed.sql` today would roll
+> 28 procedures back, among them `GetCustomerDashboardData` to a version with the dashboard-search SQL
+> injection fixed in MBA-1016. PROD deploys now go one object at a time from `database/procedures/`, by the
+> deploy checklist in `GIT_ROOT\STATUS.md`, gated by `database/Compare-Schema.ps1 -FailOnUnexpected`.
+
 Handover for whoever runs this. Everything needed is in this folder. Written to be followed by a
 person with SSMS; nothing here assumes you were in the conversation that produced it.
 
@@ -412,3 +419,82 @@ ORDER BY h.run_date DESC, h.run_time DESC;
 
 On STAGE the packing job's first run read 4,414 receipts, dated 3,604 items and flagged 82 order
 lines as customer-packed. Expect different numbers on PROD; expect them to be non-zero.
+
+---
+
+# Steps 9 and 10 - the constraints tranche A never created (MBA-999)
+
+**Tranche A built each new table from its columns and primary key only.** Compare its `dbo.OrderNote`
+with `database/procedures/dbo.OrderNote.table.sql`: the defaults, the check constraints, the foreign
+key and every secondary index are gone. The column checks above all passed, because every column was
+there. Nobody wrote to those tables until the 25.Oct.2026 release, and then the first validator note
+and the first portal request both failed with "Cannot insert the value NULL into column 'CreatedDate'".
+
+| File | State | What it does |
+|---|---|---|
+| `09-hotfix-2026-10-25-portal-and-notes-constraints.sql` | **applied on PROD 2026-10-25** | `OrderNote`, `CustomerPortalRequest`, `CustomerPortalRequestItem`, `OrderApprovalRequest`: 5 defaults, 3 checks, 6 indexes, 1 FK. Kept here as the record of what was run. |
+| `10-MBA-999-cache-and-cycle-constraints.sql` | to run on PROD | `CrmDeviceDescription`, `CrmOrderAttachments`, the `OrderApprovalRequest.CreatedAt` default, and the FK from `MeasurmentPointsToCalibrationCycles` to its cycle. Not breaking today: those writers pass every value. |
+
+Both are idempotent, run as one transaction, and end with a one-row check. On STAGE they change
+nothing (tested 2026-10-25: 5|3|6|1 and 4|3|1, no object modified). 10 refuses to start if any
+measurement point has lost its cycle, so the foreign key cannot fail halfway.
+
+**Next package: never regenerate a table from `sys.columns`.** Replay its
+`database/procedures/dbo.<Table>.table.sql`, which carries the whole definition, and add a file for any
+table that has none. Then run `database/Compare-Schema.ps1 -FailOnUnexpected`, before and after the
+deploy. Since MBA-999 it also compares procedure bodies, defaults, checks, foreign keys and indexes, by
+content rather than name. It exits 1 on any difference not listed, with a reason, in
+`database/Compare-Schema.expected.txt`. It is the check that would have caught this. Don't call a deploy
+finished while it fails.
+
+---
+
+# Step 11 - duplicate measurement devices (MBA-1060)
+
+PROD has 36 MABA numbers with more than one active `dbo.MeasurementDevices` row (112 rows, 76 extra),
+left by three hand runs of `CalibratorDB/ListOfAllEquipment.sql` in January 2026. Run as `sa` in SSMS,
+on `CalibratorProd`, in this order. Each step refuses to do the wrong thing on its own.
+
+| # | File | What to expect |
+|---|---|---|
+| 1 | `11-MBA-1060-procedures.sql` | Four procedures (certificate load, corrections sync, create/edit equipment). Last result: one row, `4`. Safe before step 2. |
+| 2a | `database/data/Retire-DuplicateMeasurementDevices.sql` as it is (`@Apply = 0`) | The plan, one row per copy. Expected (read-only preflight 2026-11-26): `DupMabaIds 36`, `ToRetire 76`, `LinksToMove 2`, `CertRowsToMove 0`, `RefusedMabaIds 0`, `UnknownFks` empty. 21-422 keeps 879 and the Moves column lists the two points (807 -> 879). Save the result grid. |
+| 2b | same file with `DECLARE @Apply BIT = 1;` | Same rows, `Mode = APPLIED`. Note the `RunStamp`: it is the undo key (the file's header has the undo). Run 2a again: it must return no rows. |
+| 3 | `database/constraints/UX_MeasurementDevices_MabaID_Active.sql`, then `database/tests/Test-MabaIdOneActiveDevice.sql` | Creates the unique index on active MABA numbers. If step 2 did not finish, it stops with error 51071 and lists the numbers still duplicated. The test returns 6 rows, all `PASS`. |
+
+If 2a's numbers differ from the ones above, stop and compare: someone added or linked a device since
+the preflight. A REFUSED row names its reason; nothing is written while one exists.
+
+After step 3, `dbo.ImportInstrumentWorkRangeFromKyulan` (the MBA-902 hand-run import) fails with error
+1934 if it is run again on PROD, because PROD's copy was created with `QUOTED_IDENTIFIER OFF`.
+Re-create it with it `ON` first. STAGE's copy is already `ON`.
+
+**STAGE** (`Calibrator`): step 1 is not the bundle, which refuses any database but `CalibratorProd`. Deploy the four
+files from `database/procedures/` instead (`dbo.GetMeasurementDevicesCorrections`, `stg.MergeMeasurementDevicesCorrection`,
+`dbo.CreateEquipmentRecord`, `dbo.EditEquipmentRecord`). Each starts with `SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON;`,
+so even `sqlcmd` without `-I` creates them with the settings the unique index needs. With `sqlcmd`, always
+pass `-f 65001`: `stg.MergeMeasurementDevicesCorrection` holds Hebrew `CASE` literals that a wrong codepage turns
+into mojibake silently, and the sync then matches no category and inserts nothing. Check it with
+`OBJECT_DEFINITION(OBJECT_ID('stg.MergeMeasurementDevicesCorrection')) LIKE N'%אלקטרוניקה%'` (PROD's bundle does).
+Run steps 1 and 2 back to back: in between, the corrections sync may attach a new certificate to a copy step 2
+retires, and step 2 then refuses that MabaID. Check before step 3:
+`SELECT COUNT(*) FROM sys.sql_modules WHERE object_id IN (OBJECT_ID('dbo.GetMeasurementDevicesCorrections'),
+OBJECT_ID('stg.MergeMeasurementDevicesCorrection'), OBJECT_ID('dbo.CreateEquipmentRecord'), OBJECT_ID('dbo.EditEquipmentRecord'))
+AND definition LIKE '%MBA-1060%' AND uses_quoted_identifier = 1 AND uses_ansi_nulls = 1` must return 4. Steps 2-4 are the
+same files as on PROD. Expected on STAGE: 7 rows to retire, 1 point moved from 4645 to 691, 21-675's test row
+4653 retired with its own test curve, and 21-260's 182 corrections moved from 622 (retired by MBA-902 in
+August) to the active 810 (`MOVE CERT` rows). The whole sequence, and `database/tests/Test-MabaIdOneActiveDevice.sql`
+before (4 of 6 failing) and after (6 of 6 passing), was run on a fresh local copy of STAGE on 2026-11-26.
+
+---
+
+# Bundles: keep every CREATE batch exactly the procedure file (MBA-1064)
+
+Step 11's file put a `/* ==== <name> ==== */` separator line in the same batch as each `CREATE OR ALTER`.
+SQL Server stores the whole batch as the procedure's text, so on PROD the four procedures carry that
+extra line, and `Compare-Schema.ps1` (which compares bodies, comments included) reported them as
+DIFFERS although the code equalled STAGE. No fix file: the four have since changed on STAGE (MBA-950,
+MBA-1019), and the line goes away when those deploy from `database/procedures/`.
+
+A comment, a banner or a `PRINT` between `GO` and `CREATE` becomes part of the procedure on that server
+only. In the next bundle, put separators in a batch of their own (`PRINT N'dbo.X'; GO`).

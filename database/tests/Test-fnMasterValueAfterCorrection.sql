@@ -1,5 +1,5 @@
 /*
-    Tests for dbo.fnMasterValueAfterCorrection                                         MBA-811
+    Tests for dbo.fnMasterValueAfterCorrection                                MBA-811, MBA-950
     ---------------------------------------------------------------------------------------------
     Run against STAGE. Anything other than 'PASS' in Result is a failure.
 
@@ -15,6 +15,12 @@
                   against the stored Deviation column, which the function does not read
       section 2   Nofar's measured numbers, as literals. External truth, not derived from anything
       section 3   the certificate arithmetic worked by hand for one master, printed in the comment
+
+    MBA-950: the function now reads dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints. Section 1
+    still takes its truth from the OLD range table's stored Deviation column, which the migration
+    did not copy (it evaluated each equation instead) - so it is still independent. It skips the
+    certificates the migration retired on purpose. Once the old table is dropped, this oracle goes
+    with it.
 
     Section 1 is the one that matters. It calls the function 30,000-odd times on live data and
     compares each answer with a value produced by whoever generated the certificates years ago.
@@ -44,6 +50,10 @@ WITH Ranked AS
            Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
     FROM dbo.MeasurementDevicesCorrections AS c
     WHERE ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL AND c.Deviation IS NOT NULL
+      /* MBA-950: not a certificate the migration retired on purpose (Migrate-DeviceCorrections.sql) */
+      AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
+                      WHERE s.LegacyKey = CONCAT(N'MDC:', c.MeasurementDevicesId, N'/', c.MeasurementId, N'/', c.CorVersion)
+                        AND s.IsDeleted = 1)
 ),
 Newest AS (SELECT * FROM Ranked WHERE Rnk = 1),
 Single AS (SELECT MeasurementDevicesId FROM Newest
@@ -74,6 +84,9 @@ WITH Ranked AS
            Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
     FROM dbo.MeasurementDevicesCorrections AS c
     WHERE ISNULL(c.IsDeleted, 0) = 0 AND c.Equation IS NOT NULL AND c.Deviation IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
+                      WHERE s.LegacyKey = CONCAT(N'MDC:', c.MeasurementDevicesId, N'/', c.MeasurementId, N'/', c.CorVersion)
+                        AND s.IsDeleted = 1)
 ),
 Newest AS (SELECT * FROM Ranked WHERE Rnk = 1),
 Single AS (SELECT MeasurementDevicesId FROM Newest
@@ -106,9 +119,19 @@ WHERE f.Deviation IS NULL OR ABS(f.Deviation - n.Deviation) > 0.0001;
    ============================================================================================= */
 DECLARE @D98 INT = (SELECT ID FROM dbo.MeasurementDevices WHERE MabaID = N'31-98');
 
-IF @D98 IS NULL
+/* MBA-1063: the degC measurement id, by name. It is 4 on STAGE and 5 on PROD, where 4 is %RH, so a
+   literal 4 asked PROD for an RH correction 31-98 does not have. NCHAR(176) is the degree sign,
+   spelled that way to keep this file ASCII. */
+DECLARE @DegC INT = (SELECT TOP (1) ID FROM dbo.Measurements
+                     WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID);
+
+IF @D98 IS NULL OR @DegC IS NULL
+BEGIN
+    SET @D98 = NULL;   /* sections 2 and 3 run only with both */
     INSERT @Out (Section, Test, Expected, Actual, Result)
-    VALUES (N'2 Nofar', N'master 31-98', N'present', N'missing', N'SKIP - 31-98 is not on this server');
+    VALUES (N'2 Nofar', N'master 31-98 and the degC measurement', N'present', N'missing',
+            IIF(@DegC IS NULL, N'SKIP - no degC row in dbo.Measurements', N'SKIP - 31-98 is not on this server'));
+END
 ELSE
 BEGIN
     INSERT @Out (Section, Test, Expected, Actual, Result)
@@ -122,7 +145,7 @@ BEGIN
             (N'a full degree above the top, 251',        CAST(251.00 AS DECIMAL(18,6)), CAST(251.469 AS DECIMAL(18,6))),
             (N'the certificate bottom point, -80.506',   CAST(-80.506 AS DECIMAL(18,6)), CAST(-80.216 AS DECIMAL(18,6)))
          ) AS v(Name, Reading, Expect)
-    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, 4) AS f;
+    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, @DegC) AS f;
 
     /* the flags that go with those numbers. The top point is INSIDE the certificate - reporting it
        as an excursion is what sent 249.96 down the clamp path in the first place. */
@@ -137,7 +160,7 @@ BEGIN
             (N'100.00 is in range      (OutOfRange/Extrapolated)', CAST(100.00 AS DECIMAL(18,6)), N'0/0'),
             (N'-81.00 is out of range  (OutOfRange/Extrapolated)', CAST(-81.00 AS DECIMAL(18,6)), N'1/1')
          ) AS v(Name, Reading, Expect)
-    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, 4) AS f;
+    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, @DegC) AS f;
 END
 
 
@@ -150,17 +173,23 @@ END
         at 100     100 * -0.006 + 0.310456 = -0.289544    corrected 100.289544
 
    Both computed on paper from the printed certificate, not from the table.
+
+   MBA-950: the certificate is now stored as its POINTS, and the function draws the line between
+   two neighbouring points. Range 5's printed equation is that line rounded to 6 digits, so it and
+   range 6's equation disagree at their shared point 100.076 by 3.4e-5. The answer inside range 5
+   is therefore within 1e-4 of the paper value, not 2e-6: 60.049551 and 100.289578 on STAGE.
+   Rounding of the printed coefficients, far below the certificate's resolution.
    ============================================================================================= */
 IF @D98 IS NOT NULL
 BEGIN
     INSERT @Out (Section, Test, Expected, Actual, Result)
     SELECT N'3 by hand', v.Name, CAST(v.Expect AS NVARCHAR(40)), CAST(f.CorrectedExact AS NVARCHAR(40)),
-           CASE WHEN ABS(f.CorrectedExact - v.Expect) > 0.000002 THEN N'FAIL' ELSE N'PASS' END
+           CASE WHEN ABS(f.CorrectedExact - v.Expect) > 0.0001 THEN N'FAIL' ELSE N'PASS' END
     FROM (VALUES
             (N'inside range 5, reading 60',  CAST(60.0 AS DECIMAL(18,6)),  CAST(60.049544 AS DECIMAL(18,6))),
             (N'inside range 5, reading 100', CAST(100.0 AS DECIMAL(18,6)), CAST(100.289544 AS DECIMAL(18,6)))
          ) AS v(Name, Reading, Expect)
-    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, 4) AS f;
+    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, @DegC) AS f;
 
     /* The display rule, which is not metrology: as many decimals as the reading carried, floored
        at 3. Without the floor a reading of 23 came back as 23 and the calibrator saw no
@@ -175,14 +204,14 @@ BEGIN
                  (CAST(250.47  AS DECIMAL(18,6)), 2),
                  (CAST(250.125 AS DECIMAL(18,6)), 3)
          ) AS v(Reading, Expect)
-    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, 4) AS f;
+    CROSS APPLY dbo.fnMasterValueAfterCorrection(@D98, v.Reading, @DegC) AS f;
 
     INSERT @Out (Section, Test, Expected, Actual, Result)
     SELECT N'3 display', N'Corrected never shows fewer than 3 decimals',
            N'>= 3 decimals', CAST(f.Corrected AS NVARCHAR(40)),
            CASE WHEN f.Corrected = ROUND(f.Corrected, 0) AND f.CorrectedExact <> ROUND(f.CorrectedExact, 0)
                 THEN N'FAIL - the correction was rounded away' ELSE N'PASS' END
-    FROM dbo.fnMasterValueAfterCorrection(@D98, 23, 4) AS f;
+    FROM dbo.fnMasterValueAfterCorrection(@D98, 23, @DegC) AS f;
 END
 
 /* Latest CorVersion only. 21-260 carries 33 of them; compensating against a mixture would blend
@@ -218,8 +247,8 @@ END
    1,220 of the 2,653 masters are still in that state and the screen shows them a dash. */
 DECLARE @DNone INT = (SELECT TOP (1) md.ID FROM dbo.MeasurementDevices AS md
                       WHERE ISNULL(md.IsDeleted,0) = 0
-                        AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesCorrections AS c
-                                        WHERE c.MeasurementDevicesId = md.ID AND ISNULL(c.IsDeleted,0) = 0));
+                        AND NOT EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS c
+                                        WHERE c.MeasurementDevicesId = md.ID AND c.IsDeleted = 0));
 
 IF @DNone IS NOT NULL
     INSERT @Out (Section, Test, Expected, Actual, Result)
@@ -228,12 +257,18 @@ IF @DNone IS NOT NULL
            CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
     FROM dbo.fnMasterValueAfterCorrection(@DNone, 100, NULL) AS f;
 
-/* A NULL reading must not be treated as zero and silently compensated. */
-INSERT @Out (Section, Test, Expected, Actual, Result)
-SELECT N'3 empty', N'a NULL reading returns NULL, not the deviation at zero',
-       N'NULL', ISNULL(CAST(f.CorrectedExact AS NVARCHAR(40)), N'NULL'),
-       CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
-FROM dbo.fnMasterValueAfterCorrection(@D98, NULL, 4) AS f;
+/* A NULL reading must not be treated as zero and silently compensated. Needs a real master and
+   quantity: with a NULL device as well, a NULL answer would prove nothing. */
+IF @D98 IS NULL
+    INSERT @Out (Section, Test, Expected, Actual, Result)
+    VALUES (N'3 empty', N'a NULL reading returns NULL, not the deviation at zero', N'NULL', N'-',
+            N'SKIP - needs 31-98 and degC, see section 2');
+ELSE
+    INSERT @Out (Section, Test, Expected, Actual, Result)
+    SELECT N'3 empty', N'a NULL reading returns NULL, not the deviation at zero',
+           N'NULL', ISNULL(CAST(f.CorrectedExact AS NVARCHAR(40)), N'NULL'),
+           CASE WHEN f.CorrectedExact IS NULL THEN N'PASS' ELSE N'FAIL' END
+    FROM dbo.fnMasterValueAfterCorrection(@D98, NULL, @DegC) AS f;
 
 
 /* ============================================================================================= */

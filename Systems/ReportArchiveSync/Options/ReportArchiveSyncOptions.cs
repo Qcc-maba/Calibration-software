@@ -8,8 +8,11 @@ public sealed class ReportArchiveSyncOptions
     /// UNC root of Priority's Tomax archive. Must be a UNC path, never a mapped drive letter:
     /// drive mappings are per-user and do not exist in the session a Windows service runs in, so
     /// "P:\Tomax\..." resolves to nothing under a service account.
+    /// No default (MBA-1028): STAGE and PROD read different Priority servers, and a default would
+    /// let a STAGE install that forgot this setting read production's archive. Startup refuses an
+    /// empty value.
     /// </summary>
-    public string ArchiveRoot { get; set; } = @"\\maba-priority\priority\Tomax\Archives\DOC_Q\Out";
+    public string ArchiveRoot { get; set; } = string.Empty;
 
     /// <summary>Connection string for CalibratorProd / Calibrator. Supplied per environment.</summary>
     public string ConnectionString { get; set; } = string.Empty;
@@ -48,6 +51,68 @@ public sealed class ReportArchiveSyncOptions
     /// </summary>
     public bool DryRun { get; set; } = true;
 
-    /// <summary>Items to resolve per cycle. Keeps a first run over ~7,600 items off one long transaction.</summary>
+    /// <summary>
+    /// Page size for pending reports. Keeps a first run over ~7,600 items off one long transaction.
+    /// A cycle examines up to two pages - the newest one and the next one of the sweep (MBA-1054) -
+    /// so up to twice this many items.
+    /// </summary>
     public int BatchSize { get; set; } = 250;
+
+    /// <summary>
+    /// UNC root of Priority's own files - the folder EXTFILES paths such as
+    /// <c>..\..\system\mail\26\9\...</c> are relative to. PROD: <c>\\maba-priority\Priority</c>;
+    /// STAGE: <c>\\priority-test\Priority</c>. Empty turns invoice mirroring off (MBA-998), and there
+    /// is deliberately no default (MBA-1028): a STAGE install must never read production's files
+    /// by omission.
+    /// </summary>
+    public string InvoiceRoot { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Invoices copied per cycle. PROD holds ~19,800 invoice PDFs, so the first copy takes about
+    /// 20 hourly cycles at the default; after that a cycle only carries the new ones.
+    /// </summary>
+    public int InvoiceBatchSize { get; set; } = 1000;
+
+    /// <summary>Days before an invoice whose PDF was not found is tried again.</summary>
+    public int InvoiceRetryAfterDays { get; set; } = 7;
+
+    /// <summary>
+    /// UNC folder of Priority's order attachments (MBA-930). PROD:
+    /// <c>\\maba-priority\Priority\Attachments</c>; STAGE: <c>\\priority-test\Priority\Attachments</c>.
+    /// priority-test's rows still name <c>\\maba-priority</c>, and this root replaces it when a file is
+    /// opened. Empty turns order-attachment conversion off, and there is deliberately no default
+    /// (MBA-1028): a STAGE install must never read production's files by omission.
+    /// </summary>
+    public string OrderAttachmentShare { get; set; } = string.Empty;
+
+    /// <summary>Attachment files converted per cycle. PROD's cache held 3,078 on 22/11/2026.</summary>
+    public int OrderAttachmentBatchSize { get; set; } = 200;
+
+    /// <summary>Hours before a file that could not be read (locked, denied) is tried again.</summary>
+    public int OrderAttachmentRetryAfterHours { get; set; } = 6;
+
+    /// <summary>Days before a file that was not found is tried again.</summary>
+    public int OrderAttachmentRetryNotFoundDays { get; set; } = 7;
+
+    /// <summary>
+    /// Days before a converted file that still has parts listed as errors is converted again. The
+    /// error may have been the server's (LibreOffice not installed yet, Chromium down for one part),
+    /// and installing the missing piece has to reach files already converted (review of PR #69).
+    /// </summary>
+    public int OrderAttachmentRetryErrorPartsDays { get; set; } = 7;
+
+    /// <summary>
+    /// How often the attachment cache gets a full rebuild, which also drops files Priority removed.
+    /// Every other cycle only adds new orders. The first cycle after a start is always a full one.
+    /// </summary>
+    public TimeSpan OrderAttachmentFullRefreshInterval { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// Chromium for rendering mail bodies. Set for this process only, never machine-wide: another
+    /// Playwright on the same box pins a different browser build (incident 07/09/2026).
+    /// </summary>
+    public string BrowsersPath { get; set; } = @"C:\ProgramData\ms-playwright";
+
+    /// <summary>LibreOffice, for Word/Excel inside a mail. Missing = those parts are listed as errors.</summary>
+    public string LibreOfficePath { get; set; } = @"C:\Program Files\LibreOffice\program\soffice.exe";
 }

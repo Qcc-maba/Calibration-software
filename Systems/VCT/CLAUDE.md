@@ -54,13 +54,85 @@ Points that are not obvious from any single file:
   three VCT settings classes; **`Libraries/Connectors/JSON/FileReadWrite.cs` still has it**, so
   anything using that helper inherits the bug.
 
+## The session journal (MBA-1012)
+
+Every logger scan is written to disk **before** it is broadcast: `VCT.Core/Journal/SessionJournal.cs`,
+in `C:\ProgramData\MABA\Sessions\<sessionId>\` (`VCTSettings.SessionJournalRoot` overrides it - tests
+must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38694, 38696, 38697.
+
+- `samples.jsonl` rows `[seq, loggerRef, epoch, loggerTime, pcTime, configVer, [raw], {flags}, crc]`;
+  `events.jsonl` objects with a trailing `crc`; `session.json` is a snapshot rebuilt from events.
+  One seq per session for both files. Values are **raw** (correction happens when serving, from the
+  journaled `CertificateLoaded` rows). Flags: `D` disconnected, `M` missing from the reply.
+- The BL calls `HardwareDeviceHost.JournalScanConfig / JournalClockOffset / JournalCertificate /
+  JournalScan` (no-ops when `EventsBus.Journal` is null). The Hydra2 hook is `JournalEntry` in
+  `BroadcastEntry`; the DAQ-9600's is `JournalSweep` in `Broadcast`.
+- A ClockOffset with `newEpoch` is written at each init (`offsetSec` null until the clock is read),
+  since the init re-sets the logger clock; duplicates are (logger, epoch, logger time not newer).
+- An unfinished session from before a restart that is locked is retried every 30 s, up to 10 times;
+  any other fault gives it up at once, and a new session starts. While no session is open, each host
+  holds its records in memory (up to 5000) and writes them, in order, as soon as one opens. A crash
+  inside that window loses them: accepted, the window is minutes and rare.
+- A write failure or low disk never throws into a measurement loop; it is reported via
+  `StorageProblem`. A link in place of the folder or its parent is refused; the installer gives
+  `C:\ProgramData\MABA` its own ACL (SYSTEM/Administrators full, Users read).
+- Readers must open the files with `FileShare.ReadWrite` - VCT keeps them open for appending.
+- **Browsers fed from the journal (PR 3):** a browser sends `{"op":"Subscribe","session":...,"fromSeq":N}`
+  (a JSON envelope: an object with a string `op` and no `CMD`; JSON-shaped `{"CMD":...}` lines stay on
+  the old parser). `JournalFeed` gives it its own cursor and sends every reading after N as the usual
+  LoggerData line plus `Seq` and `Session`; the plain broadcast then skips it for readings that are in
+  the journal (`HardwarePacket.InJournal`). No journal = `{"op":"Subscribed","journal":false}`.
+  Plain lines of a journaled reading carry `Seq`/`Session` too. A scan held while no session was open
+  has no seq yet: it is stamped when held (`SessionJournal.HoldStamp`, kept as the row's 9th element)
+  and both its plain line and its fed line carry `Held:"<stamp>"`, so the browser keys it by that.
+- Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
+  through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
+  there only, never in one path.
+- The `Appended` handler runs inside the journal's lock: parse, keep, wake - never read the files or
+  send from it. Lock order is journal then feed; nothing may take them the other way round.
+- **Scans read back from a logger's memory (PR 4; the 2625A sequence is in
+  `Systems/Hydra-Group/CLAUDE.md`)** are journaled with `HardwareDeviceHost.JournalStoredScan` under
+  the configuration and clock epoch they were recorded in, so the journal's duplicate check skips what
+  it already has. They are never broadcast; the feed sends them. One `StoredScansRecovered` event per
+  read-back.
+- The init's new clock epoch and configuration are journaled in `StartJournalEpoch`, just before
+  `*RST` and under the read-back's lock - not in `OnCreateStates`, which runs before the read-back (and,
+  when VCT starts, before the BL has its device).
+- **Browser events (PR 5).** `{"op":"Event","id","type","data"}` journals one change the calibrator
+  made; `id` is the browser's own and makes a retry safe (`SessionState.BrowserEvents`). Answered
+  `EventSaved {id, seq, session}` or `EventRejected {id, error, retry}`; subscribed tabs get it back from
+  the feed as `{"op":"Event", session, seq, id, type, pc, data}`. A browser may not write VCT's own
+  types (`SessionJournal.VctEventTypes`) - add a new VCT-written type there. VCT reads only
+  `LoggerSetup` / `LoggerRemoved` / `SensorRemoved` (`ValidateKnownBrowserEvent`); other types are kept
+  as sent.
+- **The session's setup is rebuilt from those** (`SessionState.Setup`: each logger's last `LoggerSetup`
+  minus the removals - a `SensorRemoved` takes the sensor's channels off the logger too; nothing is
+  deleted from the journal). `{"op":"GetSetup"}` returns it, with `hasSetup` (`SessionState.HasSetup`):
+  true once any `LoggerSetup` was recorded, so an empty list after every logger was removed is not read
+  as "never set up" - the app falls back to its own copy only then.
+- **It goes back per logger, as each is identified** (`HardwareDeviceHost.ApplyJournalOnIdentification`,
+  called by the device timer before the BL starts or the link is set up again), found by serial through
+  the session's `LoggerBound` - never for all loggers at VCT start, when none is identified: held side by
+  side they cancel out, and a hold expires after 5 min. It is applied straight to the family `LoggerBound`
+  recorded (`HardwareBL_Settings.RestoreFamilyConfig`), never routed by MABA id: routing falls back to the
+  single live family, which by the second logger is the first logger's. Once per run; a session locked at start-up is
+  checked when the logger's first record reaches it (then a re-init). A logger in
+  `SessionState.RemovedLoggers` is held stopped instead. `LoggerRemoved` stops a connected logger, found
+  by `LastKnownLoggerId` or the session's serial (`RequestStopScanning`, which reads back first).
+- After a VCT restart the session decides, at the first init of each host only: a logger whose last
+  scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
+  logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
+  scan a logger the session marks stopped journals `ScanStarted` - and so does the first init when no
+  session was open to ask (held until it reopens) - so the session always matches the logger.
+
 ## Alerts are a closed contract with the web app
 
 `ServerCore.BuildAlertMessage` emits `CMD:"Alert"` lines that the app parses field by field. Two
 properties of the app side decide what the server may send, and both fail silently:
 
 - **`AlertType` is a closed union.** The app declares `TAlertType` as exactly `DataTimeout`,
-  `OutOfRange_Low`, `OutOfRange_High`, `ChannelDisconnected`, `DataRestored`. A new type name is
+  `OutOfRange_Low`, `OutOfRange_High`, `ChannelDisconnected`, `DataRestored`, and since MBA-1008
+  `CorrectionUnavailable` (a sensor's channels held back for lack of a certificate). A new type name is
   parsed, stored and never rendered — so a channel coming back is announced as `DataRestored`, not
   as some more descriptive name.
 - **A restore is matched to its disconnect by `deviceId:channel`.** `getChannelDisconnectRanges`
@@ -165,7 +237,8 @@ These four are the difference between "the instrument answers `*IDN?` but never 
 five-minute question and a five-hour one. All were found against hardware.
 
 **Transports are discovered, not configured.** `Settings/VCT.json` holds **one** tunnel — the TCP
-listener, which has nothing to discover because it waits for a device to dial in. Everything else is
+listener, which has nothing to discover because it waits for a device to dial in — plus one per
+network instrument, which nothing can discover (see "Network loggers" below). Everything else is
 found at startup by `ComLayer.TransportDiscovery` and turned into a tunnel by
 `ServerCore.DiscoverTransportTunnels`. USB and GPIB are enumerated through VISA (`viFindRsrc`), so a
 handle is only ever opened where something answers; serial baud cannot be enumerated, so each
@@ -258,3 +331,37 @@ next tick coalesce into one re-init rather than the second restarting the first 
 is exactly what happens if a `SensorsAssociation` and a `LoggerConfiguration` for the same change
 arrive back to back, which they normally do.
 
+
+## Network loggers: where they are recorded (MBA-1071)
+
+MABA's master loggers that sit on the office network - GW Instek **DAQ-9600** and Fluke **Hydra III
+2638A**, all on `10.3.3.x` - are recorded in `dbo.MeasurementDevices.IP` as `IP:port`. They are listed
+on port **3490**: verified on the DAQ-9600, whose factory socket port it is (nothing listens on the
+5025 its manual gives); not yet tried on a Hydra III. The owner's master list (`IP:port,MABA` per
+line) is kept outside the repo; on 2026-12-03 all 16 listed loggers with a record carried their IP on
+STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
+
+- **MBA-1071 is the standing ticket for adding an instrument.** Every new device or unit goes through
+  it, and stays In Progress. What a new unit needs is step 9 of the `bringing-up-an-instrument` skill;
+  a new family is the whole touch-list there, and a network instrument's tunnel is its step 6.
+- **The app's logger setup overwrites the address.** `dbo.AssignMeasurmentDevicesToCalibrator` sets
+  `IP` and `Connection` from what the calibrator saves, NULL when the field is empty. A logger that
+  loses its address this way gets it back by re-running the script above.
+- **`IP` also holds COM ports** (`COM1`, `COM7`) on some rows, although a `Connection` column exists.
+  Do not assume an `IP` value is an address.
+- **The station does not read `MeasurementDevices.IP`.** A network instrument cannot be discovered
+  (see the runtime section above); the server connects out to it only through a tunnel with
+  `TcpClientAddress` / `TcpClientPort` in that station's `Settings\VCT.json`. That connection type
+  (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83 on 2026-11-26. Whether a
+  station should take its tunnels from the database instead is an open decision on MBA-1071 - do not
+  build it before it is made.
+- **The Hydra III has never run over the network.** `Hydra3BLCore` has only been used on a local
+  connection; its first network run is still to be captured into its `protocol.md`.
+- **A direct cable (no office network) needs nothing.** Every calibration station has a fixed address
+  on its Ethernet card, `10.3.4.x` / `255.255.0.0` (x = the laptop's number), in the same `10.3.0.0/16`
+  as the loggers' `10.3.3.x`, so a logger plugged straight into a station connects, and the station's
+  `VCT.json` tunnel is the same in the office and on the cable. Keep `10.3.4.x` for stations only. A PC
+  that is not a station (DHCP) gets `169.254.x.x` on a cable and needs a temporary free `10.3.x.x/16`.
+  Details: the DAQ-9600 `protocol.md`, "כבל ישיר למחשב".
+- **Never touch an instrument's Telnet port.** It locks after three wrong passwords. Check an
+  instrument with `*IDN?` on 3490 (reply ends in `\n` only on the DAQ-9600).

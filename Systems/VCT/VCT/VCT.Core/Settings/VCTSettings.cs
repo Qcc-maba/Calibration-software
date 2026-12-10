@@ -73,6 +73,12 @@ namespace Maba.VCT.Core.Settings
         /// </summary>
         public string WebSocketListenPrefix { get; set; }
 
+        /// <summary>
+        /// MBA-1012: where the session journal is kept. Empty (the default) means
+        /// C:\ProgramData\MABA\Sessions; set only for tests and development.
+        /// </summary>
+        public string SessionJournalRoot { get; set; }
+
         public TimeSpan PendingDevice_AwakePacketInterval_TimeSpan
         {
             get

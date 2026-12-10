@@ -1,5 +1,5 @@
 /*
-    Tests for dbo.SaveMasterSensorCorrectionsBatch                                     MBA-816
+    Tests for dbo.SaveMasterSensorCorrectionsBatch                            MBA-816, MBA-950
     ---------------------------------------------------------------------------------------------
     Run against a database where the procedure and dbo.fnMasterValueAfterCorrection are deployed.
     Anything other than 'PASS' in Result is a failure. Every write happens inside a transaction
@@ -24,8 +24,11 @@
         own point. At 100.10: range 100..250 has slope -0.05/150, deviation 0.10 - 0.10/3000 =
         0.0999667, corrected 100.0000333.
 
-    A procedure that stored points instead of ranges, laid them over the reading, or got the sign
-    backwards, fails here.
+    A procedure that laid the points over the reading, or got the sign backwards, fails here.
+
+    MBA-950: the procedure writes dbo.DeviceCorrectionSets / dbo.DeviceCorrectionPoints now, and
+    every quantity keeps its own current certificate, so section 3 checks that a save of one
+    quantity leaves the other answering - without any carry-forward.
 */
 SET NOCOUNT ON;
 
@@ -41,32 +44,30 @@ DECLARE @Email NVARCHAR(255) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email 
 DECLARE @Points NVARCHAR(MAX) = N'[{"Reference":100,"Reading":100.10},{"Reference":-40,"Reading":-40.02},
                                    {"Reference":250,"Reading":250.05},{"Reference":0,"Reading":0.03}]';
 
-/* a master whose newest certificate carries one quantity, and one whose newest carries two */
+/* a master whose current certificates cover one quantity, and one with two */
 DECLARE @D1 INT, @M1 INT, @D2 INT, @M2 INT, @Other INT;
-WITH Newest AS
+WITH Live AS
 (
-    SELECT c.MeasurementDevicesId, c.MeasurementId,
-           Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
-    FROM dbo.MeasurementDevicesCorrections AS c
-    JOIN dbo.MeasurementDevices AS md ON md.ID = c.MeasurementDevicesId AND md.IsDeleted = 0
-    WHERE c.IsDeleted = 0 AND c.MeasurementId IS NOT NULL
+    SELECT DISTINCT s.MeasurementDevicesId, s.MeasurementId
+    FROM dbo.DeviceCorrectionSets AS s
+    JOIN dbo.MeasurementDevices AS md ON md.ID = s.MeasurementDevicesId AND md.IsDeleted = 0
+    WHERE s.IsDeleted = 0 AND s.CorrectionMethodId = 1
 )
 SELECT TOP (1) @D1 = MeasurementDevicesId, @M1 = MIN(MeasurementId)
-FROM Newest WHERE Rnk = 1
-GROUP BY MeasurementDevicesId HAVING COUNT(DISTINCT MeasurementId) = 1
+FROM Live
+GROUP BY MeasurementDevicesId HAVING COUNT(*) = 1
 ORDER BY MeasurementDevicesId;
 
-WITH Newest AS
+WITH Live AS
 (
-    SELECT c.MeasurementDevicesId, c.MeasurementId,
-           Rnk = RANK() OVER (PARTITION BY c.MeasurementDevicesId ORDER BY c.CorVersion DESC)
-    FROM dbo.MeasurementDevicesCorrections AS c
-    JOIN dbo.MeasurementDevices AS md ON md.ID = c.MeasurementDevicesId AND md.IsDeleted = 0
-    WHERE c.IsDeleted = 0 AND c.MeasurementId IS NOT NULL
+    SELECT DISTINCT s.MeasurementDevicesId, s.MeasurementId
+    FROM dbo.DeviceCorrectionSets AS s
+    JOIN dbo.MeasurementDevices AS md ON md.ID = s.MeasurementDevicesId AND md.IsDeleted = 0
+    WHERE s.IsDeleted = 0 AND s.CorrectionMethodId = 1
 )
 SELECT TOP (1) @D2 = MeasurementDevicesId, @M2 = MIN(MeasurementId), @Other = MAX(MeasurementId)
-FROM Newest WHERE Rnk = 1
-GROUP BY MeasurementDevicesId HAVING COUNT(DISTINCT MeasurementId) = 2
+FROM Live
+GROUP BY MeasurementDevicesId HAVING COUNT(*) = 2
 ORDER BY MeasurementDevicesId;
 
 DECLARE @Before INT, @MaxBefore INT, @After INT, @OldRows INT, @OldRowsAfter INT;
@@ -75,9 +76,11 @@ DECLARE @Before INT, @MaxBefore INT, @After INT, @OldRows INT, @OldRowsAfter INT
 /* =============================================================================================
    Section 1 - a dry run writes nothing
    ============================================================================================= */
-SELECT @Before = COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1;
+SET @Before = (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s
+                ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId WHERE s.MeasurementDevicesId = @D1);
 INSERT #R EXEC dbo.SaveMasterSensorCorrectionsBatch @Email, @D1, @Points, @M1, NULL, NULL, 0;
-SELECT @After = COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1;
+SET @After = (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s
+                ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId WHERE s.MeasurementDevicesId = @D1);
 
 INSERT @Out SELECT N'1 dry run', N'@Apply = 0 writes no rows',
        CAST(@Before AS NVARCHAR(40)), CAST(@After AS NVARCHAR(40)),
@@ -98,8 +101,9 @@ FROM #R;
    ============================================================================================= */
 BEGIN TRANSACTION;
 
-SELECT @MaxBefore = MAX(CorVersion), @OldRows = COUNT(*)
-FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1 AND IsDeleted = 0;
+SELECT @MaxBefore = MAX(s.CorVersion), @OldRows = COUNT(*)
+FROM dbo.DeviceCorrectionSets AS s JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
+WHERE s.MeasurementDevicesId = @D1 AND s.IsDeleted = 0;
 
 DELETE #R;
 INSERT #R EXEC dbo.SaveMasterSensorCorrectionsBatch @Email, @D1, @Points, @M1, NULL, NULL, 1;
@@ -107,10 +111,11 @@ INSERT #R EXEC dbo.SaveMasterSensorCorrectionsBatch @Email, @D1, @Points, @M1, N
 INSERT @Out SELECT N'2 save', N'new version = previous highest + 1',
        CAST(@MaxBefore + 1 AS NVARCHAR(40)), CAST(MAX(CorVersion) AS NVARCHAR(40)),
        CASE WHEN MAX(CorVersion) = @MaxBefore + 1 THEN N'PASS' ELSE N'FAIL' END
-FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1 AND IsDeleted = 0;
+FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @D1 AND IsDeleted = 0;
 
-SELECT @OldRowsAfter = COUNT(*) FROM dbo.MeasurementDevicesCorrections
-WHERE MeasurementDevicesId = @D1 AND IsDeleted = 0 AND CorVersion <= @MaxBefore;
+SELECT @OldRowsAfter = COUNT(*)
+FROM dbo.DeviceCorrectionSets AS s JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
+WHERE s.MeasurementDevicesId = @D1 AND s.IsDeleted = 0 AND s.CorVersion <= @MaxBefore;
 INSERT @Out SELECT N'2 save', N'earlier versions are left untouched',
        CAST(@OldRows AS NVARCHAR(40)), CAST(@OldRowsAfter AS NVARCHAR(40)),
        CASE WHEN @OldRows = @OldRowsAfter THEN N'PASS' ELSE N'FAIL' END;
@@ -138,9 +143,11 @@ FROM dbo.fnMasterValueAfterCorrection(@D1, 250, @M1) AS f;
 
 /* the same points again: nothing to write */
 DELETE #R;
-SELECT @Before = COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1;
+SET @Before = (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s
+                ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId WHERE s.MeasurementDevicesId = @D1);
 INSERT #R EXEC dbo.SaveMasterSensorCorrectionsBatch @Email, @D1, @Points, @M1, NULL, NULL, 1;
-SELECT @After = COUNT(*) FROM dbo.MeasurementDevicesCorrections WHERE MeasurementDevicesId = @D1;
+SET @After = (SELECT COUNT(*) FROM dbo.DeviceCorrectionPoints AS p JOIN dbo.DeviceCorrectionSets AS s
+                ON s.DeviceCorrectionSetId = p.DeviceCorrectionSetId WHERE s.MeasurementDevicesId = @D1);
 INSERT @Out SELECT N'2 repeat', N'saving identical points again writes nothing',
        CONCAT(@Before, N' NoChange'), CONCAT(@After, N' ', (SELECT MIN(Outcome) FROM #R)),
        CASE WHEN @Before = @After AND (SELECT MIN(Outcome) FROM #R) = N'NoChange'
@@ -152,16 +159,15 @@ ROLLBACK TRANSACTION;
 /* =============================================================================================
    Section 3 - a two-quantity master keeps its other certificate
 
-   The function reads the newest CorVersion of the whole device. Without the carry-forward, saving
-   one quantity would leave the other with no rows in the newest version and it would stop
-   answering. Its answer before and after the save must be identical.
+   Each quantity has its own current certificate (MBA-950). Saving one quantity must not change
+   the other's answer - the old tables versioned the whole device and needed a carry-forward copy
+   for that. Its answer before and after the save must be identical.
    ============================================================================================= */
 IF @D2 IS NOT NULL
 BEGIN
     DECLARE @Probe DECIMAL(18,6) =
-        (SELECT TOP (1) c.Value1 FROM dbo.MeasurementDevicesCorrections AS c
-         WHERE c.MeasurementDevicesId = @D2 AND c.MeasurementId = @Other AND c.IsDeleted = 0
-         ORDER BY c.CorVersion DESC, c.Value1);
+        (SELECT MIN(p.Reference) FROM dbo.fnCurrentDeviceCorrectionSet(@D2, @Other) AS c
+         JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = c.DeviceCorrectionSetId);
     DECLARE @OtherBefore DECIMAL(18,6) =
         (SELECT CorrectedExact FROM dbo.fnMasterValueAfterCorrection(@D2, @Probe + 0.5, @Other));
 

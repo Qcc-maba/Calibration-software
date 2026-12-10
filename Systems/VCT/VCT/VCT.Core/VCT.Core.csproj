@@ -64,9 +64,15 @@
     <Compile Include="Events\DeviceEventArgs.cs" />
     <Compile Include="Events\EventsBus.cs" />
     <Compile Include="Events\LiveHardwareReconfiguredEventArgs.cs" />
+    <Compile Include="Journal\JournalFeed.cs" />
+    <Compile Include="Journal\JournalLine.cs" />
+    <Compile Include="Journal\JournalReadingBuilder.cs" />
+    <Compile Include="Journal\SessionJournal.cs" />
+    <Compile Include="Journal\SessionState.cs" />
     <Compile Include="Device\Sessions\RateSession.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="ServerCore.cs" />
+    <Compile Include="ServerCore.JournalFeed.cs" />
     <Compile Include="Settings\DeviceSettings.cs" />
     <Compile Include="Settings\VCTSettings.cs" />
   </ItemGroup>

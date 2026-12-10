@@ -230,7 +230,12 @@ FROM [dbo].[Statuses] as s
 
 JOIN [dbo].[StatusesCategories] as sc ON s.StatusCategoryId = sc.StatusCategoryId
 
-WHERE sc.StatusDescriptionENG='OrderStatus' AND s.StatusDescriptionENG <> 'Executed'
+/*  MBA-926: this excluded 'Executed', which is not a status in dbo.Statuses (STAGE 2026-12-10:
+    the twelve OrderStatus rows are 65-76 and none is named that), so it excluded nothing and a
+    closed order would have stayed on the packing screen. The status meant is 75 Finished,
+    the one the packer, driver and external calibrator set when an order is closed.
+    Same fix as MBA-902 made in dbo.GetWorkPlanData for the coordinator and validator screens. */
+WHERE sc.StatusDescriptionENG='OrderStatus' AND s.StatusDescriptionENG <> 'Finished'
 
 
 
@@ -263,6 +268,27 @@ SELECT @AwaitConfHeb = s2.StatusDescriptionHEB,
 FROM [dbo].[Statuses] as s2
 JOIN [dbo].[StatusesCategories] as sc2 ON s2.StatusCategoryId = sc2.StatusCategoryId
 WHERE sc2.StatusDescriptionENG = 'OrderStatus' AND s2.StatusDescriptionENG = 'AwaitingConfirmation';
+
+/*  MBA-919: the packing screen shows ExpectedReturnDate (original) and ActualReturnDate (current)
+    in place of the reception and calibration dates. Both are sparse - about a third of packing
+    rows carry them - so a plain ORDER BY ... ASC opened the screen on blank rows, because SQL
+    Server sorts NULLs first. Rows that HAVE a value come first in both directions and the
+    requested direction orders them, the same treatment GetWorkPlanData gives these two columns
+    on the validator (MBA-905). The expression is the column itself rather than the alias, since
+    ORDER BY cannot use a select-list alias inside an expression.
+    Many rows share a date and two thirds share NULL, so the table's primary key
+    (OrderDetailId, OrderDetailsItemId - the item id alone is not unique) ends the sort: without it
+    the order of ties is arbitrary and OFFSET/FETCH paging could repeat or skip rows. */
+DECLARE @SortExpr NVARCHAR(200) = NULL;
+IF @OrderBy = N'ExpectedReturnDate' SET @SortExpr = N'itm.ExpectedReturnDate';
+IF @OrderBy = N'ActualReturnDate'   SET @SortExpr = N'itm.ActualReturnDate';
+IF @SortExpr IS NOT NULL
+BEGIN
+    SET @OrderBy = CONCAT(N'IIF(', @SortExpr, N' IS NULL,1,0) ASC, ', @SortExpr,
+                          CASE WHEN @OrderByAsc = 0 THEN N' DESC' ELSE N' ASC' END,
+                          N', od.OrderDetailId ASC, itm.OrderDetailsItemId ASC');
+    SET @OrderByAsc = NULL;
+END
 
 DECLARE @sql NVARCHAR(MAX) =
 
@@ -329,6 +355,10 @@ CONCAT(
 	,itm.[ActualCalibrationDate]
 
 	,itm.ExpectedReturnDate as CalibrationDeadline
+
+	,itm.ExpectedReturnDate
+
+	,itm.ActualReturnDate
 
 	,c.CustomerName
 

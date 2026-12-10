@@ -27,28 +27,45 @@
 --              exec dbo.AssignCarToOrder @CarID, @OrderNumber, @Date, @QuartersOfDay, @LoggedInUserEmail
 --
 -- NOTES FOR REVIEW:
---   1. The whole write is wrapped in BEGIN TRY / BEGIN CATCH with a bare ROLLBACK and an
---      EMPTY catch body. Any failure is therefore SILENTLY SWALLOWED: the transaction
---      rolls back but the caller (tRPC mutation) still sees success. Preserved as-is to
---      match the deployed behavior — reviewer should decide whether to re-THROW so the
---      app can surface save failures to the coordinator.
+--   1. Errors reach the caller (MBA-862, MBA-1046). The original CATCH rolled back and
+--      returned nothing, so a failed save came back to the app as success and the
+--      coordinator saw the assignment vanish with no error (MBA-1046). The CATCH now
+--      rolls back and re-THROWs. SET XACT_ABORT ON makes any error inside the
+--      transaction doom it, so no statement after a failed one can commit. The
+--      re-THROW was committed in August (37e87a5) but never reached STAGE: on
+--      2026-12-03 STAGE still had the silent CATCH (modify_date 2026-08-31 09:10).
 --   2. The quarter guard `SUM(QuarterId) > 6` is only a coarse sanity check (0+1+2+3 = 6),
 --      so it never rejects a legitimate full-day selection but also does not validate that
---      values are strictly within {0,1,2,3}. Preserved from the original.
---   3. On UPDATE the quarter columns are set from COALESCE(new, existing), i.e. quarters
---      are additive/merge-only — this SP cannot CLEAR a previously-set quarter (that path
---      is handled by dbo.RemoveCarAssignment / MBA-567). Confirm this is intended.
+--      values are strictly within {0,1,2,3}. Preserved from the original for the default mode;
+--      @ReplaceQuarters = 1 validates the list strictly (note 3).
+--   3. Time slots. By default (@ReplaceQuarters = 0) an existing car-day keeps its slots and
+--      gains the ones passed: COALESCE(new, existing), so a slot can never be cleared. To
+--      drop one, the edit dialogs removed the whole day (dbo.RemoveCarAssignment) and wrote
+--      it again, which sent the calibrators a false "You've been unassigned" notification on
+--      every such edit and risked the day if the second call failed.
+--      MBA-1046 (Dako, Jira 38627): @ReplaceQuarters = 1 makes @QuartersOfDay the car-day's
+--      exact set - slots not passed are cleared - so a same-car, same-day edit is one call.
+--      An empty set, or a slot outside 0..3, is refused then (51000): removing the day is
+--      RemoveCarAssignment's job. Optional and last, so existing callers keep the merge.
+--      A slot change is silent in both modes: nobody on the car-day is notified (adding
+--      slots never notified either). Announcing changed hours would be a new notification.
+--   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
+--      adopted whatever their date (they carry the order's start date, never NULL), and a
+--      car-day with nobody on it copies from the order's earliest day on any car when this car
+--      has none. Only live rows are read or moved. See the comment above the back-fill.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @CarID INT,
 @OrderNumber NCHAR(12),
 @Date DATE,
 @QuartersOfDay NVARCHAR(10),
-@LoggedInUserEmail NVARCHAR(100) = NULL
+@LoggedInUserEmail NVARCHAR(100) = NULL,
+@ReplaceQuarters BIT = 0   -- MBA-1046: 1 = @QuartersOfDay is the car-day's exact set (note 3)
 --EXEC dbo.AssignCarToOrder @CarID = 3,@OrderNumber = 'LA25101669',@Date = '2025-04-11',@QuartersOfDay ='0,1,2,3'
 
 AS
 BEGIN
+SET XACT_ABORT ON;
 
 DECLARE @LoggedInUserId INT
 DECLARE @SourceId TINYINT
@@ -69,6 +86,21 @@ SELECT Value FROM dbo.ParseCSVToTable(@QuartersOfDay)
 
 if (SELECT SUM(QuarterId) FROM #QuartersOfDay) > 6
 THROW 51000, 'Incorrect values passed for quaters.', 1;
+
+/* Replace mode clears every slot not named, so a bad list must not get through: '' parses as one
+   row read as slot 0, and a value outside 0..3 (e.g. '1,5') passes the SUM guard above. */
+IF @ReplaceQuarters = 1 AND (NULLIF(LTRIM(RTRIM(@QuartersOfDay)), N'') IS NULL
+                             OR NOT EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId BETWEEN 0 AND 3))
+THROW 51000, 'At least one time slot is required when replacing the time slots.', 1;
+
+/* Checked on the raw list as well: dbo.ParseCSVToTable returns an empty piece for '1,,3', '1,3,'
+   or ',1', and an empty piece becomes slot 0. Spaces are allowed; anything else but 0-3 and
+   single commas between them is refused. */
+DECLARE @SlotList NVARCHAR(10) = REPLACE(@QuartersOfDay, N' ', N'')
+IF @ReplaceQuarters = 1 AND (EXISTS (SELECT 1 FROM #QuartersOfDay WHERE QuarterId IS NULL OR QuarterId NOT BETWEEN 0 AND 3)
+                             OR @SlotList LIKE N'%[^0-3,]%' OR @SlotList LIKE N'%,,%'
+                             OR @SlotList LIKE N',%' OR @SlotList LIKE N'%,')
+THROW 51000, 'Time slots must be 0 to 3 when replacing the time slots.', 1;
 
 DECLARE @OrderWorkPlanId INT
 SELECT @OrderWorkPlanId =  o.OrderWorkPlanId FROM [dbo].[OrderWorkPlans] as o
@@ -96,17 +128,32 @@ SELECT
     @part3db = MAX(CASE WHEN QuarterId = 3 THEN 1 ELSE NULL END)
 FROM #QuartersOfDay;
 
-SELECT  @part0db =  COALESCE(@part0db,AssignQuater0),
-		@part1db =  COALESCE(@part1db,AssignQuater1),
-		@part2db =  COALESCE(@part2db,AssignQuater2),
-		@part3db =  COALESCE(@part3db,AssignQuater3),
-		@exists = 1
-FROM [dbo].[CarsToOrder] as cto
-WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
-		AND cto.AssignDate = @Date AND cto.IsDeleted = 0
-
 BEGIN TRY
 	BEGIN TRAN
+		/* MBA-1046 (CS PR #91): one writer at a time per order. The calibrators dialog fires one call
+		per car and date at once (Promise.all), and AssignCarToOrder / RemoveCarAssignment /
+		AssignCalibratorsToOrder all decide "does this person already have a live row?" before they
+		write; two concurrent calls could both answer no and both insert. The lock is released at
+		COMMIT or ROLLBACK. */
+		DECLARE @OrderLock NVARCHAR(255) = CONCAT(N'MBA1046.OrderAssignment.', @OrderWorkPlanId);
+		DECLARE @OrderLockResult INT;
+		EXEC @OrderLockResult = sys.sp_getapplock @Resource = @OrderLock, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 30000;
+		IF @OrderLockResult < 0
+		    THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
+
+		/* Read the car-day under the lock (PR #91 re-check): read before it, two calls for a car-day
+		   that did not exist yet both saw none, and the second inserted a duplicate CarsToOrder row
+		   after waiting - e.g. a client retry overlapping an aborted call still running here.
+		   With @ReplaceQuarters = 1 the existing slots are not merged in (note 3). */
+		SELECT  @part0db =  IIF(@ReplaceQuarters = 1, @part0db, COALESCE(@part0db,AssignQuater0)),
+				@part1db =  IIF(@ReplaceQuarters = 1, @part1db, COALESCE(@part1db,AssignQuater1)),
+				@part2db =  IIF(@ReplaceQuarters = 1, @part2db, COALESCE(@part2db,AssignQuater2)),
+				@part3db =  IIF(@ReplaceQuarters = 1, @part3db, COALESCE(@part3db,AssignQuater3)),
+				@exists = 1
+		FROM [dbo].[CarsToOrder] as cto
+		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
+				AND cto.AssignDate = @Date AND cto.IsDeleted = 0
+
 		IF @exists IS NULL
 
 		INSERT [dbo].[CarsToOrder](CarId,OrderWorkPlanId,AssignDate,AssignQuater0,AssignQuater1,AssignQuater2,AssignQuater3,UpdateUserID)
@@ -132,11 +179,44 @@ BEGIN TRY
 		WHERE CarId = @CarID AND OrderWorkPlanId = @OrderWorkPlanId
 				AND AssignDate = @Date AND IsDeleted = 0
 
-		IF EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0)
-			UPDATE [dbo].[MeasurementDevicesToOrderHeaders]
-			SET CarId = @CarID,
-				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+		/* MBA-1046: bring the order's equipment and calibrators onto this car-day.
+		   1. Adopt the rows that are on no car yet. dbo.AssignCalibratorsToOrder writes a
+		      calibrator with the order's start date and no car, so the old test "CarId and
+		      AssigmentDate both NULL" never matched one (STAGE 2026-12-03: 0 such rows, but
+		      17 calibrator and 8 equipment rows with a date and no car). A no-car row means "on the
+		      order, not on a car yet" (MBA-1046 decision, CS PR #91). One row per person or device
+		      is adopted; their other no-car rows are dropped once they are on this car-day.
+		   2. If nothing is on this car-day after that, copy the set of the order's earliest
+		      day on this car, as before; failing that, the earliest day on any car. The second
+		      source is new: an order moved to a car it never used came out with no calibrator,
+		      and so was missing from the work diary. Rows on another car on the SAME day are
+		      never a source, and no calibrator or device already on another car that day is
+		      moved or copied, because each rides one car a day. */
+		;WITH nocar AS (
+			SELECT md.*, ROW_NUMBER() OVER (PARTITION BY md.MeasurementDeviceId ORDER BY md.MeasurementDevicesToOrderHeadersId) AS rn
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+			WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0)
+		UPDATE nocar
+		SET CarId = @CarID,
+			AssigmentDate = @Date
+		WHERE rn = 1
+			AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as x
+			                WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			                  AND x.IsDeleted = 0 AND x.MeasurementDeviceId = nocar.MeasurementDeviceId)
+			AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as busy
+			                WHERE busy.MeasurementDeviceId = nocar.MeasurementDeviceId AND busy.AssigmentDate = @Date
+			                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+
+		/* A device now on this car-day needs no order-level row any more: drop its other no-car rows. */
+		UPDATE md
+		SET IsDeleted = 1,
+			UpdatedDate = GETDATE(),
+			UpdateUserID = @LoggedInUserId
+		FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
+		WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0
+			AND EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as x
+			            WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			              AND x.IsDeleted = 0 AND x.MeasurementDeviceId = md.MeasurementDeviceId)
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[MeasurementDevicesToOrderHeaders]
@@ -148,19 +228,44 @@ BEGIN TRY
 
 			SELECT TOP 1 WITH TIES
 					@OrderWorkPlanId,
-					[MeasurementDeviceId],
+					src.[MeasurementDeviceId],
 					@LoggedInUserId,
 					@Date,
 					@CarID
-			FROM [dbo].[MeasurementDevicesToOrderHeaders]
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND IsDeleted = 0
-			ORDER BY RANK() OVER(PARTITION BY OrderWorkPlanId ORDER BY AssigmentDate)
+			FROM [dbo].[MeasurementDevicesToOrderHeaders] as src
+			WHERE src.OrderWorkPlanId = @OrderWorkPlanId AND src.CarId IS NOT NULL AND src.IsDeleted = 0
+				AND NOT (src.AssigmentDate = @Date AND src.CarId <> @CarID)
+				/* nor a device already riding another car that day, on any order */
+				AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] as busy
+				                WHERE busy.MeasurementDeviceId = src.MeasurementDeviceId AND busy.AssigmentDate = @Date
+				                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+			ORDER BY IIF(src.CarId = @CarID, 0, 1), src.AssigmentDate, src.CarId
 
-		IF EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL AND IsDeleted = 0)
-			UPDATE [dbo].[CalibratorsToWorkPlan]
-			SET CarId = @CarID,
-				AssigmentDate = @Date
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId IS NULL AND AssigmentDate IS NULL
+		;WITH nocar AS (
+			SELECT cal.*, ROW_NUMBER() OVER (PARTITION BY cal.CalibratorId ORDER BY cal.CalibratorsToWorkPlanId) AS rn
+			FROM [dbo].[CalibratorsToWorkPlan] as cal
+			WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0)
+		UPDATE nocar
+		SET CarId = @CarID,
+			AssigmentDate = @Date
+		WHERE rn = 1
+			AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as x
+			                WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			                  AND x.IsDeleted = 0 AND x.CalibratorId = nocar.CalibratorId)
+			AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
+			                WHERE busy.CalibratorId = nocar.CalibratorId AND busy.AssigmentDate = @Date
+			                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+
+		/* A calibrator now on this car-day needs no order-level row any more: drop the other no-car rows. */
+		UPDATE cal
+		SET IsDeleted = 1,
+			UpdatedDate = GETDATE(),
+			UpdateUserID = @LoggedInUserId
+		FROM [dbo].[CalibratorsToWorkPlan] as cal
+		WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0
+			AND EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as x
+			            WHERE x.OrderWorkPlanId = @OrderWorkPlanId AND x.CarId = @CarID AND x.AssigmentDate = @Date
+			              AND x.IsDeleted = 0 AND x.CalibratorId = cal.CalibratorId)
 
 		IF NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND AssigmentDate = @Date AND IsDeleted = 0)
 			INSERT INTO [dbo].[CalibratorsToWorkPlan]
@@ -172,13 +277,18 @@ BEGIN TRY
 
 			SELECT TOP 1 WITH TIES
 					@OrderWorkPlanId,
-					[CalibratorId],
+					src.[CalibratorId],
 					@LoggedInUserId,
 					@Date,
 					@CarID
-			FROM [dbo].[CalibratorsToWorkPlan]
-			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarID AND IsDeleted = 0
-			ORDER BY RANK() OVER(PARTITION BY OrderWorkPlanId ORDER BY AssigmentDate)
+			FROM [dbo].[CalibratorsToWorkPlan] as src
+			WHERE src.OrderWorkPlanId = @OrderWorkPlanId AND src.CarId IS NOT NULL AND src.IsDeleted = 0
+				AND NOT (src.AssigmentDate = @Date AND src.CarId <> @CarID)
+				/* nor anyone already riding another car that day, on any order */
+				AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
+				                WHERE busy.CalibratorId = src.CalibratorId AND busy.AssigmentDate = @Date
+				                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
+			ORDER BY IIF(src.CarId = @CarID, 0, 1), src.AssigmentDate, src.CarId
 
 	COMMIT
 END TRY

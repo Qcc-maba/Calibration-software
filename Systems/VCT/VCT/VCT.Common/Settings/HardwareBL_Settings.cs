@@ -41,6 +41,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         public HardwareBL_DeviceType Fluke5322a { get; private set; }
         /// <summary>Meatest M-142 multifunction calibrator - a source that also has an internal meter.</summary>
         public HardwareBL_DeviceType MeatestM142 { get; private set; }
+        /// <summary>GW Instek DAQ-9600 with DAQ-901 cards, a multi-channel temperature logger (MBA-1058).</summary>
+        public HardwareBL_DeviceType Daq9600 { get; private set; }
 
         #endregion
 
@@ -63,6 +65,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             Fluke5522a = new HardwareBL_DeviceType();
             Fluke5322a = new HardwareBL_DeviceType();
             MeatestM142 = new HardwareBL_DeviceType();
+            Daq9600 = new HardwareBL_DeviceType();
         }
 
         #endregion
@@ -315,6 +318,23 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                         SensType = SensorType.SensorTypes.None,
                         MeasureType = SensorType.MeasureTypes.VoltageDC,
                     },
+                },
+                Daq9600 = new HardwareBL_DeviceType()
+                {
+                    // App numbering (1-60); the BL maps 1-20 to 101-120, 21-40 to 201-220. The operator's
+                    // Confirm replaces the list. Five channels, as on the bench (21-675's K probes, 101-105).
+                    Channels = new List<int>() { 1, 2, 3, 4, 5 },
+                    Interval = 10,
+                    MeasurementRate = HardwareBL_DeviceType.MeasurementRates.FAST,
+                    MaxNumOfChannels = 60,
+                    Sensor = new SensorType
+                    {
+                        SensType = SensorType.SensorTypes.TCouple,
+                        ThermocoupleType = SensorType.ThermocoupleTypes.K,
+                        MeasureType = SensorType.MeasureTypes.TEMP,
+                    },
+                    // No station master: each channel is compensated with the sensor the operator associates.
+                    Masters = new List<string>()
                 }
             };
 
@@ -410,6 +430,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             if (sn.IndexOf("5522A", StringComparison.OrdinalIgnoreCase) >= 0) return Fluke5522a;
             if (sn.IndexOf("5322A", StringComparison.OrdinalIgnoreCase) >= 0) return Fluke5322a;
             if (sn.IndexOf("M-142", StringComparison.OrdinalIgnoreCase) >= 0) return MeatestM142;
+            // before "Instek": the DAQ-9600 has its own SN, and the vendor-wide family is the never-finished BL
+            if (sn.IndexOf("DAQ-9600", StringComparison.OrdinalIgnoreCase) >= 0) return Daq9600;
             if (sn.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) >= 0) return Agilent;
             if (sn.IndexOf("TAU", StringComparison.OrdinalIgnoreCase) >= 0) return Additel;
             if (sn.IndexOf("Optidew", StringComparison.OrdinalIgnoreCase) >= 0) return Optidew;
@@ -491,6 +513,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             yield return new KeyValuePair<string, HardwareBL_DeviceType>("Fluke5522a", Fluke5522a);
             yield return new KeyValuePair<string, HardwareBL_DeviceType>("Fluke5322a", Fluke5322a);
             yield return new KeyValuePair<string, HardwareBL_DeviceType>("MeatestM142", MeatestM142);
+            yield return new KeyValuePair<string, HardwareBL_DeviceType>("Daq9600", Daq9600);
         }
 
         /// <summary>Maps the app's Rate free-text ('איטי'/'מהיר', 'slow'/'fast') to the BL rate enum.</summary>
@@ -670,6 +693,129 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             return string.Format("{0} (master {1}): {2}", targetName, id, string.Join(", ", applied));
         }
 
+        /// <summary>
+        /// MBA-1007: the families whose BL compensates each channel with its own associated sensor. The
+        /// others still compensate with <see cref="HardwareBL_DeviceType.Masters"/> (Agilent34401aBL among
+        /// them), so a sensor is not recorded for them - the log would name a sensor that is not used.
+        /// </summary>
+        public static readonly IReadOnlyCollection<string> ChannelMasterFamilies =
+            new HashSet<string>(new[] { "Hydra2", "Daq9600" }, StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// MBA-1007: records that <paramref name="channelsCsv"/> of logger <paramref name="loggerId"/>
+        /// carry sensor <paramref name="masterId"/>, so their readings are compensated with that sensor's
+        /// certificate rather than the settings file's master. Routed exactly as the channel list is
+        /// (<see cref="ResolveLiveFamilyKey"/>), and held the same way when no logger is identified yet,
+        /// because the first Confirm arrives before identification.
+        /// <para>
+        /// The map is per family, not per connection like the labels: a reading is compensated once, in the
+        /// BL, before it is broadcast to every client. So, like the channel list, the last client to
+        /// configure the logger decides.
+        /// </para>
+        /// Returns a summary for the log, or null when nothing was routed or nothing changed.
+        /// </summary>
+        /// <param name="replace">True for an association that is the whole channel list (no LoggerConfiguration on its connection).</param>
+        public string SetWebSocketChannelMasters(string loggerId, string channelsCsv, string masterId, bool replace)
+        {
+            if (string.IsNullOrWhiteSpace(loggerId) || string.IsNullOrWhiteSpace(masterId)) return null;
+            var id = loggerId.Trim();
+            var master = masterId.Trim();
+            var channels = ParseChannels(channelsCsv);
+
+            if (!TryRouteChannelMasters(id, out var key, out var target))
+            {
+                if (key == null) HoldPendingChannelMasters(id, m => m.With(channels, master, replace), DateTime.UtcNow);
+                return null;
+            }
+
+            var before = target.ChannelMasters ?? ChannelMasterMap.Empty;
+            var after = before.With(channels, master, replace);
+            target.ChannelMasters = after;
+            var text = after.ToString();
+            if (text == before.ToString() && string.Equals(after.Last, before.Last, StringComparison.OrdinalIgnoreCase)) return null;
+            return string.Format("{0} (logger {1}): compensation {2}", key, id, text);
+        }
+
+        /// <summary>
+        /// MBA-1007 (review of #41): a LoggerConfiguration forgets which sensor each channel carried, keeping
+        /// the last one. It clears the logger's channel labels too, so a channel no association names again
+        /// was labelled with the last association but still compensated with its old sensor - run 1 had
+        /// 31-98 on 11-14, run 2 associated 21-675 with 11-13 only, and channel 14 was shown as 21-675 and
+        /// corrected as 31-98. Keeping <see cref="ChannelMasterMap.Last"/> means a scan that lands between
+        /// the configuration and its associations (the graph screen re-sends both mid-run) is compensated
+        /// with the previous sensor, the one it is labelled with, never with the settings file's master.
+        /// </summary>
+        public string ClearWebSocketChannelMasters(string loggerId)
+        {
+            if (string.IsNullOrWhiteSpace(loggerId)) return null;
+            var id = loggerId.Trim();
+
+            if (!TryRouteChannelMasters(id, out var key, out var target))
+            {
+                if (key == null) HoldPendingChannelMasters(id, m => m.WithoutChannels(), DateTime.UtcNow);
+                return null;
+            }
+
+            var before = target.ChannelMasters ?? ChannelMasterMap.Empty;
+            if (before.ByChannel.Count == 0) return null;
+            target.ChannelMasters = before.WithoutChannels();
+            return string.Format("{0} (logger {1}): compensation per channel cleared, {2} until the sensors are associated again",
+                key, id, before.Last ?? "the settings file's master");
+        }
+
+        /// <summary>
+        /// MBA-1007: the family a logger's sensors are recorded on. False with a null key when no logger is
+        /// identified yet (the caller holds them), false with a key when that family does not compensate per
+        /// channel (<see cref="ChannelMasterFamilies"/>).
+        /// </summary>
+        private bool TryRouteChannelMasters(string loggerId, out string key, out HardwareBL_DeviceType target)
+        {
+            key = ResolveLiveFamilyKey(loggerId);
+            target = null;
+            if (key == null || !ChannelMasterFamilies.Contains(key)) return false;
+            var k = key;
+            target = Families().FirstOrDefault(f => string.Equals(f.Key, k, StringComparison.OrdinalIgnoreCase)).Value;
+            return target != null;
+        }
+
+        /// <summary>
+        /// MBA-1012 PR 5: one logger's setup from the session journal, applied straight to the family the
+        /// session bound it to (<c>LoggerBound.family</c>) - not routed by its MABA id like a message from the
+        /// app. Routing falls back to the single live family, which after a restart is the FIRST logger's
+        /// family by the time a second is identified, and would put the second logger's channels and sensors
+        /// on the first. Replaces the family's channel list, rate and interval, and its per-channel sensors,
+        /// as a Confirm does; drops anything held for the logger. Null when the family is unknown.
+        /// </summary>
+        /// <param name="sensors">Each sensor's MABA id and its channels.</param>
+        public string RestoreFamilyConfig(string familyName, string loggerId, string rate, string interval, string channelsCsv,
+                                          IEnumerable<KeyValuePair<string, string>> sensors)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(loggerId)) return null;
+            var id = loggerId.Trim();
+            var fam = Families().FirstOrDefault(f => string.Equals(f.Key, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (fam.Value == null) return null;
+
+            ClearPendingWebSocketConfig(id);
+            var name = fam.Key + " (restored from the session journal)";
+            var summary = ApplyTo(fam.Value, name, id, rate, interval, channelsCsv);
+
+            if (ChannelMasterFamilies.Contains(fam.Key))
+            {
+                var map = ChannelMasterMap.Empty;
+                foreach (var sensor in sensors ?? Enumerable.Empty<KeyValuePair<string, string>>())
+                {
+                    if (string.IsNullOrWhiteSpace(sensor.Key)) continue;
+                    map = map.With(ParseChannels(sensor.Value), sensor.Key.Trim(), replace: false);
+                }
+                if (!map.IsEmpty || !fam.Value.ChannelMasters.IsEmpty)
+                {
+                    fam.Value.ChannelMasters = map;
+                    summary = (summary ?? string.Format("{0} (master {1}): ", name, id)) + (summary == null ? "" : ", ") + "compensation " + map;
+                }
+            }
+            return summary ?? name + ": unchanged";
+        }
+
         #region configuration that arrives before the logger is identified (MBA-967)
 
         /*  On the operator's first Confirm the app sends LoggerConfiguration, SensorsAssociation and
@@ -700,6 +846,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             public string Rate;
             public string Interval;
             public string Channels;
+            /// <summary>MBA-1007: the sensor on each channel, held with the channel list it came with.</summary>
+            public ChannelMasterMap ChannelMasters = ChannelMasterMap.Empty;
             public DateTime ReceivedUtc;
         }
 
@@ -734,6 +882,22 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                         ? string.Join(",", UnionChannels(ParseChannels(p.Channels), ParseChannels(channelsCsv)))
                         : channelsCsv;
                 }
+                p.ReceivedUtc = nowUtc;
+                _pendingConfigs[loggerId] = p;
+            }
+        }
+
+        /// <summary>MBA-1007: applies <paramref name="change"/> to the sensors held with the logger's held configuration.</summary>
+        internal static void HoldPendingChannelMasters(string loggerId, Func<ChannelMasterMap, ChannelMasterMap> change, DateTime nowUtc)
+        {
+            lock (_activeFamiliesLock)
+            {
+                if (!_pendingConfigs.TryGetValue(loggerId, out var p) || nowUtc - p.ReceivedUtc > PendingConfigLifetime)
+                {
+                    p = new PendingWebSocketConfig { LoggerId = loggerId };
+                }
+
+                p.ChannelMasters = change(p.ChannelMasters ?? ChannelMasterMap.Empty);
                 p.ReceivedUtc = nowUtc;
                 _pendingConfigs[loggerId] = p;
             }
@@ -797,7 +961,18 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             {
                 if (string.Equals(fam.Key, familyName, StringComparison.OrdinalIgnoreCase))
                 {
-                    return ApplyTo(fam.Value, fam.Key + " (held until the logger was identified)", p.LoggerId, p.Rate, p.Interval, p.Channels);
+                    var name = fam.Key + " (held until the logger was identified)";
+                    var summary = ApplyTo(fam.Value, name, p.LoggerId, p.Rate, p.Interval, p.Channels);
+
+                    // MBA-1007: the sensors came with the same Confirm, so they replace whatever the
+                    // family was compensating with, the way its channel list was just replaced.
+                    if (p.ChannelMasters != null && !p.ChannelMasters.IsEmpty && ChannelMasterFamilies.Contains(fam.Key))
+                    {
+                        fam.Value.ChannelMasters = p.ChannelMasters;
+                        summary = (summary ?? string.Format("{0} (master {1}): ", name, p.LoggerId)) +
+                                  (summary == null ? "" : ", ") + "compensation " + p.ChannelMasters;
+                    }
+                    return summary;
                 }
             }
             return null;

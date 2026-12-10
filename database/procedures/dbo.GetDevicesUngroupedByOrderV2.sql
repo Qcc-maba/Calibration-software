@@ -1,4 +1,4 @@
-﻿CREATE PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
+﻿CREATE OR ALTER PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
     @OrderNumber NVARCHAR(20) = NULL,
     @MainCategories NVARCHAR(MAX) = NULL,
     @SecondaryCategories NVARCHAR(MAX) = NULL,
@@ -63,8 +63,19 @@ DECLARE @StatusesForOrders NVARCHAR(MAX)
 SELECT @StatusesForOrders = STRING_AGG(s.StatusId, ',')
 FROM [dbo].[Statuses] as s
 JOIN [dbo].[StatusesCategories] as sc ON s.StatusCategoryId = sc.StatusCategoryId
+/*  MBA-926: this excluded 'Executed', which is not a status in dbo.Statuses, so it excluded
+    nothing. Finished (75) orders are closed and leave the working lists - see the same block in
+    dbo.GetDevicesUngroupedByOrder.
+    One exception: a call that NAMES its orders (@OrderWorkPlanIds) is a lookup, not a list, and
+    gets them whatever their status. The app does this for orders it already holds: the wizard's
+    Priority device texts (devices.ts, getPriorityDeviceTextsByItemId), the driver's client list
+    (ClientListItem.tsx, Page 'packing') and the driver's signature dialog
+    (DriverSignatureDialog.tsx, default Page). Filtering those would blank an order the moment
+    it is closed: the driver would see it with no devices, and the dialog would lose the order
+    number it reads from the first device (review of PR #119). */
 WHERE sc.StatusDescriptionENG = 'OrderStatus'
-  AND s.StatusDescriptionENG <> 'Executed'
+  AND (   s.StatusDescriptionENG <> 'Finished'
+       OR @OrderWorkPlanIds IS NOT NULL)
 
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(

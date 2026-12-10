@@ -64,10 +64,8 @@ BEGIN
     );
 
     /* OPENQUERY so the join to the manufacturer table runs on the remote server. */
-    INSERT INTO #K
-    SELECT MabaID, Description, Manufacturer, Model, SerialNumber, Note, MainClass,
-           WorkRangeUnit, WorkRangeMin, WorkRangeMax, Added, Calibrated, NextCalibration
-    FROM OPENQUERY([31.168.173.93], '
+    DECLARE @Oq NVARCHAR(MAX), @Sql NVARCHAR(MAX);
+    EXEC dbo.BuildPriorityOpenQuery @OpenQuery = @Oq OUTPUT, @RemoteQuery = N'
         SELECT i.MabaID,
                i.Description,
                mnf.Name AS Manufacturer,
@@ -84,7 +82,10 @@ BEGIN
         FROM kyulan.dbo.tblInstr AS i
         LEFT JOIN kyulan.dbo.tblInstrMnf AS mnf ON mnf.ID = i.Manufacturer
         WHERE i.MabaID IS NOT NULL
-          AND i.Removed IS NULL');
+          AND i.Removed IS NULL';
+    SET @Sql = N'SELECT MabaID, Description, Manufacturer, Model, SerialNumber, Note, MainClass, WorkRangeUnit, WorkRangeMin, WorkRangeMax, Added, Calibrated, NextCalibration FROM ' + @Oq;
+    INSERT INTO #K
+    EXEC sys.sp_executesql @Sql;
 
     SELECT k.*,
            u.MeasurementDeviceUnitId AS WorkRangeUnitId
@@ -93,8 +94,9 @@ BEGIN
     LEFT JOIN dbo.MeasurementDeviceUnits AS u
            ON u.MeasurementDeviceUnitSourceId = k.WorkRangeUnit
           AND u.IsDeleted = 0
-    WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices AS m
-                      WHERE m.MabaID = k.MabaID AND m.IsDeleted = 0)
+    /* MBA-1019: a number that resolves - an active device, or an old number of a merged device
+       (kyulan still lists 30-1000-1 / 30-1000-2) - is not missing. */
+    WHERE NOT EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(k.MabaID))
       AND (k.MainClass IS NULL
            OR EXISTS (SELECT 1 FROM dbo.MeasurementDevicesMainClasses AS c WHERE c.Id = k.MainClass))
       AND (@OnlyInCalibrationDate = 0 OR k.NextCalibration > GETDATE());

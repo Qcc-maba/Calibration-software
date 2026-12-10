@@ -1,165 +1,95 @@
 /*
-    dbo.fnHumidityAfterCorrection                                                      MBA-811
+    dbo.fnHumidityAfterCorrection                                              MBA-811, MBA-950
     ---------------------------------------------------------------------------------------------
-    A faithful port of CalibrationRepository.CalcDeviationForTemperatureAndHumidity (Hydra/VCT C#):
-    the deviation on a temperature+humidity master depends on both readings, so it is interpolated
-    over a TRIANGLE of correction points rather than along one axis.
+    The master value after compensation for a HUMIDITY reading: the master's humidity with its
+    certificate deviation removed. The humidity counterpart of dbo.fnMasterValueAfterCorrection.
 
-      - over every triple of points, compute the query point's barycentric weights w1, w2
-      - discard triangles that do not contain it (w1 < 0, w2 < 0, or w1 + w2 > 1)
-      - of those left, take the one whose vertices are collectively nearest
-      - deviation = d1 + w1*(d2 - d1) + w2*(d3 - d1)
-      - result = ROUND(humidity - deviation, 2)     <- it compensates HUMIDITY, not temperature
+    MBA-950: now a wrapper over dbo.fnDeviceCorrection, which reads the generic correction tables.
+    Kept, with the same parameters and output columns, so the read procedures and
+    dbo.GetMasterValuesAfterCorrection do not change.
 
-    @UseSyntheticCorners mirrors CalculateCornersValues, which the C# applies at load time: four
-    points at (minTemp-10, 0), (maxTemp+10, 0), (minTemp-10, 100), (maxTemp+10, 100), each given a
-    blend of the nearest real extremes so a reading outside the measured region still lands inside
-    some triangle. The pairing in the original is asymmetric; it is reproduced literally here
-    rather than corrected.
+    What the lab defined (Nofar, MBA-950, 38472)
+    -------------------------------------------
+    Humidity compensation depends strongly on temperature. The temperature input is the master's
+    temperature AFTER its own compensation, not the set point. The deviation is interpolated over
+    the triangle of certificate points around the reading (dbo.fnDeviceCorrection2D).
 
-    ---------------------------------------------------------------------------------------------
-    READ THIS BEFORE USING IT. The algorithm needs each point to be a (temperature, humidity)
-    coordinate. It reads Value1 as temperature and Value2 as humidity, exactly as the C# does.
+    Which certificate
+    -----------------
+    The master's current %RH certificate (dbo.fnCurrentDeviceCorrectionSet), whichever shape:
+      points  a two-axis certificate over (temperature, humidity): Source 'points'
+      curve   a one-axis curve over humidity, entered the old way in MABA 2000:
+              Source 'curve-humidity', Method 'range'
+    Before MBA-950 the two lived in two tables and points always won. Now the newest certificate
+    wins; the migration placed every points certificate after the device's curves, so the order is
+    the same for what exists today.
 
-    OUR DATA IS NOT THAT SHAPE. In MeasurementDevicesCorrections, Value1/Value2 are the two ends
-    of a RANGE - 24,508 rows have Value2 equal to the next row's Value1, and only 2 do not. A
-    humidity correction is not a second coordinate; it is its own set of rows carrying
-    MeasurementId = %RH, ranged over humidity.
+    'curve-temperature' is gone. It read a %RH curve whose ranges go below 0 over temperature,
+    from the belief that those masters' humidity depends on temperature alone. On STAGE and PROD
+    every such curve is a temperature certificate saved as humidity by mistake (MBA-950 comment
+    38555); the migration copied them as deleted. A humidity certificate is read over humidity,
+    or over temperature and humidity together.
 
-    So on today's data every point is collinear, no three of them enclose anything, and with
-    @UseSyntheticCorners = 0 this returns no rows at all. With the corners on it returns a number
-    interpolated across four synthetic points, which is arithmetic rather than metrology.
+    Without a temperature, a temperature-dependent answer is not given: Deviation NULL and Method
+    'needs-temperature', so the screen can say why. A curve, or points taken at one temperature,
+    need none.
 
-    It is committed because it was asked for and because it is the correct port if correction data
-    with real (temperature, humidity) coordinates ever arrives. It should NOT be wired to a screen
-    against the data as it stands.
+    Output (unchanged)
+    ------
+    Deviation, CorrectedExact, Corrected, ReadingDecimals, OutOfRange, Extrapolated,
+    CertificateTop, LastCalibratedPoint   as in dbo.fnMasterValueAfterCorrection. For points the
+            "top" is the highest reference humidity.
+    Source  'points' | 'curve-humidity'
+    Method  'triangle' | 'line' | 'single' | 'range' | 'needs-temperature'
+    CorVersion, PointCount   of the certificate used (points only)
+    TemperatureUsed          the temperature passed in, for points; NULL for a curve
 
-    The same mismatch is worth checking on the C# side: LoadCorrectionValues decides
-    isTemperatureOnly from HumidityValue == 0, and a range end is rarely 0, so every master
-    fed through GetSensorByName would take the 2D path and treat range ends as humidities.
+    No row when the master has no humidity certificate: the caller shows a dash.
+
+    An inline function now. Its predecessor was multi-statement, and SQL Server cannot ALTER one
+    kind into the other, hence the DROP.
+
+    Covered by database/tests/Test-fnHumidityAfterCorrection.sql.
 */
-
+IF OBJECT_ID('dbo.fnHumidityAfterCorrection', 'TF') IS NOT NULL
+    DROP FUNCTION dbo.fnHumidityAfterCorrection;
+GO
 CREATE OR ALTER FUNCTION dbo.fnHumidityAfterCorrection
 (
     @MeasurementDevicesId INT,
-    @Temperature          FLOAT,
-    @Humidity             FLOAT,
-    @UseSyntheticCorners  BIT = 1
+    @Temperature          DECIMAL(18,6),   /* the master's temperature after its own compensation */
+    @Humidity             DECIMAL(18,6)    /* the master's humidity reading */
 )
 RETURNS TABLE
 AS
 RETURN
 (
-    WITH Ranked AS
-    (
-        SELECT T = CAST(c.Value1 AS FLOAT),
-               H = CAST(c.Value2 AS FLOAT),
-               D = CAST(c.Deviation AS FLOAT),
-               Rnk = RANK() OVER (ORDER BY c.CorVersion DESC)
-        FROM dbo.MeasurementDevicesCorrections AS c
-        WHERE c.MeasurementDevicesId = @MeasurementDevicesId
-          AND ISNULL(c.IsDeleted, 0) = 0
-          AND c.Deviation IS NOT NULL
-          AND c.Value2    IS NOT NULL
-          AND @Temperature IS NOT NULL
-          AND @Humidity    IS NOT NULL
-    ),
-    Actual AS (SELECT T, H, D FROM Ranked WHERE Rnk = 1),
-    Ext  AS (SELECT MinT = MIN(T), MaxT = MAX(T), MinH = MIN(H), MaxH = MAX(H) FROM Actual),
-    E AS
-    (
-        SELECT
-          d_TminHmin = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(H/5)*5 ASC,  T ASC),
-          t_TminHmin = (SELECT TOP (1) T FROM Actual ORDER BY FLOOR(H/5)*5 ASC,  T ASC),
-          d_TmaxHmin = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(H/5)*5 ASC,  T DESC),
-          t_TmaxHmin = (SELECT TOP (1) T FROM Actual ORDER BY FLOOR(H/5)*5 ASC,  T DESC),
-          d_TminHmax = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(H/5)*5 DESC, T ASC),
-          t_TminHmax = (SELECT TOP (1) T FROM Actual ORDER BY FLOOR(H/5)*5 DESC, T ASC),
-          d_TmaxHmax = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(H/5)*5 DESC, T DESC),
-          t_TmaxHmax = (SELECT TOP (1) T FROM Actual ORDER BY FLOOR(H/5)*5 DESC, T DESC),
-          d_HminTmin = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(T) ASC,  FLOOR(H/5)*5 ASC),
-          h_HminTmin = (SELECT TOP (1) H FROM Actual ORDER BY FLOOR(T) ASC,  FLOOR(H/5)*5 ASC),
-          d_HmaxTmin = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(T) ASC,  FLOOR(H/5)*5 DESC),
-          h_HmaxTmin = (SELECT TOP (1) H FROM Actual ORDER BY FLOOR(T) ASC,  FLOOR(H/5)*5 DESC),
-          d_HminTmax = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(T) DESC, FLOOR(H/5)*5 ASC),
-          h_HminTmax = (SELECT TOP (1) H FROM Actual ORDER BY FLOOR(T) DESC, FLOOR(H/5)*5 ASC),
-          d_HmaxTmax = (SELECT TOP (1) D FROM Actual ORDER BY FLOOR(T) DESC, FLOOR(H/5)*5 DESC),
-          h_HmaxTmax = (SELECT TOP (1) H FROM Actual ORDER BY FLOOR(T) DESC, FLOOR(H/5)*5 DESC)
-    ),
-    W AS
-    (
-        SELECT TempRange = NULLIF(x.MaxT - x.MinT, 0),
-               HumRange  = NULLIF(x.MaxH - x.MinH, 0),
-               x.MinT, x.MaxT, x.MinH, x.MaxH, e.*
-        FROM Ext AS x CROSS JOIN E AS e
-    ),
-    Corners AS
-    (
-        SELECT T = w.MinT - 10, H = CAST(0 AS FLOAT),
-               D = ((a.w1et * w.d_HminTmin) + (a.w1eh * w.d_TminHmin)) / NULLIF(a.w1et + a.w1eh, 0)
-        FROM W AS w
-        CROSS APPLY (SELECT w1et = (w.MaxH - w.h_HminTmin) / w.HumRange,
-                            w1eh = (w.MaxT - w.t_TminHmin) / w.TempRange) AS a
-        WHERE @UseSyntheticCorners = 1
-        UNION ALL
-        SELECT w.MaxT + 10, CAST(0 AS FLOAT),
-               ((a.w3et * w.d_HminTmax) + (a.w2eh * w.d_TmaxHmin)) / NULLIF(a.w3et + a.w2eh, 0)
-        FROM W AS w
-        CROSS APPLY (SELECT w3et = (w.MaxH - w.h_HminTmax) / w.HumRange,
-                            w2eh = (w.t_TmaxHmin - w.MinT) / w.TempRange) AS a
-        WHERE @UseSyntheticCorners = 1
-        UNION ALL
-        SELECT w.MinT - 10, CAST(100 AS FLOAT),
-               ((a.w2et * w.d_HmaxTmin) + (a.w3eh * w.d_TminHmax)) / NULLIF(a.w2et + a.w3eh, 0)
-        FROM W AS w
-        CROSS APPLY (SELECT w2et = (w.h_HmaxTmin - w.MinH) / w.HumRange,
-                            w3eh = (w.MaxT - w.t_TminHmax) / w.TempRange) AS a
-        WHERE @UseSyntheticCorners = 1
-        UNION ALL
-        SELECT w.MaxT + 10, CAST(100 AS FLOAT),
-               ((a.w4et * w.d_HmaxTmax) + (a.w4eh * w.d_TmaxHmax)) / NULLIF(a.w4et + a.w4eh, 0)
-        FROM W AS w
-        CROSS APPLY (SELECT w4et = (w.h_HmaxTmax - w.MinH) / w.HumRange,
-                            w4eh = (w.MaxT - w.t_TmaxHmax) / w.TempRange) AS a
-        WHERE @UseSyntheticCorners = 1
-    ),
-    P AS
-    (
-        SELECT T, H, D, Idx = ROW_NUMBER() OVER (ORDER BY T, H)
-        FROM (SELECT T, H, D FROM Actual
-              UNION ALL
-              SELECT T, H, D FROM Corners WHERE D IS NOT NULL) AS u
-    ),
-    Tri AS
-    (
-        SELECT p1.D AS d1, p2.D AS d2, p3.D AS d3,
-               p1.H AS h1, p2.H AS h2, p3.H AS h3,
-               w1 = a.x1 / a.x2,
-               w3 = SQRT(SQUARE(p1.H - @Humidity) + SQUARE(p1.T - @Temperature))
-                  + SQRT(SQUARE(p2.H - @Humidity) + SQUARE(p2.T - @Temperature))
-                  + SQRT(SQUARE(p3.H - @Humidity) + SQUARE(p3.T - @Temperature))
-        FROM P AS p1
-        JOIN P AS p2 ON p2.Idx > p1.Idx
-        JOIN P AS p3 ON p3.Idx > p2.Idx
-        CROSS APPLY (SELECT
-              x1 = ((p1.T * (p3.H - p1.H)) + (@Humidity - p1.H) * (p3.T - p1.T))
-                   - (@Temperature * (p3.H - p1.H)),
-              x2 = NULLIF(((p2.H - p1.H) * (p3.T - p1.T)) - ((p2.T - p1.T) * (p3.H - p1.H)), 0)
-        ) AS a
-        WHERE a.x2 IS NOT NULL
-    ),
-    Valid AS
-    (
-        SELECT t.d1, t.d2, t.d3, t.w1, t.w3, b.w2
-        FROM Tri AS t
-        CROSS APPLY (SELECT w2 = (@Humidity - t.h1 - (t.w1 * (t.h2 - t.h1)))
-                                 / NULLIF(t.h3 - t.h1, 0)) AS b
-        WHERE t.w1 >= 0 AND b.w2 >= 0 AND t.w1 + b.w2 <= 1
-    ),
-    Best AS (SELECT TOP (1) d1, d2, d3, w1, w2, w3 FROM Valid ORDER BY w3)
-    SELECT Deviation = CAST(c.dev AS DECIMAL(18,6)),
-           Corrected = CAST(ROUND(@Humidity - c.dev, 2) AS DECIMAL(18,6)),
-           Triangles = (SELECT COUNT(*) FROM Valid)
-    FROM Best AS b
-    CROSS APPLY (SELECT dev = b.d1 + (b.w1 * (b.d2 - b.d1)) + (b.w2 * (b.d3 - b.d1))) AS c
+    SELECT f.Deviation,
+           f.CorrectedExact,
+           f.Corrected,
+           f.ReadingDecimals,
+           f.OutOfRange,
+           f.Extrapolated,
+           f.CertificateTop,
+           LastCalibratedPoint = CASE WHEN k.IsPoints = 1 THEN f.CertificateTop
+                                      WHEN f.PointCount = 1 THEN f.CertificateTop
+                                      ELSE (SELECT MAX(p.Reference) FROM dbo.DeviceCorrectionPoints AS p
+                                            WHERE p.DeviceCorrectionSetId = f.DeviceCorrectionSetId
+                                              AND p.Reference < f.CertificateTop) END,
+           Source          = CAST(CASE WHEN k.IsPoints = 1 THEN N'points' ELSE N'curve-humidity' END AS NVARCHAR(20)),
+           Method          = CAST(CASE WHEN k.IsPoints = 0 THEN N'range'
+                                       WHEN f.Method = N'needs-condition' THEN N'needs-temperature'
+                                       ELSE f.Method END AS NVARCHAR(20)),
+           CorVersion      = CASE WHEN k.IsPoints = 1 THEN f.CorVersion END,
+           PointCount      = CASE WHEN k.IsPoints = 1 THEN f.PointCount END,
+           TemperatureUsed = CASE WHEN k.IsPoints = 1 THEN @Temperature END
+    FROM dbo.fnDeviceCorrection(
+             @MeasurementDevicesId,
+             /* %RH is 3 on STAGE and 4 on PROD: resolved by name, as the read procedures do */
+             (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = N'%RH' ORDER BY ID),
+             @Humidity,
+             @Temperature) AS f
+    CROSS APPLY (SELECT IsPoints = CASE WHEN f.CorrectionMethod = N'Interpolation2D' THEN 1 ELSE 0 END) AS k
+    WHERE @MeasurementDevicesId IS NOT NULL
 );
+GO

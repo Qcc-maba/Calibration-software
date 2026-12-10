@@ -1,3 +1,29 @@
+/*
+    MBA-802: PairId marks the two rows (Temperature, RH) that are one measuring point of a humidity
+    device; see database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PairId.sql.
+
+    On UPDATE a missing PairId keeps the stored one, unlike the other columns here. An app build
+    without pairs sends none, and a save from it must not unpair a humidity device's rows. The app
+    never unpairs rows, so nothing needs to clear it.
+
+    PairId is read as text and converted with TRY_CONVERT: a value that is not a GUID is stored as
+    no pair rather than failing the whole save with a conversion error. Before anything is written,
+    the save is refused (51000) when it would leave more than two live rows of one device sharing a
+    PairId, or when a row of a pair has no channel - the INSERT below skips such a row, which would
+    store half a pair. The app sends the placeholder channel 99 for "no channel", so it never sends
+    NULL. (Review of PR #43.)
+
+    MBA-895: MasterValueIsCompensated (optional, per point) says MasterValue is already after the
+    master's offset - a value sent from the sensor graph. See
+    database/schema/dbo.MeasurmentPointsToOrderDetailsItems.MasterValueIsCompensated.sql.
+    - INSERT: stored as sent; missing = 0.
+    - UPDATE: when sent, stored as sent. When missing, the stored flag is kept only while MasterValue,
+      the master (SensorMeasurementDeviceId), ChannelNumber and MasterValueUnitId are all unchanged -
+      the app re-sends every row on each save, and a re-save must not turn a sent value back into a
+      raw one - and cleared otherwise: a value the calibrator types over a sent one is a raw reading
+      (Jira 38657), and a value moved to another master was not compensated by it.
+    - A row with no MasterValue is never flagged.
+*/
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 @LoggedInUserEmail NVARCHAR(255),
 @Data NVARCHAR(MAX)
@@ -29,7 +55,9 @@ BEGIN
         c.SerialNumber,  -- UUT Serial Number
         c.MbaReportNumber,
         c.Tolerance,
-        c.NominalValue
+        c.NominalValue,
+        TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.PairId)), N'')) AS PairId,
+        c.MasterValueIsCompensated
     INTO #parsedData
     FROM OPENJSON(@Data) 
     WITH (
@@ -57,8 +85,41 @@ BEGIN
         SerialNumber NVARCHAR(100),
         MbaReportNumber NVARCHAR(100),
         Tolerance DECIMAL(18,6),
-        NominalValue DECIMAL(18,6)
+        NominalValue DECIMAL(18,6),
+        PairId NVARCHAR(50),
+        /* MBA-895: true/false, or missing (NULL) */
+        MasterValueIsCompensated BIT
     ) AS c;
+
+    /* 0. MBA-802: refuse a save that would break a Temperature/RH pair, before writing anything. */
+    IF EXISTS (SELECT 1 FROM #parsedData WHERE PairId IS NOT NULL AND ChannelNumber IS NULL)
+        THROW 51000, 'A row of a Temperature/RH pair has no channel and would not be saved.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM (
+            /* every live row the save leaves with a PairId: the payload's rows, plus stored rows of
+               the same devices that the payload does not touch */
+            SELECT src.OrderDetailsItemId,
+                   COALESCE(src.PairId, dest.PairId) AS PairId
+            FROM #parsedData AS src
+            LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
+                ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
+               AND dest.IsDeleted = 0
+            UNION ALL
+            SELECT stored.OrderDetailsItemId, stored.PairId
+            FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS stored
+            WHERE stored.IsDeleted = 0
+              AND stored.PairId IS NOT NULL
+              AND stored.OrderDetailsItemId IN (SELECT OrderDetailsItemId FROM #parsedData)
+              AND NOT EXISTS (SELECT 1 FROM #parsedData AS p
+                              WHERE p.MeasurmentPointsToOrderDetailsItemId = stored.MeasurmentPointsToOrderDetailsItemId)
+        ) AS afterSave
+        WHERE afterSave.PairId IS NOT NULL
+        GROUP BY afterSave.OrderDetailsItemId, afterSave.PairId
+        HAVING COUNT(*) > 2
+    )
+        THROW 51000, 'More than two rows of one device would share a Temperature/RH pair.', 1;
 
     /* 1. UPDATE existing measurement points */
     UPDATE dest
@@ -76,6 +137,18 @@ BEGIN
         ,dest.MbaReportNumber           = src.MbaReportNumber
         ,dest.Tolerance                 = src.Tolerance
         ,dest.NominalValue              = src.NominalValue
+        ,dest.PairId                    = COALESCE(src.PairId, dest.PairId)
+        /* MBA-895: the right-hand side reads the row as it was before this UPDATE */
+        ,dest.MasterValueIsCompensated  = CASE
+             WHEN src.MasterValue IS NULL THEN 0
+             WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated
+             /* kept only while the reading is the same reading of the same master: a value moved
+                to another master, channel or unit was not compensated by that one (review of PR #99) */
+             WHEN EXISTS (SELECT dest.MasterValue, dest.SensorMeasurementDeviceId, dest.ChannelNumber, dest.MasterValueUnitId
+                          INTERSECT
+                          SELECT src.MasterValue, src.SensorMeasurementDeviceId, src.ChannelNumber, src.MasterValueUnitId)
+                  THEN dest.MasterValueIsCompensated
+             ELSE 0 END
         ,dest.UpdatedDate               = GETDATE()
         ,dest.UpdateUserID              = @LoggedInUserId
     FROM [dbo].[MeasurmentPointsToOrderDetailsItems] dest
@@ -90,14 +163,17 @@ BEGIN
         MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, UpdateUserID,
         MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
         StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId,
-        SerialNumber, MbaReportNumber, Tolerance, NominalValue
+        SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId,
+        MasterValueIsCompensated
     )
-    SELECT 
+    SELECT
         src.OrderDetailsItemId, src.SensorMeasurementDeviceId, src.MeasurmentPointName,
         src.MeasurmentPointCoordX, src.MeasurmentPointCoordY, src.ChannelNumber, @LoggedInUserId,
         src.MasterValue, src.MasterValueUnitId, src.AdditionalValue, src.AdditionalValueUnitId,
         src.StabilityValue, src.UncertancyValue, src.MeasuredValue, src.MeasuredValueUnitId,
-        src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue
+        src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue, src.PairId,
+        /* MBA-895 */
+        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END
     FROM #parsedData src
     LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] dest
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
@@ -106,17 +182,28 @@ BEGIN
       AND src.OrderDetailsItemId IS NOT NULL
       AND src.ChannelNumber IS NOT NULL;
 
-    /* 3. UPDATE SerialNumber and MbaReportNumber in OrderDetailsItems -- NEW (as a backup fallback) */
+    /* 3. Write the device's own UUT serial back to OrderDetailsItems (and its MABA No, only when it has none).
+
+       MBA-855: a device's table rows may carry another MABA No, and a different MABA No may have a
+       different UUT serial. This step used to take MIN() over ALL rows, so one such row replaced the
+       device's own MABA No and serial with the other device's. Measured on STAGE 2026-10-26 in a
+       rolled-back transaction: item 4146 went from 2628023/11 / mynew567 to 2628023/10 / AAA-OTHER-SN.
+       Now only rows that carry the device's MABA No, or none, count. The device's MABA No comes from
+       Priority, so it is only filled from the rows when the device has none. */
     UPDATE odi
     SET odi.SerialNumber = COALESCE(pd.SerialNumber, odi.SerialNumber),
-        odi.MbaReportNumber = COALESCE(pd.MbaReportNumber, odi.MbaReportNumber)
+        odi.MbaReportNumber = COALESCE(NULLIF(LTRIM(RTRIM(odi.MbaReportNumber)), ''), pd.MbaReportNumber)
     FROM [dbo].[OrderDetailsItems] odi
     JOIN (
-        SELECT DISTINCT OrderDetailsItemId, 
-                        MIN(NULLIF(SerialNumber, '')) AS SerialNumber,
-                        MIN(NULLIF(MbaReportNumber, '')) AS MbaReportNumber
-        FROM #parsedData
-        GROUP BY OrderDetailsItemId
+        SELECT src.OrderDetailsItemId,
+               MIN(NULLIF(LTRIM(RTRIM(src.SerialNumber)), '')) AS SerialNumber,
+               MIN(NULLIF(LTRIM(RTRIM(src.MbaReportNumber)), '')) AS MbaReportNumber
+        FROM #parsedData src
+        JOIN [dbo].[OrderDetailsItems] own ON own.OrderDetailsItemId = src.OrderDetailsItemId
+        WHERE NULLIF(LTRIM(RTRIM(own.MbaReportNumber)), '') IS NULL
+           OR NULLIF(LTRIM(RTRIM(src.MbaReportNumber)), '') IS NULL
+           OR LTRIM(RTRIM(src.MbaReportNumber)) = LTRIM(RTRIM(own.MbaReportNumber))
+        GROUP BY src.OrderDetailsItemId
     ) pd ON odi.OrderDetailsItemId = pd.OrderDetailsItemId;
 
 END
