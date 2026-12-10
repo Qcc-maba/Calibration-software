@@ -23,6 +23,13 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         void BrowserEvent(string sessionId, long seq, JObject line);
 
+        /// <summary>
+        /// MBA-1012 5d: a subscription made from a time has sent everything that was written when it was
+        /// made, up to <paramref name="seq"/>; what follows is live. Once at most, and not at all when the
+        /// session changes first (its <see cref="SessionStarted"/> says so). Same thread as <see cref="Reading"/>.
+        /// </summary>
+        void CaughtUp(string sessionId, long seq);
+
         /// <summary>How many lines are still waiting to be sent to this client; the catch-up waits while it is high.</summary>
         int PendingSends { get; }
     }
@@ -128,15 +135,28 @@ namespace Maba.VCT.Core.Journal
         /// again. 0 = now.</param>
         public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart, long connectedAt)
         {
+            return Subscribe(sessionId, afterSeq, sink, onStart, connectedAt, null);
+        }
+
+        /// <inheritdoc cref="Subscribe(string, long, IJournalFeedSink, Action{string, long}, long)"/>
+        /// <param name="fromTime">MBA-1012 5d: when set, <paramref name="sessionId"/> and <paramref name="afterSeq"/>
+        /// are not used. The open session is sent from its start, leaving out what was written before this
+        /// time: readings measured earlier (on the station's clock, as the browser shows them) and events
+        /// stamped earlier. Only what is written when the call is made is left out that way; then
+        /// <see cref="IJournalFeedSink.CaughtUp"/>, and every line after it is sent. A reload refills its
+        /// graph from the calibration's start, not from the start of a session that may be weeks old.</param>
+        public IDisposable Subscribe(string sessionId, long afterSeq, IJournalFeedSink sink, Action<string, long> onStart, long connectedAt, DateTime? fromTime)
+        {
             if (sink == null) throw new ArgumentNullException(nameof(sink));
             Subscription subscription;
             lock (_lock)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(JournalFeed));
                 long last = LastSeqLocked();
-                bool resumed = _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
-                long cursor = _sessionId == null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
-                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, connectedAt != 0 ? connectedAt : SessionJournal.HoldStamp());
+                bool resumed = fromTime == null && _sessionId != null && afterSeq >= 0 && string.Equals(sessionId, _sessionId, StringComparison.Ordinal);
+                long cursor = _sessionId == null || fromTime != null ? 0 : afterSeq < 0 ? last : resumed ? Math.Min(afterSeq, last) : 0;
+                subscription = new Subscription(this, sink, _sessionId, cursor, resumed, connectedAt != 0 ? connectedAt : SessionJournal.HoldStamp(),
+                    fromTime, last);
                 _subscriptions.Add(subscription);
                 onStart?.Invoke(_sessionId, cursor);
             }
@@ -322,10 +342,16 @@ namespace Maba.VCT.Core.Journal
             private bool _started;
             private Task _pump;
             private int _failuresLogged;
+            /// <summary>What is written up to <see cref="_replayUpTo"/> before this time is left out; null when made from a seq, or once caught up.</summary>
+            private DateTime? _fromTime;
+            private readonly long _replayUpTo;
 
             /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
             /// <param name="subscribedAt">When it subscribed (<see cref="SessionJournal.HoldStamp"/>).</param>
-            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAt)
+            /// <param name="fromTime">See <see cref="JournalFeed.Subscribe(string, long, IJournalFeedSink, Action{string, long}, long, DateTime?)"/>.</param>
+            /// <param name="replayUpTo">The session's last seq when it subscribed.</param>
+            public Subscription(JournalFeed feed, IJournalFeedSink sink, string sessionId, long cursor, bool resumed, long subscribedAt,
+                DateTime? fromTime = null, long replayUpTo = 0)
             {
                 _feed = feed;
                 _sink = sink;
@@ -333,6 +359,29 @@ namespace Maba.VCT.Core.Journal
                 _cursor = cursor;
                 _resumed = resumed;
                 _subscribedAt = subscribedAt;
+                _fromTime = sessionId == null ? null : fromTime;
+                _replayUpTo = replayUpTo;
+            }
+
+            /// <summary>Tells the sink once the lines written before it subscribed from a time are all sent.</summary>
+            private void CaughtUpIfDone()
+            {
+                if (_fromTime == null || Volatile.Read(ref _cursor) < _replayUpTo) return;
+                _fromTime = null;
+                try
+                {
+                    _sink.CaughtUp(_sessionId, Volatile.Read(ref _cursor));
+                }
+                catch (Exception ex)
+                {
+                    Log("caught-up not sent: " + ex.Message);
+                }
+            }
+
+            /// <summary>Whether a line written before the subscription is older than its start time, and so left out.</summary>
+            private bool BeforeFromTime(long seq, DateTime time)
+            {
+                return _fromTime.HasValue && seq <= _replayUpTo && time < _fromTime.Value;
             }
 
             public void Start()
@@ -425,6 +474,8 @@ namespace Maba.VCT.Core.Journal
                             _sessionId = _feed._sessionId;
                             _started = true;
                             announceSession = _sessionId;
+                            // The new session is not the one the start time was meant for: all of it is sent.
+                            _fromTime = null;
                         }
                         batch = _sessionId == null || _feed._reloadPending ? new List<Recent>() : _feed.RecentAfterLocked(_cursor);
                     }
@@ -447,7 +498,11 @@ namespace Maba.VCT.Core.Journal
                         }
                     }
 
-                    if (batch.Count == 0) return;
+                    if (batch.Count == 0)
+                    {
+                        CaughtUpIfDone();
+                        return;
+                    }
                     foreach (var item in batch)
                     {
                         if (_stop.IsCancellationRequested) return;
@@ -458,6 +513,7 @@ namespace Maba.VCT.Core.Journal
                         if (!Send(item)) return;
                         Volatile.Write(ref _cursor, item.Seq);
                     }
+                    CaughtUpIfDone();
                 }
             }
 
@@ -467,6 +523,7 @@ namespace Maba.VCT.Core.Journal
                 if (item.Line is JObject evt)
                 {
                     if (evt["data"]?["eventId"]?.Type != JTokenType.String) return true;
+                    if (_fromTime.HasValue && TryParseStamp(evt["pc"], out var stamped) && BeforeFromTime(item.Seq, stamped)) return true;
                     try
                     {
                         _sink.BrowserEvent(_sessionId, item.Seq, evt);
@@ -494,13 +551,24 @@ namespace Maba.VCT.Core.Journal
                         if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal)) return false;
                         built = _feed._builder.TryBuild(sample, out reading);
                     }
-                    if (built) _sink.Reading(reading);
+                    if (built && !BeforeFromTime(item.Seq, reading.Time)) _sink.Reading(reading);
                 }
                 catch (Exception ex)
                 {
                     // A line that cannot be built or sent is passed over; the next one still goes.
                     Log("seq " + item.Seq + " not sent: " + ex.Message);
                 }
+                return true;
+            }
+
+            /// <summary>An event's <c>pc</c> stamp (written with its offset) as the station's local time.</summary>
+            private static bool TryParseStamp(JToken pc, out DateTime local)
+            {
+                local = default(DateTime);
+                if (pc?.Type != JTokenType.String) return false;
+                if (!DateTimeOffset.TryParse((string)pc, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeLocal, out var stamp)) return false;
+                local = stamp.LocalDateTime;
                 return true;
             }
 

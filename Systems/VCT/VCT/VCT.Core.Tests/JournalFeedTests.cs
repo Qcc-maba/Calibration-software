@@ -179,8 +179,11 @@ namespace Maba.VCT.Core.Tests
             public readonly ConcurrentQueue<(string Session, long AfterSeq, bool Resumed)> Sessions = new ConcurrentQueue<(string, long, bool)>();
             public int PendingSends => 0;
             public void SessionStarted(string sessionId, long afterSeq, bool resumed) => Sessions.Enqueue((sessionId, afterSeq, resumed));
+            public readonly ConcurrentQueue<(string Session, long Seq)> CaughtUps = new ConcurrentQueue<(string, long)>();
+            public readonly ConcurrentQueue<string> EventTypes = new ConcurrentQueue<string>();
             public void Reading(FeedReading reading) => Readings.Enqueue(reading);
-            public void BrowserEvent(string sessionId, long seq, JObject line) { }
+            public void BrowserEvent(string sessionId, long seq, JObject line) => EventTypes.Enqueue((string)line["type"]);
+            public void CaughtUp(string sessionId, long seq) => CaughtUps.Enqueue((sessionId, seq));
         }
 
         /// <summary>A session with one logger, a flat +0.5 certificate on S and the configuration of channel 1.</summary>
@@ -315,6 +318,194 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        #region MBA-1012 5d: a reload refills from a time; events read back without readings
+
+        private sealed class FixedClock : IJournalClock
+        {
+            public DateTimeOffset Now { get; set; } = new DateTimeOffset(T0);
+        }
+
+        /// <summary>CaughtUp goes out on the feed's thread just after its cursor moves, so an idle feed may not have sent it yet.</summary>
+        private static int CaughtUpCount(Sink sink, int expected)
+        {
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (sink.CaughtUps.Count < expected && DateTime.UtcNow < until) System.Threading.Thread.Sleep(10);
+            return sink.CaughtUps.Count;
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_LeavesOutWhatWasWrittenBefore_ThenSaysCaughtUp_ThenGoesLive()
+        {
+            var clock = new FixedClock();
+            using (var j = new SessionJournal(_root, clock))
+            {
+                int r = StartLogger(j);
+                j.RecordBrowserEvent("e1", "CycleState", new JObject { ["cycleUid"] = "a" }, out _, out _); // stamped T0
+                Scans(j, r, 4); // T0, +30 s, +60 s, +90 s
+                clock.Now = new DateTimeOffset(T0.AddSeconds(70));
+                j.RecordBrowserEvent("e2", "CycleState", new JObject { ["cycleUid"] = "a" }, out _, out _);
+                long last = j.LastSeq;
+                using (var feed = new JournalFeed(j))
+                {
+                    var sink = new Sink();
+                    using (feed.Subscribe("an old session", 3, sink, null, 0, T0.AddSeconds(45)))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        CollectionAssert.AreEqual(new[] { 21.5, 22.5 }, sink.Readings.Select(x => x.Values[0]).ToArray(),
+                            "the scans at +60 s and +90 s; session and seq are not used");
+                        CollectionAssert.AreEqual(new[] { "CycleState" }, sink.EventTypes.ToArray(), "only the event stamped after the time");
+                        Assert.AreEqual((j.SessionId, 0L, false), sink.Sessions.Single());
+                        Assert.AreEqual(1, CaughtUpCount(sink, 1));
+                        Assert.AreEqual((j.SessionId, last), sink.CaughtUps.Single());
+
+                        // live: sent whatever its time, and no second CaughtUp
+                        j.RecordScan(r, null, T0, new List<double?> { 30.0 }, new Dictionary<int, string>());
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(29.5, sink.Readings.Last().Values[0], Tolerance);
+                        Assert.AreEqual(1, sink.CaughtUps.Count);
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_OlderThanMemoryReaches_IsFilteredFromTheFilesToo()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j, recentLimit: 3))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 10);
+                var sink = new Sink();
+                using (feed.Subscribe(null, -1, sink, null, 0, T0.AddSeconds(30 * 6)))
+                {
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    CollectionAssert.AreEqual(new[] { 25.5, 26.5, 27.5, 28.5 }, sink.Readings.Select(x => x.Values[0]).ToArray());
+                    Assert.AreEqual(1, CaughtUpCount(sink, 1));
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_InAnEmptySession_IsCaughtUpAtOnce_AndFromASeq_NeverSaysCaughtUp()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                j.EnsureSession("test");
+                using (var feed = new JournalFeed(j))
+                {
+                    var fromTime = new Sink();
+                    var fromSeq = new Sink();
+                    using (feed.Subscribe(null, -1, fromTime, null, 0, T0))
+                    using (feed.Subscribe(null, 0, fromSeq))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(1, CaughtUpCount(fromTime, 1));
+                        Assert.AreEqual(0, fromSeq.CaughtUps.Count);
+                    }
+                }
+            }
+        }
+
+        private sealed class CaughtUpThrowsSink : IJournalFeedSink
+        {
+            public readonly ConcurrentQueue<FeedReading> Readings = new ConcurrentQueue<FeedReading>();
+            public int PendingSends => 0;
+            public void SessionStarted(string sessionId, long afterSeq, bool resumed) { }
+            public void BrowserEvent(string sessionId, long seq, JObject line) { }
+            public void Reading(FeedReading reading) => Readings.Enqueue(reading);
+            public void CaughtUp(string sessionId, long seq) => throw new InvalidOperationException("socket gone for a moment");
+        }
+
+        [TestMethod]
+        public void ACaughtUpThatCannotBeSent_DoesNotStopTheLiveReadings()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                using (var feed = new JournalFeed(j))
+                {
+                    var sink = new CaughtUpThrowsSink();
+                    using (feed.Subscribe(null, -1, sink, null, 0, T0))
+                    {
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Scans(j, r, 2);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(2, sink.Readings.Count);
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public void ReadEvents_ReturnsTheTypesAsked_InPages_WithoutReadings()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                for (int i = 0; i < 5; i++)
+                {
+                    j.RecordBrowserEvent("c" + i, "CycleState", new JObject { ["n"] = i }, out _, out _);
+                    Scans(j, r, 1, start: i);
+                }
+                j.RecordBrowserEvent("d", "CycleDeleted", new JObject { ["cycleUid"] = "x" }, out _, out _);
+                j.RecordBrowserEvent("w", "WizardContext", new JObject(), out _, out _);
+
+                var types = new HashSet<string> { "CycleState", "CycleDeleted" };
+                var first = j.ReadEvents(0, types, 4, 1024 * 1024, out var session, out var more, out var lastSeq);
+                Assert.AreEqual(j.SessionId, session);
+                CollectionAssert.AreEqual(new[] { 0, 1, 2, 3 }, first.Select(e => (int)e["data"]["n"]).ToArray());
+                Assert.IsTrue(more);
+                Assert.AreEqual((long)first.Last()["seq"], lastSeq);
+
+                var rest = j.ReadEvents(lastSeq, types, 4, 1024 * 1024, out _, out more, out var end);
+                CollectionAssert.AreEqual(new[] { "CycleState", "CycleDeleted" }, rest.Select(e => (string)e["type"]).ToArray());
+                Assert.IsFalse(more);
+                Assert.AreEqual((long)rest.Last()["seq"], end);
+
+                Assert.AreEqual(0, j.ReadEvents(end, types, 4, 1024 * 1024, out _, out more, out var same).Count);
+                Assert.IsFalse(more);
+                Assert.AreEqual(end, same, "nothing new: the cursor stays");
+
+                var bySize = j.ReadEvents(0, types, 100, 1, out _, out more, out _);
+                Assert.AreEqual(1, bySize.Count, "one event always goes, even over the size");
+                Assert.IsTrue(more);
+            }
+        }
+
+        [TestMethod]
+        public void ReadEvents_WithNoSessionOpen_IsEmpty()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                var none = j.ReadEvents(0, null, 10, 1000, out var session, out var more, out var lastSeq);
+                Assert.AreEqual(0, none.Count);
+                Assert.IsNull(session);
+                Assert.IsFalse(more);
+                Assert.AreEqual(0L, lastSeq);
+            }
+        }
+
+        [TestMethod]
+        public void ParseLocalTime_TakesAPlainTimeAsLocal_AndConvertsOneWithAnOffset()
+        {
+            Assert.AreEqual(new DateTime(2026, 12, 10, 8, 30, 0), ServerCore.ParseLocalTime("2026-12-10T08:30:00"));
+            var utc = new DateTime(2026, 12, 10, 6, 30, 0, DateTimeKind.Utc);
+            Assert.AreEqual(utc.ToLocalTime(), ServerCore.ParseLocalTime("2026-12-10T06:30:00Z"));
+            Assert.IsNull(ServerCore.ParseLocalTime("yesterday"));
+            Assert.IsNull(ServerCore.ParseLocalTime("  "));
+
+            // as the envelope arrives: Newtonsoft has already made Dates of them
+            var parsed = JObject.Parse("{\"a\":\"2026-12-10T08:30:00\",\"b\":\"2026-12-10T06:30:00Z\",\"c\":\"2026-12-10T08:30:00+02:00\"}");
+            Assert.AreEqual(JTokenType.Date, parsed["a"].Type);
+            Assert.AreEqual(new DateTime(2026, 12, 10, 8, 30, 0), ServerCore.ParseLocalTime(parsed["a"]));
+            Assert.AreEqual(utc.ToLocalTime(), ServerCore.ParseLocalTime(parsed["b"]));
+            Assert.AreEqual(new DateTimeOffset(2026, 12, 10, 8, 30, 0, TimeSpan.FromHours(2)).LocalDateTime, ServerCore.ParseLocalTime(parsed["c"]));
+            Assert.IsNull(ServerCore.ParseLocalTime(new JValue(5)));
+        }
+
+        #endregion
+
         private sealed class ThrowingOnceSink : IJournalFeedSink
         {
             public readonly ConcurrentQueue<FeedReading> Readings = new ConcurrentQueue<FeedReading>();
@@ -322,6 +513,7 @@ namespace Maba.VCT.Core.Tests
             public int PendingSends => 0;
             public void SessionStarted(string sessionId, long afterSeq, bool resumed) { }
             public void BrowserEvent(string sessionId, long seq, JObject line) { }
+            public void CaughtUp(string sessionId, long seq) { }
             public void Reading(FeedReading reading)
             {
                 if (System.Threading.Interlocked.Increment(ref _calls) == 1) throw new InvalidOperationException("socket gone for a moment");

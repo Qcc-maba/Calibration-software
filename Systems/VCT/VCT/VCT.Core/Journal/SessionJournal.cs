@@ -744,6 +744,50 @@ namespace Maba.VCT.Core.Journal
             return lines.OrderBy(l => l.Key).Select(l => l.Value).ToList();
         }
 
+        /// <summary>
+        /// MBA-1012 5d: the open session's events of the given types with seq greater than
+        /// <paramref name="afterSeq"/>, oldest first, read from the events file only - no readings. At
+        /// most <paramref name="limit"/> events and about <paramref name="maxChars"/> characters of them
+        /// (always at least one); <paramref name="more"/> says whether more follow, from
+        /// <paramref name="lastSeq"/> (the last seq returned, or <paramref name="afterSeq"/> when none
+        /// were). Capped at the last seq written when the call began, as <see cref="ReadSince(long)"/>.
+        /// </summary>
+        /// <param name="types">The event types wanted (exact names), or null for every type.</param>
+        public IList<JObject> ReadEvents(long afterSeq, ICollection<string> types, int limit, int maxChars,
+            out string sessionId, out bool more, out long lastSeq)
+        {
+            string dir;
+            long cap;
+            lock (_lock)
+            {
+                dir = _sessionDir;
+                cap = _state?.LastSeq ?? 0;
+                sessionId = _state?.SessionId;
+            }
+            more = false;
+            lastSeq = afterSeq;
+            var result = new List<JObject>();
+            if (dir == null) return result;
+
+            int chars = 0;
+            foreach (var line in ReadVerifiedLines(Path.Combine(dir, EventsFile), out _))
+            {
+                long seq = SeqOf(line.Value);
+                if (seq <= afterSeq || seq > cap) continue;
+                if (!(ParseLine(line.Value) is JObject evt)) continue;
+                if (types != null && !types.Contains((string)evt["type"] ?? string.Empty)) continue;
+                if (result.Count >= limit || (result.Count > 0 && chars + line.Value.Length > maxChars))
+                {
+                    more = true;
+                    break;
+                }
+                result.Add(evt);
+                chars += line.Value.Length;
+                lastSeq = seq;
+            }
+            return result;
+        }
+
         #endregion
 
         #region Writing
