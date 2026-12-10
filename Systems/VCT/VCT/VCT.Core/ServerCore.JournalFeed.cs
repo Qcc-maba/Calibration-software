@@ -80,6 +80,11 @@ namespace Maba.VCT.Core
                     SendSetup(client);
                     return;
                 }
+                if (string.Equals(op, "GetEvents", StringComparison.OrdinalIgnoreCase))
+                {
+                    SendEvents(client, message);
+                    return;
+                }
                 Libs.Trace.Tracer.Info("[WS RX] #{0} unknown envelope op '{1}'", client.SN, op);
                 Reply(client, new JObject { ["op"] = "Error", ["error"] = "unknown op", ["for"] = op });
             }
@@ -108,20 +113,35 @@ namespace Maba.VCT.Core
             {
                 fromSeq = Math.Max(-1, (long)from);
             }
+            // MBA-1012 5d: the open session from this time on (see JournalFeed.Subscribe); fromSeq is then not used.
+            // A browser sends fromSeq -1 with it, so a VCT that does not know fromTime gives it "from now".
+            DateTime? fromTime = null;
+            var fromTimeToken = message["fromTime"];
+            if (fromTimeToken != null && fromTimeToken.Type != JTokenType.Null)
+            {
+                fromTime = ParseLocalTime(fromTimeToken);
+                if (fromTime == null)
+                {
+                    Reply(client, new JObject { ["op"] = "Error", ["error"] = "fromTime must be a time like 2026-12-10T08:30:00", ["for"] = "Subscribe" });
+                    return;
+                }
+            }
 
-            Libs.Trace.Tracer.Info("[Journal feed] #{0} subscribes: session {1}, after seq {2} (open: {3})",
-                client.SN, session ?? "none", fromSeq, feed.SessionId ?? "none");
+            Libs.Trace.Tracer.Info("[Journal feed] #{0} subscribes: session {1}, after seq {2}{3} (open: {4})",
+                client.SN, session ?? "none", fromSeq,
+                fromTime.HasValue ? ", from " + fromTime.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : "",
+                feed.SessionId ?? "none");
             client.SetJournalSubscription(null);
             var pending = new PendingSubscription();
             string startSession = null;
             long startSeq = 0;
-            var subscription = feed.Subscribe(session, fromSeq, new ClientFeedSink(this, client), (s, seq) =>
+            var subscription = feed.Subscribe(session, fromSeq, new ClientFeedSink(this, client, fromTime), (s, seq) =>
             {
                 // Inside the feed's lock: from here on the plain broadcast skips what the feed sends.
                 startSession = s;
                 startSeq = seq;
                 client.SetJournalSubscription(pending, s, seq);
-            }, client.ConnectedAt);
+            }, client.ConnectedAt, fromTime);
             pending.Inner = subscription;
             client.SetJournalSubscription(subscription, startSession, startSeq, disposePrevious: false);
         }
@@ -277,6 +297,105 @@ namespace Maba.VCT.Core
             });
         }
 
+        /// <summary>Most events one GetEvents answer carries, and the default.</summary>
+        internal const int MaxEventsPerAnswer = 1000;
+        internal const int DefaultEventsPerAnswer = 200;
+        /// <summary>About how much event text one GetEvents answer carries (one event always goes, up to <see cref="MaxBrowserEventLength"/>).</summary>
+        internal const int MaxEventsAnswerChars = 1024 * 1024;
+
+        /// <summary>
+        /// MBA-1012 5d: <c>{"op":"GetEvents","types":["CycleState",...],"fromSeq":N,"limit":N,"session":"..."}</c> - the open
+        /// session's events of those types after seq N (absent: from its start), oldest first, without the
+        /// readings. A page reads back what the calibrator did on this station without replaying them.
+        /// Answered <c>{"op":"Events","journal":true,"session","events":[{seq,pc,type,id?,data}],"more","lastSeq","restarted"}</c>;
+        /// when <c>more</c> is true the page asks again from <c>lastSeq</c>, naming the <c>session</c> of the first
+        /// page. <c>restarted</c> true: that session is no longer the open one, so this answer is the open one's
+        /// from its start and what the page read before is dropped. A browser event's id is its
+        /// <c>id</c>, not part of its data, as the feed sends it. <c>types</c> is required, so a page never
+        /// pulls every event by mistake; any type can be asked for, VCT's own included.
+        /// </summary>
+        private void SendEvents(WebSocketDeviceHost client, JObject message)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null)
+            {
+                Reply(client, new JObject { ["op"] = "Events", ["journal"] = false });
+                return;
+            }
+
+            var types = (message["types"] as JArray)?.Where(t => t.Type == JTokenType.String)
+                .Select(t => ((string)t).Trim()).Where(t => t.Length > 0).ToList();
+            if (types == null || types.Count == 0)
+            {
+                Reply(client, new JObject { ["op"] = "Error", ["error"] = "types must list the event types wanted", ["for"] = "GetEvents" });
+                return;
+            }
+            long fromSeq = 0;
+            var from = message["fromSeq"];
+            if (from != null && (from.Type == JTokenType.Integer || from.Type == JTokenType.Float)) fromSeq = Math.Max(0, (long)from);
+            int limit = DefaultEventsPerAnswer;
+            var limitToken = message["limit"];
+            if (limitToken != null && limitToken.Type == JTokenType.Integer) limit = (int)Math.Max(1, Math.Min(MaxEventsPerAnswer, (long)limitToken));
+            // Review of #122: a seq means nothing outside its session. A page that names the session its
+            // earlier pages came from, when that is no longer the open one, is answered from the start of
+            // the open one, with restarted: true, so it drops what it read and never mixes two sessions.
+            var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
+
+            var typeSet = new HashSet<string>(types, StringComparer.Ordinal);
+            var found = journal.ReadEvents(fromSeq, typeSet, limit, MaxEventsAnswerChars, out var sessionId, out var more, out var lastSeq);
+            bool restarted = false;
+            if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
+            {
+                restarted = true;
+                found = journal.ReadEvents(0, typeSet, limit, MaxEventsAnswerChars, out sessionId, out more, out lastSeq);
+            }
+            var events = new JArray();
+            foreach (var evt in found)
+            {
+                var data = evt["data"] as JObject ?? new JObject();
+                var item = new JObject { ["seq"] = evt["seq"], ["pc"] = evt["pc"], ["type"] = evt["type"] };
+                if (data["eventId"]?.Type == JTokenType.String)
+                {
+                    data = (JObject)data.DeepClone();
+                    item["id"] = data["eventId"];
+                    data.Remove("eventId");
+                }
+                item["data"] = data;
+                events.Add(item);
+            }
+            Reply(client, new JObject
+            {
+                ["op"] = "Events",
+                ["journal"] = true,
+                ["session"] = sessionId,
+                ["events"] = events,
+                ["more"] = more,
+                ["lastSeq"] = lastSeq,
+                ["restarted"] = restarted,
+            });
+        }
+
+        /// <summary>
+        /// A time a browser sends, as the station's local time: <c>2026-12-10T08:30:00</c> is taken as local,
+        /// one with an offset or Z is converted. Null when it is not a time.
+        /// </summary>
+        internal static DateTime? ParseLocalTime(JToken token)
+        {
+            // The envelope is parsed with Newtonsoft's defaults, which already turn an ISO time into a Date:
+            // no offset = Unspecified (taken as local), Z = Utc, an offset = converted to Local.
+            if (token is JValue date && token.Type == JTokenType.Date)
+            {
+                if (date.Value is DateTimeOffset offset) return offset.LocalDateTime;
+                var value = (DateTime)date.Value;
+                return value.Kind == DateTimeKind.Utc ? value.ToLocalTime() : DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
+            }
+            if (token == null || token.Type != JTokenType.String) return null;
+            var text = ((string)token).Trim();
+            if (text.Length == 0) return null;
+            if (!DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var parsed)) return null;
+            return parsed.LocalDateTime;
+        }
+
         private static void Reply(WebSocketDeviceHost client, JObject message)
         {
             var com = client.InternalComLayer;
@@ -336,25 +455,39 @@ namespace Maba.VCT.Core
         {
             private readonly ServerCore _core;
             private readonly WebSocketDeviceHost _client;
+            /// <summary>The start time the browser asked for, echoed on its first Subscribed only.</summary>
+            private DateTime? _fromTime;
 
-            public ClientFeedSink(ServerCore core, WebSocketDeviceHost client)
+            public ClientFeedSink(ServerCore core, WebSocketDeviceHost client, DateTime? fromTime = null)
             {
                 _core = core;
                 _client = client;
+                _fromTime = fromTime;
             }
 
             public int PendingSends => (_client.InternalComLayer as WebSocketCom)?.PendingSends ?? 0;
 
             public void SessionStarted(string sessionId, long afterSeq, bool resumed)
             {
-                Reply(_client, new JObject
+                var message = new JObject
                 {
                     ["op"] = "Subscribed",
                     ["journal"] = true,
                     ["session"] = sessionId,
                     ["afterSeq"] = afterSeq,
                     ["resumed"] = resumed,
-                });
+                };
+                // MBA-1012 5d: tells the browser this VCT honoured fromTime (an older one ignores it), and so a
+                // CaughtUp follows. Only its presence counts: the envelope arrives parsed, so it is the time as
+                // read (station local, to the second), not the text the browser sent.
+                if (_fromTime.HasValue) message["fromTime"] = _fromTime.Value.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
+                _fromTime = null;
+                Reply(_client, message);
+            }
+
+            public void CaughtUp(string sessionId, long seq)
+            {
+                Reply(_client, new JObject { ["op"] = "CaughtUp", ["session"] = sessionId, ["seq"] = seq });
             }
 
             public void BrowserEvent(string sessionId, long seq, JObject line)

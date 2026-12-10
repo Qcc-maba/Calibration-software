@@ -110,6 +110,16 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   deleted from the journal). `{"op":"GetSetup"}` returns it, with `hasSetup` (`SessionState.HasSetup`):
   true once any `LoggerSetup` was recorded, so an empty list after every logger was removed is not read
   as "never set up" - the app falls back to its own copy only then.
+- **Reading back for a resume (5d).** `{"op":"GetEvents","types":[...],"fromSeq":N,"limit":N}` returns the
+  open session's events of those types, without readings (`SessionJournal.ReadEvents`, events file only),
+  paged: `{"op":"Events", session, events:[{seq,pc,type,id?,data}], more, lastSeq, restarted}`; later pages
+  name the first page's `session`, and `restarted` true means it is no longer open and the answer starts the
+  open one over. `Subscribe` with `fromTime` (station local time) sends the open session from its start but
+  leaves out what was written before that time - readings by their time on the station clock, events by
+  `pc` - then exactly one `{"op":"CaughtUp", session, seq}` before the first live line (right after
+  `Subscribed` with seq 0 when the session is newer than the subscription). The page sends `fromSeq:-1` with
+  it, so a VCT without `fromTime` gives it "from now", never the whole session; `fromTime` in `Subscribed`
+  (its presence only, not its text) says this VCT honoured it.
 - **It goes back per logger, as each is identified** (`HardwareDeviceHost.ApplyJournalOnIdentification`,
   called by the device timer before the BL starts or the link is set up again), found by serial through
   the session's `LoggerBound` - never for all loggers at VCT start, when none is identified: held side by

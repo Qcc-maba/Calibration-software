@@ -54,6 +54,15 @@ namespace Maba.VCT.Core.Tests
                 Link.SentStrings.Where(s => s.StartsWith("{", StringComparison.Ordinal)).Select(JObject.Parse)
                     .LastOrDefault(m => (string)m["op"] == op);
 
+            /// <summary>A reply the feed's own thread sends, which may still be on its way when the feed is idle.</summary>
+            public JObject WaitForReply(string op)
+            {
+                var until = DateTime.UtcNow.AddSeconds(10);
+                JObject reply;
+                while ((reply = LastReply(op)) == null && DateTime.UtcNow < until) System.Threading.Thread.Sleep(10);
+                return reply;
+            }
+
             public void Dispose() => Server.Stop();
         }
 
@@ -219,6 +228,102 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual(false, (bool)replies[0]["journal"]);
             Assert.AreEqual("EventRejected", (string)replies[1]["op"]);
             Assert.AreEqual(false, (bool)replies[1]["retry"]);
+        }
+
+        [TestMethod]
+        public void GetEvents_ReturnsTheTypesAsked_InPages_WithTheIdOnTheEvent()
+        {
+            using (var s = Start())
+            {
+                for (int i = 0; i < 3; i++) s.Send(Event("c-" + i, "CycleState", new JObject { ["cycleUid"] = "u", ["n"] = i }));
+                s.Send(Event("w-1", "WizardContext", new JObject { ["url"] = "/x" }));
+                s.Send(Event("d-1", "CycleDeleted", new JObject { ["cycleUid"] = "u" }));
+
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\",\"CycleDeleted\"],\"limit\":2}");
+                var first = s.LastReply("Events");
+                Assert.AreEqual(true, (bool)first["journal"]);
+                Assert.AreEqual(s.Journal.SessionId, (string)first["session"]);
+                var events = (JArray)first["events"];
+                CollectionAssert.AreEqual(new[] { "c-0", "c-1" }, events.Select(e => (string)e["id"]).ToArray());
+                Assert.IsNull(events[0]["data"]["eventId"], "the id is on the event, not in its data");
+                Assert.AreEqual(0, (int)events[0]["data"]["n"]);
+                Assert.IsNotNull(events[0]["pc"]);
+                Assert.AreEqual(true, (bool)first["more"]);
+
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\",\"CycleDeleted\"],\"fromSeq\":" + (long)first["lastSeq"] + "}");
+                var rest = s.LastReply("Events");
+                CollectionAssert.AreEqual(new[] { "CycleState", "CycleDeleted" }, ((JArray)rest["events"]).Select(e => (string)e["type"]).ToArray());
+                Assert.AreEqual(false, (bool)rest["more"]);
+
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"SessionStarted\"]}");
+                Assert.AreEqual("SessionStarted", (string)s.LastReply("Events")["events"][0]["type"], "VCT's own types can be read too");
+                Assert.IsNull(s.LastReply("Events")["events"][0]["id"]);
+
+                s.Send("{\"op\":\"GetEvents\"}");
+                StringAssert.Contains((string)s.LastReply("Error")["error"], "types");
+            }
+        }
+
+        [TestMethod]
+        public void GetEvents_NamingASessionNoLongerOpen_StartsTheOpenOneOver()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("a-1", "CycleState", new JObject { ["n"] = 1 }));
+                s.Send(Event("a-2", "CycleState", new JObject { ["n"] = 2 }));
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\"],\"limit\":1}");
+                var first = s.LastReply("Events");
+                string sessionA = (string)first["session"];
+                Assert.AreEqual(false, (bool)first["restarted"]);
+
+                s.Journal.CloseSession("test");
+                s.Send(Event("b-1", "CycleState", new JObject { ["n"] = 3 }));
+                Assert.AreNotEqual(sessionA, s.Journal.SessionId);
+
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\"],\"fromSeq\":" + (long)first["lastSeq"] + ",\"session\":\"" + sessionA + "\"}");
+                var next = s.LastReply("Events");
+                Assert.AreEqual(true, (bool)next["restarted"], "review of #122: never A's seqs applied to B");
+                Assert.AreEqual(s.Journal.SessionId, (string)next["session"]);
+                CollectionAssert.AreEqual(new[] { "b-1" }, ((JArray)next["events"]).Select(e => (string)e["id"]).ToArray(), "B from its start");
+            }
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_IsEchoed_LeavesOutWhatCameBefore_AndSaysCaughtUp()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("c-1", "CycleState", new JObject { ["cycleUid"] = "u" }));
+                var later = DateTime.Now.AddHours(1).ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                s.Send("{\"op\":\"Subscribe\",\"session\":null,\"fromSeq\":-1,\"fromTime\":\"" + later + "\"}");
+                Assert.IsTrue(s.Server.JournalFeed.WaitIdle(TimeSpan.FromSeconds(10)));
+
+                var subscribed = s.WaitForReply("Subscribed");
+                StringAssert.Contains(s.Link.SentStrings.Single(l => l.Contains("\"Subscribed\"")), "\"fromTime\":\"" + later + "\"",
+                    "this VCT honoured fromTime (a time with no offset and no milliseconds comes back as written)");
+                Assert.AreEqual(0L, (long)subscribed["afterSeq"]);
+                Assert.AreEqual(s.Journal.LastSeq, (long)s.WaitForReply("CaughtUp")["seq"]);
+                Assert.IsNull(s.LastReply("Event"), "stamped before the time");
+
+                s.Send(Event("c-2", "CycleState", new JObject { ["cycleUid"] = "u" }));
+                Assert.IsTrue(s.Server.JournalFeed.WaitIdle(TimeSpan.FromSeconds(10)));
+                Assert.AreEqual("c-2", (string)s.LastReply("Event")["id"], "after the catch-up everything is live");
+
+                s.Send("{\"op\":\"Subscribe\",\"fromSeq\":-1,\"fromTime\":\"soon\"}");
+                StringAssert.Contains((string)s.LastReply("Error")["error"], "fromTime");
+            }
+        }
+
+        [TestMethod]
+        public void GetEvents_WithoutAJournal_SaysSo()
+        {
+            var server = new ServerCore();
+            var link = new MockComLayer();
+            server.RegisterWebSocketClient("c", new WebSocketDeviceHost(new EventsBus(), link, "c"));
+            link.SimulateStringDataReceived("{\"op\":\"GetEvents\",\"types\":[\"CycleState\"]}");
+            var reply = JObject.Parse(link.SentStrings.Single());
+            Assert.AreEqual("Events", (string)reply["op"]);
+            Assert.AreEqual(false, (bool)reply["journal"]);
         }
 
         [TestMethod]
