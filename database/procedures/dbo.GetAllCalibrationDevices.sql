@@ -35,6 +35,28 @@
 
     The filter applies to loggers only. Sensors carry connection values like 2W and 4W, which
     describe wiring rather than a link to this system, and must not be filtered by it.
+
+    2026-12-10 (MBA-939): CertificateStatus, so the master picker can mark a record that can never
+    be compensated, and the dash shown in place of a compensated value can say why.
+
+        Certificate    a live certificate (dbo.DeviceCorrectionSets, with at least one point).
+        NoCertificate  no certificate, but a real instrument: a serial number, or a calibration date
+                       on the device or on any of its ranges. The certificate may still be entered.
+        Unidentified   none of these. The record refers to no instrument anywhere and will never
+                       have a certificate: choose another master.
+        NULL           the NO_SENSOR placeholder, which is never compensated by design.
+
+    Missing corrections alone do not make a record Unidentified - a real instrument whose
+    certificate has not been entered is NoCertificate. The certificate test reads
+    DeviceCorrectionSets, not dbo.MeasurementDevicesCorrections, which since MBA-950 is only an
+    archive kept for the SSIS watermark. A temperature/humidity device with a certificate for one
+    quantity only is still Certificate; the per-quantity answer is fnCurrentDeviceCorrectionSet's.
+
+    STAGE 10/12, rows this procedure returns: 1,030 Certificate, 461 NoCertificate, 35 Unidentified
+    (6 of them sensors). The ticket's 359 bare records still exist, but 324 have no MainClassId, so
+    the JOIN to MeasurementDevicesMainClasses below already keeps them out of every picker - 31-30,
+    the record that started the ticket, among them. Records are marked, not hidden: hiding one that
+    someone is half-way through creating would lose it.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetAllCalibrationDevices]
 @MeasurementDevicesMainClassId INT = NULL,
@@ -46,8 +68,12 @@ BEGIN
 
 	DECLARE @DataLoggerClassId INT = 7;
 
+	/* MBA-939: CONCAT returns NVARCHAR(4000) unless one argument is MAX, and the statement passed
+	   4,000 characters with CertificateStatus - truncated, it failed with a syntax error that moved
+	   with the parameters. The first argument keeps it MAX. */
 	DECLARE @sql NVARCHAR(MAX) =
 	CONCAT(
+	CAST(N'' AS NVARCHAR(MAX)),
 	'
 	SELECT md.[ID]
 		  ,md.[MabaID]
@@ -94,6 +120,20 @@ BEGIN
 		    WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0
 		    ORDER BY CASE WHEN un.ShortNameEn = N''%RH'' THEN 1 ELSE 0 END, r.MeasurementId
 		    FOR JSON PATH) AS RangesJson
+		  /* MBA-939: can this device ever compensate a reading? See the header. */
+		  ,CASE WHEN md.MabaID = N''NO_SENSOR'' THEN NULL
+		        WHEN EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS cs
+		                     WHERE cs.MeasurementDevicesId = md.ID AND cs.IsDeleted = 0
+		                       AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionPoints AS cp
+		                                   WHERE cp.DeviceCorrectionSetId = cs.DeviceCorrectionSetId))
+		             THEN N''Certificate''
+		        WHEN NULLIF(LTRIM(RTRIM(md.SerialNumber)), N'''') IS NOT NULL
+		          OR md.CalibrationDate IS NOT NULL
+		          OR EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS cr
+		                     WHERE cr.MeasurementDevicesId = md.ID AND cr.IsDeleted = 0
+		                       AND cr.CalibrationDate IS NOT NULL)
+		             THEN N''NoCertificate''
+		        ELSE N''Unidentified'' END AS CertificateStatus
 	  FROM [dbo].[MeasurementDevices] as md
 	  JOIN [dbo].[MeasurementDevicesMainClasses] as mc ON md.MainClassId = mc.Id
 	  LEFT JOIN [dbo].[MeasurementDeviceUnits] as u ON md.UnitId = u.MeasurementDeviceUnitId
@@ -105,11 +145,14 @@ BEGIN
 	  '
 	  ,CASE WHEN @MeasurementDevicesMainClassId IS NOT NULL THEN' AND md.MainClassId = '+CAST(@MeasurementDevicesMainClassId as NVARCHAR(50))+' ' ELSE ' ' END
 	  ,CASE WHEN @CalibrationDeviceId IS NOT NULL THEN' AND md.[ID] = '+CAST(@CalibrationDeviceId as NVARCHAR(50))+' ' ELSE ' ' END
-	  /* MBA-902: only loggers this system can actually connect to. Never applied to sensors. */
+	  /* MBA-902: only loggers this system can actually connect to. Never applied to sensors.
+	     MBA-939 review: the Hebrew literal must be N'...'. As a plain literal it became '????' in
+	     this database's Latin collation, so the wireless exclusion never matched (no logger
+	     carried that value on STAGE 10/12, so the list did not change). */
 	  ,CASE WHEN @ConnectableLoggersOnly = 1 AND @CalibrationDeviceId IS NULL
 	         THEN ' AND (md.MainClassId <> '+CAST(@DataLoggerClassId as NVARCHAR(50))+
 	              ' OR (md.Connection IS NOT NULL AND LEN(LTRIM(RTRIM(md.Connection))) > 0'+
-	              '     AND md.Connection <> N''אוגר אלחוטי'')) '
+	              N'     AND md.Connection <> N''אוגר אלחוטי'')) '
 	         ELSE ' ' END
 	  /* MBA-902: numeric order on MabaID; anything not shaped nn-nnn sorts last */
 	  ,'
