@@ -80,7 +80,7 @@ BEGIN
     DECLARE @LoggedInUserId INT, @EmailMatches INT;
     SELECT @LoggedInUserId = MIN(d.UserId), @EmailMatches = COUNT(*)
     FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) AS d;
-    IF @EmailMatches = 0
+    IF @EmailMatches = 0 OR @LoggedInUserId IS NULL   /* a row without a user id is no caller either */
         THROW 54303, 'The signed-in user was not found.', 1;
     IF @EmailMatches > 1
         THROW 54305, 'The signed-in e-mail belongs to more than one user.', 1;
