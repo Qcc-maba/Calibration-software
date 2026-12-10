@@ -2,9 +2,10 @@
     Tests for the users' English names                                                    MBA-1013
     ---------------------------------------------------------------------------------------------
     dbo.fnEnglishNameRefusal (the rule), dbo.CreateUserRecord and dbo.EditUserRecord
-    (@FirstNameEng / @LastNameEng), and dbo.SetUserEnglishName (the report dialog's save: fills only
-    missing names, only when the signed-in user's role allows it, and leaves the rest of the user
-    alone, departments included).
+    (@FirstNameEng / @LastNameEng), and dbo.SetUserEnglishName (the report dialog's and the
+    names-only save: replaces the user's own name, fills only missing names of others and only
+    when the signed-in user's role allows it, and leaves the rest of the user alone, departments
+    included).
 
     Run against a database where the four objects are deployed. Anything other than 'PASS' in
     Result is a failure. Every write is rolled back; each case runs in a transaction of its own.
@@ -240,6 +241,52 @@ BEGIN
         SELECT @V = CONCAT(N'[', FirstNameEng, N'] [', LastNameEng, N'] saved=', Saved) FROM @Ret;
         INSERT @Out SELECT N'the user themselves may set their own name', N'[Self] [Named] saved=1', @V,
                IIF(@V = N'[Self] [Named] saved=1', N'PASS', N'FAIL');
+
+        /* app PR #255 review: one's own existing name is REPLACED (not only filled in) */
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Renamed',
+             @LastNameEng = N'Named', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'returned [', r.FirstNameEng, N'] [', r.LastNameEng, N'] saved=', r.Saved,
+                           N' stored [', u.FirstNameEng, N'] by=', IIF(u.UpdateUserID = @PeerId, N'self', N'other'))
+        FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+        INSERT @Out SELECT N'own existing name: replaced', N'returned [Renamed] [Named] saved=1 stored [Renamed] by=self', @V,
+               IIF(@V = N'returned [Renamed] [Named] saved=1 stored [Renamed] by=self', N'PASS', N'FAIL');
+
+        /* the same name again: nothing written */
+        UPDATE dbo.Users SET UpdatedDate = '2000-01-01' WHERE ID = @PeerId;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N' Renamed ',
+             @LastNameEng = N'Named', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'saved=', r.Saved, N' updated=', CONVERT(NVARCHAR(10), u.UpdatedDate, 120))
+        FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+        INSERT @Out SELECT N'own name unchanged (after trim): nothing written', N'saved=0 updated=2000-01-01', @V,
+               IIF(@V = N'saved=0 updated=2000-01-01', N'PASS', N'FAIL');
+
+        /* a change in letter case only is a change */
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'RENAMED',
+             @LastNameEng = N'Named', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(r.FirstNameEng, N' saved=', r.Saved) FROM @Ret AS r;
+        INSERT @Out SELECT N'own name: a case-only change is saved', N'RENAMED saved=1', @V,
+               IIF(@V COLLATE Latin1_General_100_BIN2 = N'RENAMED saved=1', N'PASS', N'FAIL');
+
+        /* a stored trailing space is corrected */
+        UPDATE dbo.Users SET LastNameEng = N'Named ' WHERE ID = @PeerId;
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'RENAMED',
+             @LastNameEng = N'Named', @LoggedInUserEmail = @Peer;
+        SELECT @V = CONCAT(N'saved=', r.Saved, N' bytes=', DATALENGTH(u.LastNameEng))
+        FROM @Ret AS r JOIN dbo.Users AS u ON u.ID = r.ID;
+        INSERT @Out SELECT N'own name: a stored trailing space is corrected', N'saved=1 bytes=10', @V,
+               IIF(@V = N'saved=1 bytes=10', N'PASS', N'FAIL');
+
+        /* someone else's existing name is still NOT replaced, even by a SuperAdmin */
+        DELETE @Ret;
+        INSERT @Ret EXEC dbo.SetUserEnglishName @UserId = @PeerId, @FirstNameEng = N'Admin',
+             @LastNameEng = N'Typed', @LoggedInUserEmail = @Me;
+        SELECT @V = CONCAT(r.FirstNameEng, N' saved=', r.Saved) FROM @Ret AS r;
+        INSERT @Out SELECT N'another user''s existing name: kept, even for a SuperAdmin', N'RENAMED saved=0', @V,
+               IIF(@V COLLATE Latin1_General_100_BIN2 = N'RENAMED saved=0', N'PASS', N'FAIL');
         ROLLBACK;
     END TRY
     BEGIN CATCH
