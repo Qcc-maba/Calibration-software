@@ -83,7 +83,13 @@ SELECT N'3 live cycle written again keeps its id and settings',
                              AND CalibrationCycleStartDate = @T1 AND ToleranceValue = 1.5) THEN N'PASS' ELSE N'FAIL' END,
        CONCAT(N'returned ', @Got);
 
-/* 4. Soft-deleted, then added again at the key: a new cycle, so the new id */
+/* 4. Soft-deleted, then added again at the key: a new cycle, so the new id. The deleted cycle is made
+   older and (when there is one) another user's first, so the new creator and date are visible. */
+DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @UserEmail ORDER BY ID);
+DECLARE @OtherUserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE ID <> @UserId ORDER BY ID);
+UPDATE dbo.CalibrationCycles
+SET CreatedDate = DATEADD(DAY, -1, GETDATE()), CreatedUserID = COALESCE(@OtherUserId, CreatedUserID)
+WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @UserEmail, @OrderDetailsItemId = @Line,
      @CalibrationCycleStartDate = @T1;
 INSERT INTO @Returned
@@ -96,9 +102,10 @@ SELECT N'4 revived row takes the new id, no old settings',
        CASE WHEN @Got = @U2 AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles WHERE OrderDetailsItemId = @Line
                                          AND CalibrationCycleStartDate = @T1 AND IsDeleted = 0 AND CycleUid = @U2
                                          AND ToleranceValue IS NULL AND SecondaryTestedValue IS NULL
-                                         AND CreatedDate >= DATEADD(MINUTE, -1, GETDATE()))
+                                         AND CreatedDate >= DATEADD(MINUTE, -1, GETDATE())
+                                         AND CreatedUserID = @UserId)
             THEN N'PASS' ELSE N'FAIL' END,
-       CONCAT(N'returned ', @Got);
+       CONCAT(N'returned ', @Got, IIF(@OtherUserId IS NULL, N' (one user only: the creator check is weaker)', N''));
 
 /* 4b. Deleted again and re-added with the deleted cycle's own id: a fresh one instead */
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @UserEmail, @OrderDetailsItemId = @Line,
