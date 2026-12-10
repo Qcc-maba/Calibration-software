@@ -25,6 +25,7 @@
 --   51264  no order numbers given
 --   51265  order number(s) not found
 --   51266  order(s) not Finished
+--   51267  no OrderStatus named Finished (the status was renamed; same in dbo.SetOrderStatus)
 --
 -- Returns one row per reopened work plan: OrderNumber, OrderWorkPlanId, PreviousStatusId,
 -- OrderStatusId.
@@ -51,6 +52,11 @@ BEGIN
     FROM [dbo].[Statuses] AS s
     JOIN [dbo].[StatusesCategories] AS sc ON sc.StatusCategoryId = s.StatusCategoryId
     WHERE sc.StatusDescriptionENG = N'OrderStatus' AND s.StatusDescriptionENG = N'Finished';
+
+    /* Without it every check below compares with NULL, finds nothing, and the call returns an
+       empty result as if it had worked (review of PR #119). */
+    IF @FinishedStatusId IS NULL
+        THROW 51267, 'ReopenOrder: no OrderStatus named Finished in dbo.Statuses.', 1;
 
     IF EXISTS (SELECT 1
                FROM [dbo].[Statuses] AS s

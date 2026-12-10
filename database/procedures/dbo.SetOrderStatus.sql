@@ -12,6 +12,8 @@
 --   dbo.ReopenOrder, so a screen that re-sends an older status (the packing screen sets
 --   AwaitingCollection before the collector signs) cannot reopen a closed order as a side effect.
 --   Setting Finished again, @Canceled and @ClientConfirmationStatus are unchanged.
+--   51267 if no OrderStatus is named Finished, so a renamed status fails loudly instead of
+--   switching the guard off.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[SetOrderStatus]
 @OrderIDs NVARCHAR(2000),
@@ -53,6 +55,11 @@ BEGIN
          FROM [dbo].[Statuses] AS s
          JOIN [dbo].[StatusesCategories] AS sc ON sc.StatusCategoryId = s.StatusCategoryId
          WHERE sc.StatusDescriptionENG = N'OrderStatus' AND s.StatusDescriptionENG = N'Finished');
+
+    /* A renamed status would make every comparison below UNKNOWN and skip the guard silently -
+       the way 'Executed' went stale in the list procedures. */
+    IF @FinishedStatusId IS NULL
+        THROW 51267, 'SetOrderStatus: no OrderStatus named Finished in dbo.Statuses.', 1;
 
     IF @OrderStatus <> @FinishedStatusId
     BEGIN
@@ -106,6 +113,11 @@ UPDATE o
 SET o.OrderOverallStatusId = @OrderStatus
 FROM [dbo].[OrderWorkPlans] as o
 JOIN #OrderIDs as upd ON o.OrderNumber = upd.OrderNumber
+/* MBA-926: re-checked in the write, so an order another session finished after the check above
+   is left alone rather than moved out of Finished (review of PR #119). */
+WHERE @OrderStatus = @FinishedStatusId
+   OR o.OrderOverallStatusId IS NULL
+   OR o.OrderOverallStatusId <> @FinishedStatusId
 
 IF @ClientConfirmationStatus IS NOT NULL
 UPDATE o

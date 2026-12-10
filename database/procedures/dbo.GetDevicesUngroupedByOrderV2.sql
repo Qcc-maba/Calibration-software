@@ -66,13 +66,16 @@ JOIN [dbo].[StatusesCategories] as sc ON s.StatusCategoryId = sc.StatusCategoryI
 /*  MBA-926: this excluded 'Executed', which is not a status in dbo.Statuses, so it excluded
     nothing. Finished (75) orders are closed and leave the working lists - see the same block in
     dbo.GetDevicesUngroupedByOrder.
-    One exception: the wizard opens ONE order and asks for its Priority device texts with
-    @Page = 'calibration-wizard' and that order's @OrderWorkPlanIds (devices.ts,
-    getPriorityDeviceTextsByItemId). That is a lookup of a named order, not a list; filtering it
-    would blank the catalog/device texts of a closed order when someone opens it. */
+    One exception: a call that NAMES its orders (@OrderWorkPlanIds) is a lookup, not a list, and
+    gets them whatever their status. The app does this for orders it already holds: the wizard's
+    Priority device texts (devices.ts, getPriorityDeviceTextsByItemId), the driver's client list
+    (ClientListItem.tsx, Page 'packing') and the driver's signature dialog
+    (DriverSignatureDialog.tsx, default Page). Filtering those would blank an order the moment
+    it is closed: the driver would see it with no devices, and the dialog would lose the order
+    number it reads from the first device (review of PR #119). */
 WHERE sc.StatusDescriptionENG = 'OrderStatus'
   AND (   s.StatusDescriptionENG <> 'Finished'
-       OR (@Page = N'calibration-wizard' AND @OrderWorkPlanIds IS NOT NULL))
+       OR @OrderWorkPlanIds IS NOT NULL)
 
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(
