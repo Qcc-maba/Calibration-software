@@ -40,6 +40,11 @@
 --   * The UPDATE branch matches on OrderNumber ALONE. If two source systems can reuse the same
 --     OrderNumber, consider keying the exists-check on (OrderNumber, SourceId) or on OrderSourceId
 --     (as stg.MergeOrdersData does) — confirm with Eduard before changing.
+--
+-- MBA-926 (2026-12-10): the UPDATE branch writes OrderOverallStatusId, so it could move a closed
+--   (75 Finished) order back to a working status. It now throws 51261 instead, as
+--   dbo.SetOrderStatus throws 51260; reopening is dbo.ReopenOrder. No caller in the app or this repo
+--   uses this procedure today - the guard is here so it cannot become the back door.
 -- =============================================
 CREATE OR ALTER PROCEDURE dbo.CreateOrderWorkPlans (
 	@OrderNumber NVARCHAR(20)
@@ -67,6 +72,19 @@ BEGIN
 	 @LoggedInUserId  = d.UserId
 	,@SourceId = d.SourceId
 	FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
+
+	/* MBA-926: a Finished order is not reopened here - see the header. */
+	IF @OrderOverallStatusId IS NOT NULL
+	   AND EXISTS (
+			SELECT 1
+			FROM dbo.OrderWorkPlans AS ow
+			JOIN dbo.Statuses AS s ON s.StatusId = ow.OrderOverallStatusId
+			JOIN dbo.StatusesCategories AS sc ON sc.StatusCategoryId = s.StatusCategoryId
+			WHERE ow.OrderNumber = @OrderNumber
+			  AND sc.StatusDescriptionENG = N'OrderStatus' AND s.StatusDescriptionENG = N'Finished'
+			  AND ow.OrderOverallStatusId <> @OrderOverallStatusId
+			)
+		THROW 51261, 'CreateOrderWorkPlans: the order is finished and cannot change status. Reopen it with dbo.ReopenOrder first.', 1;
 
 		IF EXISTS (
 				SELECT 1
