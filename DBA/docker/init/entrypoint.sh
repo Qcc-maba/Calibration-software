@@ -19,13 +19,19 @@ fi
 echo "[init] SQL Server is ready."
 
 # Already initialised? (the safety script creates the calib_test login as a marker)
+# The marker only skips the restore/bootstrap. The safety toggles below run on every start: they
+# are idempotent, and a run that failed partway (or a volume set up by an older 10_safety.sql)
+# must not be left holding real e-mail addresses.
+FIRST_RUN=1
 if "$SQLCMD" "${CONN[@]}" -h -1 -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.sql_logins WHERE name='calib_test'" | grep -q '^\s*1'; then
-  echo "[init] Environment already initialised — nothing to do."
-  exit 0
+  echo "[init] Environment already initialised - re-applying the safety toggles only."
+  FIRST_RUN=0
 fi
 
 BAK=$(ls /backup/*.bak 2>/dev/null | head -1)
-if [ -n "$BAK" ]; then
+if [ "$FIRST_RUN" = 0 ]; then
+  :
+elif [ -n "$BAK" ]; then
   echo "[init] Found backup: $BAK — restoring as CalibratorTest..."
   "$SQLCMD" "${CONN[@]}" -v BAK="$BAK" -i /init/sql/20_restore.sql || { echo "[init] restore failed"; exit 1; }
 else
@@ -34,7 +40,14 @@ else
 fi
 
 echo "[init] applying safety toggles..."
-"$SQLCMD" "${CONN[@]}" -v CALIB_TEST_PASSWORD="$CALIB_TEST_PASSWORD" -i /init/sql/10_safety.sql || exit 1
+# sqlcmd pastes -v values into the script verbatim, inside an N'...' literal: double any quote.
+Q="'"
+"$SQLCMD" "${CONN[@]}" -v CALIB_TEST_PASSWORD="${CALIB_TEST_PASSWORD//$Q/$Q$Q}" -i /init/sql/10_safety.sql || exit 1
+
+if [ "$FIRST_RUN" = 0 ]; then
+  echo "[init] DONE (safety toggles re-applied)."
+  exit 0
+fi
 
 echo "[init] applying the etl logging framework (DBA/sql/03)..."
 "$SQLCMD" "${CONN[@]}" -d CalibratorTest -i /project-sql/03_etl_logging_framework.sql || \
