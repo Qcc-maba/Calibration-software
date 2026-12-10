@@ -44,8 +44,11 @@ echo "[init] applying safety toggles..."
 Q="'"
 "$SQLCMD" "${CONN[@]}" -v CALIB_TEST_PASSWORD="${CALIB_TEST_PASSWORD//$Q/$Q$Q}" -i /init/sql/10_safety.sql || exit 1
 
-if [ "$FIRST_RUN" = 0 ]; then
-  echo "[init] DONE (safety toggles re-applied)."
+# 03 is applied once, not on every start: it also ALTERs stg procedures, which would overwrite a
+# newer version deployed into this database since. "Once" means until etl.SyncRunLog exists, so a
+# first run that failed before reaching this point still gets it on the next start.
+if "$SQLCMD" "${CONN[@]}" -h -1 -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM CalibratorTest.sys.tables t JOIN CalibratorTest.sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = 'etl' AND t.name = 'SyncRunLog'" | grep -q '^\s*1'; then
+  echo "[init] DONE (safety toggles re-applied; etl logging framework already present)."
   exit 0
 fi
 
