@@ -50,7 +50,7 @@ ORDER BY md.ID;
 
 SELECT TOP (1) @C = md.ID
 FROM dbo.MeasurementDevices AS md
-WHERE md.MainClassId = 2 AND md.IsDeleted = 0 AND md.RemoveDate IS NULL
+WHERE md.MainClassId = 2 AND md.IsDeleted = 0 AND md.RemoveDate IS NULL AND md.MabaID <> N'NO_SENSOR'
   AND EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
               JOIN dbo.DeviceCorrectionPoints AS p ON p.DeviceCorrectionSetId = s.DeviceCorrectionSetId
               WHERE s.MeasurementDevicesId = md.ID AND s.IsDeleted = 0)
@@ -62,7 +62,7 @@ ORDER BY md.ID;
 SELECT TOP (1) @R = md.ID
 FROM dbo.MeasurementDevices AS md
 JOIN dbo.MeasurementDevicesMainClasses AS mc ON mc.Id = md.MainClassId
-WHERE md.IsDeleted = 0 AND md.RemoveDate IS NULL
+WHERE md.IsDeleted = 0 AND md.RemoveDate IS NULL AND md.MabaID <> N'NO_SENSOR'
   AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0)
 ORDER BY md.ID;
 
@@ -75,25 +75,25 @@ ELSE
 BEGIN
     BEGIN TRAN;
     UPDATE dbo.MeasurementDevices SET SerialNumber = NULL, CalibrationDate = NULL WHERE ID = @S;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'1 no serial, no date, no certificate', N'Unidentified', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'Unidentified', N'PASS', N'FAIL');
 
     UPDATE dbo.MeasurementDevices SET SerialNumber = N'T-MBA939' WHERE ID = @S;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'2 serial number only', N'NoCertificate', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'NoCertificate', N'PASS', N'FAIL');
 
     UPDATE dbo.MeasurementDevices SET SerialNumber = NULL, CalibrationDate = '2026-01-01' WHERE ID = @S;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'3 calibration date only', N'NoCertificate', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'NoCertificate', N'PASS', N'FAIL');
 
     UPDATE dbo.MeasurementDevices SET SerialNumber = N'   ', CalibrationDate = NULL WHERE ID = @S;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @S;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'4 blank serial number', N'Unidentified', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'Unidentified', N'PASS', N'FAIL');
@@ -111,7 +111,7 @@ BEGIN
     UPDATE dbo.MeasurementDeviceRanges SET CalibrationDate = NULL WHERE MeasurementDevicesId = @R;
     UPDATE TOP (1) dbo.MeasurementDeviceRanges SET CalibrationDate = '2026-01-01'
     WHERE MeasurementDevicesId = @R AND IsDeleted = 0;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @R;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @R;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'5 only a range carries a calibration date', N'NoCertificate', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'NoCertificate', N'PASS', N'FAIL');
@@ -125,13 +125,13 @@ ELSE
 BEGIN
     BEGIN TRAN;
     UPDATE dbo.MeasurementDevices SET SerialNumber = NULL, CalibrationDate = NULL WHERE ID = @C;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @C;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @C;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'6 certificate, no serial, no date', N'Certificate', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'Certificate', N'PASS', N'FAIL');
 
     UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 1 WHERE MeasurementDevicesId = @C;
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @C;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @C;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'7 certificates deleted, no serial, no date', N'Unidentified', ISNULL(@Status, N'(null)'),
            IIF(@Status = N'Unidentified', N'PASS', N'FAIL');
@@ -143,8 +143,7 @@ IF @NoSensor IS NULL
     INSERT @Out SELECT N'8 NO_SENSOR', N'NULL', N'no NO_SENSOR row', N'SKIP';
 ELSE
 BEGIN
-    SET @Status = N'x';
-    DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @NoSensor;
+    SET @Status = N'(no row)'; DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @CalibrationDeviceId = @NoSensor;
     SELECT @Status = CertificateStatus FROM #D;
     INSERT @Out SELECT N'8 NO_SENSOR placeholder', N'NULL', ISNULL(@Status, N'(null)'),
            IIF(@Status IS NULL, N'PASS', N'FAIL');

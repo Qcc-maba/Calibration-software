@@ -145,11 +145,14 @@ BEGIN
 	  '
 	  ,CASE WHEN @MeasurementDevicesMainClassId IS NOT NULL THEN' AND md.MainClassId = '+CAST(@MeasurementDevicesMainClassId as NVARCHAR(50))+' ' ELSE ' ' END
 	  ,CASE WHEN @CalibrationDeviceId IS NOT NULL THEN' AND md.[ID] = '+CAST(@CalibrationDeviceId as NVARCHAR(50))+' ' ELSE ' ' END
-	  /* MBA-902: only loggers this system can actually connect to. Never applied to sensors. */
+	  /* MBA-902: only loggers this system can actually connect to. Never applied to sensors.
+	     MBA-939 review: the Hebrew literal must be N'...'. As a plain literal it became '????' in
+	     this database's Latin collation, so the wireless exclusion never matched (no logger
+	     carried that value on STAGE 10/12, so the list did not change). */
 	  ,CASE WHEN @ConnectableLoggersOnly = 1 AND @CalibrationDeviceId IS NULL
 	         THEN ' AND (md.MainClassId <> '+CAST(@DataLoggerClassId as NVARCHAR(50))+
 	              ' OR (md.Connection IS NOT NULL AND LEN(LTRIM(RTRIM(md.Connection))) > 0'+
-	              '     AND md.Connection <> N''אוגר אלחוטי'')) '
+	              N'     AND md.Connection <> N''אוגר אלחוטי'')) '
 	         ELSE ' ' END
 	  /* MBA-902: numeric order on MabaID; anything not shaped nn-nnn sorts last */
 	  ,'
