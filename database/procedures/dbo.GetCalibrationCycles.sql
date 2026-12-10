@@ -25,7 +25,9 @@
     cycle without a second set point.
 
     MBA-1012: and CycleUid, the cycle's own id (dbo.CalibrationCycles.CycleUid), which the app keeps
-    as the cycle's id so the station journal's events can name it.
+    as the cycle's id so the station journal's events can name it. Deploy
+    database/schema/dbo.CalibrationCycles.CycleUid.sql first: without the column this procedure does
+    not compile (207).
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationCycles]
 @OrderDetailsItemId INT,
