@@ -230,7 +230,12 @@ FROM [dbo].[Statuses] as s
 
 JOIN [dbo].[StatusesCategories] as sc ON s.StatusCategoryId = sc.StatusCategoryId
 
-WHERE sc.StatusDescriptionENG='OrderStatus' AND s.StatusDescriptionENG <> 'Executed'
+/*  MBA-926: this excluded 'Executed', which is not a status in dbo.Statuses (STAGE 2026-12-10:
+    the twelve OrderStatus rows are 65-76 and none is named that), so it excluded nothing and a
+    closed order would have stayed on the packing screen. The status meant is 75 Finished,
+    the one the packer, driver and external calibrator set when an order is closed.
+    Same fix as MBA-902 made in dbo.GetWorkPlanData for the coordinator and validator screens. */
+WHERE sc.StatusDescriptionENG='OrderStatus' AND s.StatusDescriptionENG <> 'Finished'
 
 
 

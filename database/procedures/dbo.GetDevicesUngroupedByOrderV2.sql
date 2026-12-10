@@ -1,4 +1,4 @@
-﻿CREATE PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
+﻿CREATE OR ALTER PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
     @OrderNumber NVARCHAR(20) = NULL,
     @MainCategories NVARCHAR(MAX) = NULL,
     @SecondaryCategories NVARCHAR(MAX) = NULL,
@@ -63,8 +63,16 @@ DECLARE @StatusesForOrders NVARCHAR(MAX)
 SELECT @StatusesForOrders = STRING_AGG(s.StatusId, ',')
 FROM [dbo].[Statuses] as s
 JOIN [dbo].[StatusesCategories] as sc ON s.StatusCategoryId = sc.StatusCategoryId
+/*  MBA-926: this excluded 'Executed', which is not a status in dbo.Statuses, so it excluded
+    nothing. Finished (75) orders are closed and leave the working lists - see the same block in
+    dbo.GetDevicesUngroupedByOrder.
+    One exception: the wizard opens ONE order and asks for its Priority device texts with
+    @Page = 'calibration-wizard' and that order's @OrderWorkPlanIds (devices.ts,
+    getPriorityDeviceTextsByItemId). That is a lookup of a named order, not a list; filtering it
+    would blank the catalog/device texts of a closed order when someone opens it. */
 WHERE sc.StatusDescriptionENG = 'OrderStatus'
-  AND s.StatusDescriptionENG <> 'Executed'
+  AND (   s.StatusDescriptionENG <> 'Finished'
+       OR (@Page = N'calibration-wizard' AND @OrderWorkPlanIds IS NOT NULL))
 
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(
