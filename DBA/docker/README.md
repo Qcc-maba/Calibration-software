@@ -40,7 +40,9 @@ docker compose down -v    # עצירה + מחיקת ה-DB
      `SELECT CustomerContactEmail FROM dbo.CustomerContacts WHERE CustomerContactId = <id>`
    - **פעולות הבטיחות רצות בכל `docker compose up`**, לא רק בפעם הראשונה (הן אידמפוטנטיות). כך גם
      volume שהוקם בגרסה ישנה, או אתחול שנכשל באמצע, מערבלים את מה שנשאר בהפעלה הבאה.
-4. באתחול הראשון בלבד: מחיל את תשתית הלוגים `DBA/sql/03_etl_logging_framework.sql`.
+4. מחיל את תשתית הלוגים `DBA/sql/03_etl_logging_framework.sql` בכל הפעלה שבה הטבלה
+   `etl.SyncRunLog` עדיין לא קיימת (כך אתחול ראשון שנכשל מקבל אותה בהפעלה הבאה - אין להריץ ידנית).
+   כשפעולות הבטיחות מסתיימות בשגיאה (עמודה שלא עורבלה), שלב זה מחכה עד שהעמודות שדווחו מתוקנות.
 
 ## קריאת מיילים מקומית — Mailpit
 ה-compose מריץ גם **Mailpit**: שרת SMTP שתופס כל מייל ולא מעביר אותו הלאה.
