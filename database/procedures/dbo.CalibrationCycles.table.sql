@@ -1,10 +1,11 @@
 /*
     dbo.CalibrationCycles                                                                  MBA-980
     ---------------------------------------------------------------------------------------------
-    A chamber calibration's cycles: one row per cycle of a device on an order line. Cycles have no
-    id; the key is (OrderDetailsItemId, CalibrationCycleStartDate), and the app moves a cycle to a
-    new start time by copying it to the new key and soft-deleting the old row. Cycles are only ever
-    soft-deleted (IsDeleted = 1).
+    A chamber calibration's cycles: one row per cycle of a device on an order line. The key is
+    (OrderDetailsItemId, CalibrationCycleStartDate), and the app moves a cycle to a new start time
+    by copying it to the new key and soft-deleting the old row. Cycles are only ever soft-deleted
+    (IsDeleted = 1). CycleUid (MBA-1012) is the cycle's own id, made by the browser; it moves with
+    the cycle to the new row, and the old row gets a fresh one.
 
     The table existed on both servers without a file in git. It was written down on 2026-11-10 for
     MBA-980 from the STAGE definition (local STAGE copy of 2026-11-02), because the release gate
@@ -24,6 +25,9 @@
     (RH) in a Temperature + RH cycle. On an existing table they are added by
     database/schema/dbo.CalibrationCycles.SecondaryValue.sql and their rules and unit key by
     database/constraints/CK_CalibrationCycles_SecondaryValue.sql.
+
+    CycleUid and its unique index (MBA-1012) are added to an existing table by
+    database/schema/dbo.CalibrationCycles.CycleUid.sql.
 
     Written by dbo.AddCalibrationCycle (an upsert on the key), dbo.SaveCalibrationCycleSettings
     (the settings columns only), dbo.SaveCalibrationCycleSecondarySettings (the Secondary* columns
@@ -95,6 +99,8 @@ BEGIN
         SecondaryIsTargetValueEnabled BIT            NULL,
         SecondaryCalculationResolution DECIMAL(18,6) NULL
             CONSTRAINT CK_CalibrationCycles_SecondaryCalculationResolution CHECK (SecondaryCalculationResolution >= 0),
+        CycleUid                      UNIQUEIDENTIFIER NOT NULL
+            CONSTRAINT DF_CalibrationCycles_CycleUid DEFAULT NEWID(),
 
         CONSTRAINT PK_CalibrationCycles PRIMARY KEY CLUSTERED
             (OrderDetailsItemId, CalibrationCycleStartDate),
@@ -107,5 +113,6 @@ BEGIN
         CONSTRAINT FK_CalibrationCycles_UnitId
             FOREIGN KEY (UnitId) REFERENCES dbo.MeasurementDeviceUnits (MeasurementDeviceUnitId)
     );
+    CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationCycles_CycleUid ON dbo.CalibrationCycles (CycleUid);
 END
 GO

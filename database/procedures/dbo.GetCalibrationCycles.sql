@@ -23,6 +23,9 @@
     SecondaryUnitId, SecondaryUnitName (ShortNameEn, e.g. %RH), SecondaryTestedValue and the
     Secondary* Summary settings, saved by dbo.SaveCalibrationCycleSecondarySettings. All NULL on a
     cycle without a second set point.
+
+    MBA-1012: and CycleUid, the cycle's own id (dbo.CalibrationCycles.CycleUid), which the app keeps
+    as the cycle's id so the station journal's events can name it.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationCycles]
 @OrderDetailsItemId INT,
@@ -84,6 +87,7 @@ SELECT
 	,cc.[SecondaryIsDisplayEnabled]
 	,cc.[SecondaryIsTargetValueEnabled]
 	,cc.[SecondaryCalculationResolution]
+	,cc.[CycleUid] -- MBA-1012
 	,ROW_NUMBER() OVER( PARTITION BY cc.[OrderDetailsItemId] ORDER BY [CalibrationCycleStartDate]) as CycleNumber
 	,ROW_NUMBER() OVER( PARTITION BY cc.[OrderDetailsItemId] ORDER BY [CalibrationCycleStartDate] DESC) as LatestCycle
 FROM [dbo].[CalibrationCycles] as cc
@@ -143,6 +147,7 @@ SELECT
 	,ds.[SecondaryIsDisplayEnabled]
 	,ds.[SecondaryIsTargetValueEnabled]
 	,ds.[SecondaryCalculationResolution]
+	,ds.[CycleUid]
 FROM ds
 JOIN [dbo].[OrderDetailsItems] as oi ON ds.[OrderDetailsItemId] = oi.[OrderDetailsItemId]
 WHERE (@ShowOnlyLatest = 0 OR ds.LatestCycle = 1)
