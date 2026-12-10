@@ -265,6 +265,30 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void GetEvents_NamingASessionNoLongerOpen_StartsTheOpenOneOver()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("a-1", "CycleState", new JObject { ["n"] = 1 }));
+                s.Send(Event("a-2", "CycleState", new JObject { ["n"] = 2 }));
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\"],\"limit\":1}");
+                var first = s.LastReply("Events");
+                string sessionA = (string)first["session"];
+                Assert.AreEqual(false, (bool)first["restarted"]);
+
+                s.Journal.CloseSession("test");
+                s.Send(Event("b-1", "CycleState", new JObject { ["n"] = 3 }));
+                Assert.AreNotEqual(sessionA, s.Journal.SessionId);
+
+                s.Send("{\"op\":\"GetEvents\",\"types\":[\"CycleState\"],\"fromSeq\":" + (long)first["lastSeq"] + ",\"session\":\"" + sessionA + "\"}");
+                var next = s.LastReply("Events");
+                Assert.AreEqual(true, (bool)next["restarted"], "review of #122: never A's seqs applied to B");
+                Assert.AreEqual(s.Journal.SessionId, (string)next["session"]);
+                CollectionAssert.AreEqual(new[] { "b-1" }, ((JArray)next["events"]).Select(e => (string)e["id"]).ToArray(), "B from its start");
+            }
+        }
+
+        [TestMethod]
         public void Subscribe_FromTime_IsEchoed_LeavesOutWhatCameBefore_AndSaysCaughtUp()
         {
             using (var s = Start())
@@ -276,7 +300,7 @@ namespace Maba.VCT.Core.Tests
 
                 var subscribed = s.WaitForReply("Subscribed");
                 StringAssert.Contains(s.Link.SentStrings.Single(l => l.Contains("\"Subscribed\"")), "\"fromTime\":\"" + later + "\"",
-                    "this VCT honoured fromTime, echoed as it was sent");
+                    "this VCT honoured fromTime (a time with no offset and no milliseconds comes back as written)");
                 Assert.AreEqual(0L, (long)subscribed["afterSeq"]);
                 Assert.AreEqual(s.Journal.LastSeq, (long)s.WaitForReply("CaughtUp")["seq"]);
                 Assert.IsNull(s.LastReply("Event"), "stamped before the time");

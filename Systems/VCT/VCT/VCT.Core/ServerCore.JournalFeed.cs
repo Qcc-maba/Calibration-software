@@ -304,11 +304,13 @@ namespace Maba.VCT.Core
         internal const int MaxEventsAnswerChars = 1024 * 1024;
 
         /// <summary>
-        /// MBA-1012 5d: <c>{"op":"GetEvents","types":["CycleState",...],"fromSeq":N,"limit":N}</c> - the open
+        /// MBA-1012 5d: <c>{"op":"GetEvents","types":["CycleState",...],"fromSeq":N,"limit":N,"session":"..."}</c> - the open
         /// session's events of those types after seq N (absent: from its start), oldest first, without the
         /// readings. A page reads back what the calibrator did on this station without replaying them.
-        /// Answered <c>{"op":"Events","journal":true,"session","events":[{seq,pc,type,id?,data}],"more","lastSeq"}</c>;
-        /// when <c>more</c> is true the page asks again from <c>lastSeq</c>. A browser event's id is its
+        /// Answered <c>{"op":"Events","journal":true,"session","events":[{seq,pc,type,id?,data}],"more","lastSeq","restarted"}</c>;
+        /// when <c>more</c> is true the page asks again from <c>lastSeq</c>, naming the <c>session</c> of the first
+        /// page. <c>restarted</c> true: that session is no longer the open one, so this answer is the open one's
+        /// from its start and what the page read before is dropped. A browser event's id is its
         /// <c>id</c>, not part of its data, as the feed sends it. <c>types</c> is required, so a page never
         /// pulls every event by mistake; any type can be asked for, VCT's own included.
         /// </summary>
@@ -334,9 +336,19 @@ namespace Maba.VCT.Core
             int limit = DefaultEventsPerAnswer;
             var limitToken = message["limit"];
             if (limitToken != null && limitToken.Type == JTokenType.Integer) limit = (int)Math.Max(1, Math.Min(MaxEventsPerAnswer, (long)limitToken));
+            // Review of #122: a seq means nothing outside its session. A page that names the session its
+            // earlier pages came from, when that is no longer the open one, is answered from the start of
+            // the open one, with restarted: true, so it drops what it read and never mixes two sessions.
+            var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
 
-            var found = journal.ReadEvents(fromSeq, new HashSet<string>(types, StringComparer.Ordinal), limit, MaxEventsAnswerChars,
-                out var sessionId, out var more, out var lastSeq);
+            var typeSet = new HashSet<string>(types, StringComparer.Ordinal);
+            var found = journal.ReadEvents(fromSeq, typeSet, limit, MaxEventsAnswerChars, out var sessionId, out var more, out var lastSeq);
+            bool restarted = false;
+            if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
+            {
+                restarted = true;
+                found = journal.ReadEvents(0, typeSet, limit, MaxEventsAnswerChars, out sessionId, out more, out lastSeq);
+            }
             var events = new JArray();
             foreach (var evt in found)
             {
@@ -359,6 +371,7 @@ namespace Maba.VCT.Core
                 ["events"] = events,
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,
+                ["restarted"] = restarted,
             });
         }
 
@@ -464,7 +477,9 @@ namespace Maba.VCT.Core
                     ["afterSeq"] = afterSeq,
                     ["resumed"] = resumed,
                 };
-                // MBA-1012 5d: tells the browser this VCT honoured fromTime; an older one ignores it.
+                // MBA-1012 5d: tells the browser this VCT honoured fromTime (an older one ignores it), and so a
+                // CaughtUp follows. Only its presence counts: the envelope arrives parsed, so it is the time as
+                // read (station local, to the second), not the text the browser sent.
                 if (_fromTime.HasValue) message["fromTime"] = _fromTime.Value.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
                 _fromTime = null;
                 Reply(_client, message);

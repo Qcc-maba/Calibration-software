@@ -407,6 +407,91 @@ namespace Maba.VCT.Core.Tests
             }
         }
 
+        [TestMethod]
+        public void Subscribe_FromTime_BeforeAnySession_SaysCaughtUpRightAfterTheSessionOpens_AndSendsAllOfIt()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j))
+            {
+                var sink = new Sink();
+                using (feed.Subscribe(null, -1, sink, null, 0, T0.AddDays(1)))
+                {
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    int r = StartLogger(j);
+                    Scans(j, r, 2);
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+
+                    Assert.AreEqual(1, CaughtUpCount(sink, 1), "review of #122: a page told fromTime was honoured gets its CaughtUp");
+                    Assert.AreEqual((j.SessionId, 0L), sink.CaughtUps.Single(), "opened after the subscription: nothing in it is older");
+                    Assert.AreEqual(2, sink.Readings.Count, "all of the new session, whatever the start time");
+                }
+            }
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_ANewSessionAfterTheCatchUp_DoesNotSayCaughtUpAgain()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 2);
+                using (var feed = new JournalFeed(j))
+                {
+                    var sink = new Sink();
+                    using (feed.Subscribe(null, -1, sink, null, 0, T0))
+                    {
+                        Assert.AreEqual(1, CaughtUpCount(sink, 1));
+                        j.CloseSession("test");
+                        StartLogger(j);
+                        Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                        Assert.AreEqual(2, sink.Sessions.Count, "the new session is announced");
+                        Assert.AreEqual(1, CaughtUpCount(sink, 2), "exactly once per subscription");
+                    }
+                }
+            }
+        }
+
+        /// <summary>Records every call in order; writes more scans while it is told the session started.</summary>
+        private sealed class OrderSink : IJournalFeedSink
+        {
+            public readonly ConcurrentQueue<string> Calls = new ConcurrentQueue<string>();
+            public Action OnSessionStarted;
+            public int PendingSends => 0;
+            public void SessionStarted(string sessionId, long afterSeq, bool resumed)
+            {
+                Calls.Enqueue("session");
+                OnSessionStarted?.Invoke();
+                OnSessionStarted = null;
+            }
+            public void BrowserEvent(string sessionId, long seq, JObject line) => Calls.Enqueue("event " + seq);
+            public void Reading(FeedReading reading) => Calls.Enqueue("reading " + reading.Seq);
+            public void CaughtUp(string sessionId, long seq) => Calls.Enqueue("caughtUp " + seq);
+        }
+
+        [TestMethod]
+        public void Subscribe_FromTime_CaughtUpComesBeforeTheFirstLiveLine_AndNamesTheLastReplayedSeq()
+        {
+            using (var j = new SessionJournal(_root))
+            using (var feed = new JournalFeed(j, recentLimit: 1))
+            {
+                int r = StartLogger(j);
+                Scans(j, r, 3);
+                long replayUpTo = j.LastSeq;
+                // Written once the pass has started and before it reads the files: the same batch then holds
+                // the replay and these live lines.
+                var sink = new OrderSink { OnSessionStarted = () => Scans(j, r, 2, start: 3) };
+                using (feed.Subscribe(null, -1, sink, null, 0, T0))
+                {
+                    Assert.IsTrue(feed.WaitIdle(TimeSpan.FromSeconds(10)));
+                    var calls = sink.Calls.ToList();
+                    int caughtUp = calls.IndexOf("caughtUp " + replayUpTo);
+                    Assert.IsTrue(caughtUp > 0, string.Join(", ", calls));
+                    Assert.AreEqual(3, calls.Take(caughtUp).Count(c => c.StartsWith("reading", StringComparison.Ordinal)), "the replay before it");
+                    Assert.AreEqual(2, calls.Skip(caughtUp).Count(c => c.StartsWith("reading", StringComparison.Ordinal)), "the live lines after it");
+                }
+            }
+        }
+
         private sealed class CaughtUpThrowsSink : IJournalFeedSink
         {
             public readonly ConcurrentQueue<FeedReading> Readings = new ConcurrentQueue<FeedReading>();

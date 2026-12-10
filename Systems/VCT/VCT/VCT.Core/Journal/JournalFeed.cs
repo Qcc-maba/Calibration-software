@@ -25,8 +25,10 @@ namespace Maba.VCT.Core.Journal
 
         /// <summary>
         /// MBA-1012 5d: a subscription made from a time has sent everything that was written when it was
-        /// made, up to <paramref name="seq"/>; what follows is live. Once at most, and not at all when the
-        /// session changes first (its <see cref="SessionStarted"/> says so). Same thread as <see cref="Reading"/>.
+        /// made, up to <paramref name="seq"/>; every line after it is live. Exactly once per such subscription,
+        /// before its first live line. When no session was open, or the session changed before the catch-up
+        /// ended, it comes right after that session's <see cref="SessionStarted"/> with seq 0: a newer session
+        /// holds nothing from before the start time. Same thread as <see cref="Reading"/>.
         /// </summary>
         void CaughtUp(string sessionId, long seq);
 
@@ -342,9 +344,12 @@ namespace Maba.VCT.Core.Journal
             private bool _started;
             private Task _pump;
             private int _failuresLogged;
-            /// <summary>What is written up to <see cref="_replayUpTo"/> before this time is left out; null when made from a seq, or once caught up.</summary>
+            /// <summary>What is written up to <see cref="_replayUpTo"/> before this time is left out; null when made from a seq,
+            /// once caught up, or when the session it was meant for is not the one followed.</summary>
             private DateTime? _fromTime;
             private readonly long _replayUpTo;
+            /// <summary>Made from a time and <see cref="IJournalFeedSink.CaughtUp"/> not sent yet: it is sent exactly once.</summary>
+            private bool _caughtUpOwed;
 
             /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
             /// <param name="subscribedAt">When it subscribed (<see cref="SessionJournal.HoldStamp"/>).</param>
@@ -359,18 +364,36 @@ namespace Maba.VCT.Core.Journal
                 _cursor = cursor;
                 _resumed = resumed;
                 _subscribedAt = subscribedAt;
+                // No session open yet: the one that opens is newer than the start time, so all of it is sent.
                 _fromTime = sessionId == null ? null : fromTime;
                 _replayUpTo = replayUpTo;
+                _caughtUpOwed = fromTime != null;
             }
 
-            /// <summary>Tells the sink once the lines written before it subscribed from a time are all sent.</summary>
-            private void CaughtUpIfDone()
+            /// <summary>
+            /// Tells the sink, once, that what was written before it subscribed from a time is all sent:
+            /// when the cursor reaches <see cref="_replayUpTo"/>, or <paramref name="nextSeq"/> (the line about to go)
+            /// is past it, so CaughtUp always comes before the first live line. In a session other than the one
+            /// subscribed to (none was open, or it changed) nothing was written before, so at once.
+            /// </summary>
+            private void CaughtUpIfDone(long nextSeq = 0)
             {
-                if (_fromTime == null || Volatile.Read(ref _cursor) < _replayUpTo) return;
+                if (!_caughtUpOwed) return;
+                long seq;
+                if (_fromTime == null)
+                {
+                    seq = Volatile.Read(ref _cursor);
+                }
+                else
+                {
+                    if (Volatile.Read(ref _cursor) < _replayUpTo && nextSeq <= _replayUpTo) return;
+                    seq = _replayUpTo;
+                }
+                _caughtUpOwed = false;
                 _fromTime = null;
                 try
                 {
-                    _sink.CaughtUp(_sessionId, Volatile.Read(ref _cursor));
+                    _sink.CaughtUp(_sessionId, seq);
                 }
                 catch (Exception ex)
                 {
@@ -474,7 +497,8 @@ namespace Maba.VCT.Core.Journal
                             _sessionId = _feed._sessionId;
                             _started = true;
                             announceSession = _sessionId;
-                            // The new session is not the one the start time was meant for: all of it is sent.
+                            // Opened after the subscription: nothing in it is older than the start time, so all
+                            // of it is sent and an owed CaughtUp goes right after its SessionStarted.
                             _fromTime = null;
                         }
                         batch = _sessionId == null || _feed._reloadPending ? new List<Recent>() : _feed.RecentAfterLocked(_cursor);
@@ -483,6 +507,7 @@ namespace Maba.VCT.Core.Journal
                     // Sent outside the lock: the writer waits on it to announce every line.
                     if (announceSession != null) _sink.SessionStarted(announceSession, announceAfter, announceResumed);
                     if (_sessionId == null) return;
+                    if (announceSession != null && _fromTime == null) CaughtUpIfDone();
 
                     if (batch == null)
                     {
@@ -510,6 +535,7 @@ namespace Maba.VCT.Core.Journal
                         {
                             Thread.Sleep(20);
                         }
+                        CaughtUpIfDone(item.Seq);
                         if (!Send(item)) return;
                         Volatile.Write(ref _cursor, item.Seq);
                     }

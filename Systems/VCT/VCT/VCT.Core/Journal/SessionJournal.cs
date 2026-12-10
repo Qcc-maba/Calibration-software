@@ -772,9 +772,10 @@ namespace Maba.VCT.Core.Journal
             int chars = 0;
             foreach (var line in ReadVerifiedLines(Path.Combine(dir, EventsFile), out _))
             {
-                long seq = SeqOf(line.Value);
-                if (seq <= afterSeq || seq > cap) continue;
+                // Parsed once; the seq comes from the parsed line (SeqOf would parse an event line again).
                 if (!(ParseLine(line.Value) is JObject evt)) continue;
+                long seq = (long)evt["seq"];
+                if (seq <= afterSeq || seq > cap) continue;
                 if (types != null && !types.Contains((string)evt["type"] ?? string.Empty)) continue;
                 if (result.Count >= limit || (result.Count > 0 && chars + line.Value.Length > maxChars))
                 {
