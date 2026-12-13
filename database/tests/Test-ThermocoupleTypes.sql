@@ -92,7 +92,10 @@ INSERT @Out SELECT N'3 reads', N'GetOrderDetailsDevices returns ThermocoupleType
        CASE WHEN OBJECT_DEFINITION(OBJECT_ID('dbo.GetOrderDetailsDevices')) LIKE N'%odi.\[ThermocoupleType\]%' ESCAPE '\'
             THEN N'PASS' ELSE N'FAIL' END;
 
+
 /* ---- 4 save on page 1 --------------------------------------------------------------------- */
+/* Every case runs in its own transaction, rolled back in the CATCH when a refusal left it doomed,
+   so one case's error cannot fail the next (review of #124). */
 DECLARE @Email NVARCHAR(255) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email IS NOT NULL AND IsActive = 1 ORDER BY ID);
 DECLARE @OdId INT, @ItemId INT;
 SELECT TOP (1) @OdId = i.OrderDetailId, @ItemId = i.OrderDetailsItemId
@@ -104,35 +107,19 @@ ORDER BY i.OrderDetailsItemId DESC;
 DECLARE @Ret TABLE (OrderDetailsItemId INT);
 DECLARE @Got CHAR(1), @Err NVARCHAR(400), @SerialBefore NVARCHAR(100), @SerialAfter NVARCHAR(100);
 
+/* 4a set, leave, clear */
 BEGIN TRANSACTION;
     INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @ThermocoupleType = N' k ';
     SELECT @Got = ThermocoupleType FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
     INSERT @Out SELECT N'4 save', N'" k " is saved as K', N'K', COALESCE(@Got, N'NULL'),
-           CASE WHEN @Got = 'K' THEN N'PASS' ELSE N'FAIL' END;
+           CASE WHEN @Got COLLATE Latin1_General_100_BIN2 = 'K' THEN N'PASS' ELSE N'FAIL' END;
 
     INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @VisualCheck = N'MBA-1038 test';
     SELECT @Got = ThermocoupleType FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
     INSERT @Out SELECT N'4 save', N'a save without the parameter leaves it', N'K', COALESCE(@Got, N'NULL'),
            CASE WHEN @Got = 'K' THEN N'PASS' ELSE N'FAIL' END;
-
-    SELECT @SerialBefore = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
-    SET @Err = NULL;
-    BEGIN TRY
-        INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
-             @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'N', @SerialNumber = N'MBA-1038-should-not-save';
-    END TRY
-    BEGIN CATCH
-        SET @Err = ERROR_MESSAGE();
-    END CATCH;
-    SELECT @Got = ThermocoupleType, @SerialAfter = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
-    INSERT @Out SELECT N'4 save', N'an unsupported type (N) is refused and nothing is written', N'refused, K, serial kept',
-           CONCAT(IIF(@Err LIKE N'ThermocoupleType is not a supported%', N'refused', ISNULL(LEFT(@Err, 30), N'accepted')),
-                  N', ', COALESCE(@Got, N'NULL'), N', ',
-                  IIF(ISNULL(@SerialAfter, N'') = ISNULL(@SerialBefore, N''), N'serial kept', N'serial changed')),
-           CASE WHEN @Err LIKE N'ThermocoupleType is not a supported%' AND @Got = 'K'
-                     AND ISNULL(@SerialAfter, N'') = ISNULL(@SerialBefore, N'') THEN N'PASS' ELSE N'FAIL' END;
 
     INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'';
@@ -141,6 +128,71 @@ BEGIN TRANSACTION;
            CASE WHEN @Got IS NULL THEN N'PASS' ELSE N'FAIL' END;
 ROLLBACK TRANSACTION;
 
+/* 4b an unsupported type is refused before anything is written */
+SET @Err = NULL;
+SELECT @SerialBefore = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
+         @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'N', @SerialNumber = N'MBA-1038-should-not-save';
+    SELECT @Got = ThermocoupleType, @SerialAfter = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    /* read inside the failed transaction, before the rollback: what the refusal left written */
+    IF XACT_STATE() = 1
+        SELECT @Got = ThermocoupleType, @SerialAfter = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
+    ELSE
+        SELECT @Got = NULL, @SerialAfter = @SerialBefore;
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+END CATCH;
+INSERT @Out SELECT N'4 save', N'an unsupported type (N) is refused and nothing is written', N'refused, none, serial kept',
+       CONCAT(IIF(@Err LIKE N'ThermocoupleType is not a supported%', N'refused', ISNULL(LEFT(@Err, 30), N'accepted')),
+              N', ', COALESCE(@Got, N'none'), N', ',
+              IIF(ISNULL(@SerialAfter, N'') = ISNULL(@SerialBefore, N''), N'serial kept', N'serial changed')),
+       CASE WHEN @Err LIKE N'ThermocoupleType is not a supported%' AND @Got IS NULL
+                 AND ISNULL(@SerialAfter, N'') = ISNULL(@SerialBefore, N'') THEN N'PASS' ELSE N'FAIL' END;
+
+/* 4c a signed report keeps its type; re-sending it is fine */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = GETDATE()
+    WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
+    INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
+         @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'K', @VisualCheck = N'MBA-1038 test';
+    INSERT @Out SELECT N'4 save', N'signed report: re-sending its own type is accepted', N'accepted', N'accepted', N'PASS';
+    INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
+         @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'J';
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+END CATCH;
+INSERT @Out SELECT N'4 save', N'signed report: changing K to J is refused', N'refused',
+       IIF(@Err LIKE N'The report is signed; its thermocouple type%', N'refused', ISNULL(LEFT(@Err, 40), N'accepted')),
+       CASE WHEN @Err LIKE N'The report is signed; its thermocouple type%' THEN N'PASS' ELSE N'FAIL' END;
+
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = GETDATE()
+    WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
+    INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
+         @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'';
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+END CATCH;
+INSERT @Out SELECT N'4 save', N'signed report: clearing the type is refused', N'refused',
+       IIF(@Err LIKE N'The report is signed; its thermocouple type%', N'refused', ISNULL(LEFT(@Err, 40), N'accepted')),
+       CASE WHEN @Err LIKE N'The report is signed; its thermocouple type%' THEN N'PASS' ELSE N'FAIL' END;
+
+/* 4d direct writes */
 SET @Err = NULL;
 BEGIN TRY
     BEGIN TRANSACTION;
@@ -152,6 +204,32 @@ BEGIN CATCH
     IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
 END CATCH;
 INSERT @Out SELECT N'4 save', N'a direct write of an unknown type is refused by the foreign key', N'an error',
+       ISNULL(LEFT(@Err, 40), N'accepted'), CASE WHEN @Err IS NOT NULL THEN N'PASS' ELSE N'FAIL' END;
+
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'k' WHERE OrderDetailsItemId = @ItemId;
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+END CATCH;
+INSERT @Out SELECT N'4 save', N'a direct write of lowercase k is refused (binary check)', N'an error',
+       ISNULL(LEFT(@Err, 40), N'accepted'), CASE WHEN @Err IS NOT NULL THEN N'PASS' ELSE N'FAIL' END;
+
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    INSERT dbo.ThermocoupleTypes (Code, AstmTable, SupportedMinC, SupportedMaxC) VALUES ('n', N'x', 0, 1);
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+END CATCH;
+INSERT @Out SELECT N'4 save', N'a lowercase type code is refused by ThermocoupleTypes', N'an error',
        ISNULL(LEFT(@Err, 40), N'accepted'), CASE WHEN @Err IS NOT NULL THEN N'PASS' ELSE N'FAIL' END;
 
 /* ---- 5 previous calibration's type -------------------------------------------------------- */
@@ -176,6 +254,9 @@ CREATE TABLE #Prev (ThermocoupleType CHAR(1), SourceOrderDetailsItemId INT, Sour
                     SourceCalibrationDate DATETIME2);
 
 BEGIN TRANSACTION;
+    UPDATE dbo.OrderDetailsItems SET ActualCalibrationDate = '2025-01-10' WHERE OrderDetailsItemId = @Old;
+    UPDATE dbo.OrderDetailsItems SET ActualCalibrationDate = '2026-01-10' WHERE OrderDetailsItemId = @New;
+
     INSERT #Prev EXEC dbo.GetPreviousThermocoupleType @OrderDetailsItemId = @New;
     INSERT @Out SELECT N'5 previous', N'no earlier line has a type: no rows', N'0',
            CAST(COUNT(*) AS NVARCHAR(10)), CASE WHEN COUNT(*) = 0 THEN N'PASS' ELSE N'FAIL' END
@@ -190,9 +271,18 @@ BEGIN TRANSACTION;
                 THEN N'PASS' ELSE N'FAIL' END
     FROM #Prev;
 
-    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'T' WHERE OrderDetailsItemId = @New;
+    /* the other way round: the line calibrated later is not offered to the earlier one */
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = NULL WHERE OrderDetailsItemId = @Old;
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'E' WHERE OrderDetailsItemId = @New;
     DELETE #Prev;
-    INSERT #Prev EXEC dbo.GetPreviousThermocoupleType @OrderDetailsItemId = @New;
+    INSERT #Prev EXEC dbo.GetPreviousThermocoupleType @OrderDetailsItemId = @Old;
+    INSERT @Out SELECT N'5 previous', N'a line calibrated after this one is not offered', N'0',
+           CAST(COUNT(*) AS NVARCHAR(10)), CASE WHEN COUNT(*) = 0 THEN N'PASS' ELSE N'FAIL' END
+    FROM #Prev;
+
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'T' WHERE OrderDetailsItemId = @Old;
+    DELETE #Prev;
+    INSERT #Prev EXEC dbo.GetPreviousThermocoupleType @OrderDetailsItemId = @Old;
     INSERT @Out SELECT N'5 previous', N'a line that has its own type is offered nothing', N'0',
            CAST(COUNT(*) AS NVARCHAR(10)), CASE WHEN COUNT(*) = 0 THEN N'PASS' ELSE N'FAIL' END
     FROM #Prev;

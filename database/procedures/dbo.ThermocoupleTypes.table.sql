@@ -29,7 +29,8 @@ BEGIN
         IsActive      BIT           NOT NULL CONSTRAINT DF_ThermocoupleTypes_IsActive DEFAULT (1),
 
         CONSTRAINT PK_ThermocoupleTypes PRIMARY KEY CLUSTERED (Code),
-        CONSTRAINT CK_ThermocoupleTypes_Code CHECK (Code LIKE '[A-Z]'),
+        /* binary: the database collation is case-insensitive, so '[A-Z]' alone accepts 'k' (review of #124) */
+        CONSTRAINT CK_ThermocoupleTypes_Code CHECK (Code COLLATE Latin1_General_100_BIN2 LIKE '[A-Z]'),
         CONSTRAINT CK_ThermocoupleTypes_Range CHECK (SupportedMinC < SupportedMaxC)
     );
 END

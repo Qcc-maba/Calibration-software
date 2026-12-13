@@ -25,3 +25,10 @@ IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = 'FK_OrderDetailsItems
         ADD CONSTRAINT FK_OrderDetailsItems_ThermocoupleTypes
         FOREIGN KEY (ThermocoupleType) REFERENCES dbo.ThermocoupleTypes (Code);
 GO
+/* The foreign key compares in the database's case-insensitive collation, so it would accept 'k' for 'K'
+   and store it lowercase; the app compares the letter exactly (review of #124). */
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_OrderDetailsItems_ThermocoupleType')
+    ALTER TABLE dbo.OrderDetailsItems WITH CHECK
+        ADD CONSTRAINT CK_OrderDetailsItems_ThermocoupleType
+        CHECK (ThermocoupleType COLLATE Latin1_General_100_BIN2 LIKE '[A-Z]');
+GO

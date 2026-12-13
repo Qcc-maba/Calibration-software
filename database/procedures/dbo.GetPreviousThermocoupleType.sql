@@ -8,8 +8,11 @@
     "The same sensor" is the rule of dbo.GetPreviousCalibrationRemarks (MBA-831): the order line's
     serial number, on a line of the same customer (a serial typed without its customer prefix would
     otherwise match another customer's sensor). The source is the other live, uncancelled line of
-    that customer with that serial that has a type and was calibrated last (ActualCalibrationDate,
-    else when it was last updated).
+    that customer with that serial that has a type and was calibrated last: the latest
+    ActualCalibrationDate, lines without one after those with one, then the newest line. Not
+    UpdatedDate: the hourly stg.MergeOrdersData still bumps it on any real change, so an old line
+    touched by the sync would outrank the real last calibration (review of #124). When this line has a
+    calibration date, a line calibrated after it is not offered.
 
     Nothing is returned - an answer, not an error - when the line already has a type, has no serial,
     has no single customer, or no earlier line of that sensor has a type. OrderDetailsItemId is not
@@ -53,11 +56,14 @@ BEGIN
 
     IF @Customer IS NULL RETURN;
 
+    DECLARE @ThisDate DATETIME2(0) = (SELECT MAX(ActualCalibrationDate) FROM dbo.OrderDetailsItems
+                                      WHERE OrderDetailsItemId = @OrderDetailsItemId AND IsDeleted = 0);
+
     SELECT TOP (1)
            ThermocoupleType         = i.ThermocoupleType,
            SourceOrderDetailsItemId = i.OrderDetailsItemId,
            SourceReportNumber       = i.MbaReportNumber,
-           SourceCalibrationDate    = COALESCE(i.ActualCalibrationDate, i.UpdatedDate, i.CreatedDate)
+           SourceCalibrationDate    = i.ActualCalibrationDate
     FROM dbo.OrderDetailsItems AS i
     JOIN dbo.OrderDetails AS od ON od.OrderDetailId = i.OrderDetailId
     JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
@@ -67,6 +73,8 @@ BEGIN
       AND i.OrderDetailsItemId <> @OrderDetailsItemId
       AND i.IsDeleted = 0
       AND ISNULL(i.IsCancelled, 0) = 0
-    ORDER BY COALESCE(i.ActualCalibrationDate, i.UpdatedDate, i.CreatedDate) DESC, i.OrderDetailsItemId DESC;
+      AND (@ThisDate IS NULL OR i.ActualCalibrationDate IS NULL OR i.ActualCalibrationDate <= @ThisDate)
+    ORDER BY CASE WHEN i.ActualCalibrationDate IS NULL THEN 1 ELSE 0 END,
+             i.ActualCalibrationDate DESC, i.OrderDetailsItemId DESC;
 END;
 GO

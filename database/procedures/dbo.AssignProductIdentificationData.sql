@@ -90,7 +90,8 @@
     database/schema/dbo.OrderDetailsItems.ThermocoupleType.sql). With one, the sensors table converts
     the sensor's mV reading to temperature with the type's ASTM E230 table. NULL leaves it, ''
     clears it; anything but an active type in dbo.ThermocoupleTypes is refused (51000) before
-    anything is written.
+    anything is written, and so is any change of type once the report is signed (RemarksLockedDate),
+    because the type decides which table the signed readings were converted with.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -162,6 +163,16 @@ BEGIN
 	IF NULLIF(@ThermocoupleText, N'') IS NOT NULL
 	   AND NOT EXISTS (SELECT 1 FROM [dbo].[ThermocoupleTypes] WHERE Code = @ThermocoupleText AND IsActive = 1)
 		THROW 51000, 'ThermocoupleType is not a supported thermocouple type (T, S, R, K, J, E).', 1;
+
+	/* MBA-1038 (review of #124): the type decides which table the readings were converted with, so a
+	   signed report's type is locked like its approver and options. '' and NULL both mean "none";
+	   re-sending the stored type is never refused. */
+	IF @ThermocoupleText IS NOT NULL
+	   AND EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems]
+	               WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId
+	                 AND RemarksLockedDate IS NOT NULL
+	                 AND ISNULL(ThermocoupleType, '') <> ISNULL(NULLIF(@ThermocoupleText, N''), ''))
+		THROW 51000, 'The report is signed; its thermocouple type can no longer change.', 1;
 
 	/* MBA-800: checked before anything is written. Only %RH, because the second value's Guard
 	   Band, tolerance and resolution are the Humidity* columns - CO2 or pressure must not land
