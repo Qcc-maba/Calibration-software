@@ -210,7 +210,7 @@ namespace Maba.VCT.Core.Journal
             {
                 if (SessionJournal.ParseLine(JournalLine.Verify(text)) is JObject evt)
                 {
-                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject);
+                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                 }
             }
             return builder;
@@ -239,7 +239,7 @@ namespace Maba.VCT.Core.Journal
                     {
                         if (r.Seq > upTo && r.Line is JObject evt)
                         {
-                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject);
+                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                         }
                     }
                     _builder = loaded;
@@ -288,7 +288,7 @@ namespace Maba.VCT.Core.Journal
                 }
                 else if (line is JObject evt && !_reloadPending)
                 {
-                    _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject);
+                    _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                 }
                 _recent.Add(new Recent { Seq = e.Seq, Line = line, HeldAt = e.HeldAt });
                 if (_recent.Count > _recentLimit)
@@ -350,6 +350,12 @@ namespace Maba.VCT.Core.Journal
             private readonly long _replayUpTo;
             /// <summary>Made from a time and <see cref="IJournalFeedSink.CaughtUp"/> not sent yet: it is sent exactly once.</summary>
             private bool _caughtUpOwed;
+            /// <summary>
+            /// MBA-1012 5d: the last seq written before it subscribed, in the session it follows (0 once another
+            /// session is followed). A reading up to it is history and keeps <see cref="FeedReading.Labels"/>,
+            /// the sensors of that time; a later one is live and is labelled from the connection, as before.
+            /// </summary>
+            private long _historyUpTo;
 
             /// <param name="sessionId">The session the cursor is in (the open one when subscribed), or null.</param>
             /// <param name="subscribedAt">When it subscribed (<see cref="SessionJournal.HoldStamp"/>).</param>
@@ -367,6 +373,7 @@ namespace Maba.VCT.Core.Journal
                 // No session open yet: the one that opens is newer than the start time, so all of it is sent.
                 _fromTime = sessionId == null ? null : fromTime;
                 _replayUpTo = replayUpTo;
+                _historyUpTo = sessionId == null ? 0 : replayUpTo;
                 _caughtUpOwed = fromTime != null;
             }
 
@@ -500,6 +507,7 @@ namespace Maba.VCT.Core.Journal
                             // Opened after the subscription: nothing in it is older than the start time, so all
                             // of it is sent and an owed CaughtUp goes right after its SessionStarted.
                             _fromTime = null;
+                            _historyUpTo = 0;
                         }
                         batch = _sessionId == null || _feed._reloadPending ? new List<Recent>() : _feed.RecentAfterLocked(_cursor);
                     }
@@ -577,6 +585,7 @@ namespace Maba.VCT.Core.Journal
                         if (!string.Equals(_sessionId, _feed._sessionId, StringComparison.Ordinal)) return false;
                         built = _feed._builder.TryBuild(sample, out reading);
                     }
+                    if (built && item.Seq > _historyUpTo) reading.Labels = null;
                     if (built && !BeforeFromTime(item.Seq, reading.Time)) _sink.Reading(reading);
                 }
                 catch (Exception ex)

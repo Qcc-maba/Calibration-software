@@ -120,6 +120,11 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   `Subscribed` with seq 0 when the session is newer than the subscription). The page sends `fromSeq:-1` with
   it, so a VCT without `fromTime` gives it "from now", never the whole session; `fromTime` in `Subscribed`
   (its presence only, not its text) says this VCT honoured it.
+- **A replayed reading keeps the sensors of its own time.** `JournalReadingBuilder` keeps each logger's
+  channel labels by seq, from the `associations` of every `LoggerSetup` (its `sensors` when it has none),
+  minus `SensorRemoved` / `LoggerRemoved`. A line written before the subscription goes out under those
+  (`FeedReading.Labels`), so a sensor moved to another logger or channel keeps its history; a live line, or
+  one with no setup in the journal yet, is labelled from the connection's associations as before.
 - **It goes back per logger, as each is identified** (`HardwareDeviceHost.ApplyJournalOnIdentification`,
   called by the device timer before the BL starts or the link is set up again), found by serial through
   the session's `LoggerBound` - never for all loggers at VCT start, when none is identified: held side by

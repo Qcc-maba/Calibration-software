@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Maba.DAL.BaseDAL.Records;
+using Maba.VCT.CommServer.BL.HydraDevices.Settings;
 using Newtonsoft.Json.Linq;
 
 namespace Maba.VCT.Core.Journal
@@ -23,6 +24,13 @@ namespace Maba.VCT.Core.Journal
         public List<double> Values = new List<double>();
         /// <summary>A scan held while no session was open: its hold stamp (the row's 9th element), else 0.</summary>
         public long HeldAt;
+        /// <summary>
+        /// MBA-1012 5d: the sensor each channel of this logger belonged to when the scan was taken, from the
+        /// session's LoggerSetup events before its seq (minus the sensors removed since), as the browser named
+        /// them in its SensorsAssociations. Null when the journal has no setup for the logger then - the reading
+        /// is then labelled as today, from the connection's own associations.
+        /// </summary>
+        public IReadOnlyDictionary<int, Device.ChannelLabel> Labels;
     }
 
     /// <summary>
@@ -65,12 +73,27 @@ namespace Maba.VCT.Core.Journal
         private readonly Dictionary<string, List<CertificateEntry>> _certificates =
             new Dictionary<string, List<CertificateEntry>>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>One change of a logger's channel labels; null labels = the logger has no setup from here on.</summary>
+        private struct LabelEntry
+        {
+            public long Seq;
+            /// <summary>When it was written (the event's <c>pc</c>, station local time); null when not known.</summary>
+            public DateTime? At;
+            public IReadOnlyDictionary<int, Device.ChannelLabel> Labels;
+        }
+
+        /// <summary>MBA-1012 5d: each logger's channel labels over the session, by MABA id, in seq order.</summary>
+        private readonly Dictionary<string, List<LabelEntry>> _labels =
+            new Dictionary<string, List<LabelEntry>>(StringComparer.OrdinalIgnoreCase);
+
         public string SessionId { get; set; }
 
         /// <summary>One event of the session, in seq order.</summary>
-        public void ApplyEvent(long seq, string type, JObject data)
+        /// <param name="pc">The event's <c>pc</c> stamp (when VCT wrote it), or null. Dates the label changes (MBA-1012 5d).</param>
+        public void ApplyEvent(long seq, string type, JObject data, JToken pc = null)
         {
             if (data == null) return;
+            var at = StampOf(pc);
             switch (type)
             {
                 case "LoggerBound":
@@ -105,7 +128,119 @@ namespace Maba.VCT.Core.Journal
                     list.Add(new CertificateEntry { Seq = seq, Certificate = data["certificate"] });
                     break;
                 }
+                case "LoggerSetup":
+                {
+                    var loggerId = Id(data["loggerId"]);
+                    if (loggerId.Length == 0) break;
+                    AddLabels(loggerId, seq, at, LabelsOf(loggerId, data));
+                    break;
+                }
+                case "LoggerRemoved":
+                {
+                    var loggerId = Id(data["loggerId"]);
+                    if (loggerId.Length > 0) AddLabels(loggerId, seq, at, null);
+                    break;
+                }
+                case "SensorRemoved":
+                {
+                    // As SessionState: the sensor leaves the named logger, or every logger when none is named.
+                    // Read as text only (review of #123): a malformed field must not stop the feed loading the session.
+                    var sensorId = Id(data["sensorId"]);
+                    if (sensorId.Length == 0) break;
+                    var onlyLogger = Id(data["loggerId"]);
+                    foreach (var loggerId in _labels.Keys.ToList())
+                    {
+                        if (onlyLogger.Length > 0 && !string.Equals(loggerId, onlyLogger, StringComparison.OrdinalIgnoreCase)) continue;
+                        var current = _labels[loggerId][_labels[loggerId].Count - 1].Labels;
+                        if (current == null) continue;
+                        var kept = current.Where(l => !string.Equals((l.Value.DeviceId ?? "").Trim(), sensorId, StringComparison.OrdinalIgnoreCase))
+                            .ToDictionary(l => l.Key, l => l.Value);
+                        if (kept.Count != current.Count) AddLabels(loggerId, seq, at, kept);
+                    }
+                    break;
+                }
             }
+        }
+
+        private void AddLabels(string loggerId, long seq, DateTime? at, IReadOnlyDictionary<int, Device.ChannelLabel> labels)
+        {
+            if (!_labels.TryGetValue(loggerId, out var list)) _labels[loggerId] = list = new List<LabelEntry>();
+            list.Add(new LabelEntry { Seq = seq, At = at, Labels = labels });
+        }
+
+        /// <summary>A text field, trimmed; empty when absent or not text.</summary>
+        private static string Id(JToken token)
+        {
+            return token?.Type == JTokenType.String ? ((string)token).Trim() : "";
+        }
+
+        /// <summary>An event's <c>pc</c> stamp (written with its offset) as station local time, or null.</summary>
+        private static DateTime? StampOf(JToken pc)
+        {
+            if (pc?.Type != JTokenType.String) return null;
+            return DateTimeOffset.TryParse((string)pc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var stamp)
+                ? stamp.LocalDateTime
+                : (DateTime?)null;
+        }
+
+        /// <summary>
+        /// The labels a LoggerSetup gives its logger's channels - the SensorsAssociations the browser sent with
+        /// it (<c>associations</c>), exactly what the live path labels them with; or, for a setup written
+        /// without them, its <c>sensors</c> (the sensor is its own batch, as the app sends it). A channel two
+        /// sensors claim keeps the later one, as live. An association naming another logger is skipped (review
+        /// of #123): the app sends only the setup's own, but a channel number means nothing across loggers.
+        /// </summary>
+        private static Dictionary<int, Device.ChannelLabel> LabelsOf(string loggerId, JObject data)
+        {
+            var labels = new Dictionary<int, Device.ChannelLabel>();
+            if (data["associations"] is JArray associations && associations.Count > 0)
+            {
+                foreach (var a in associations.OfType<JObject>())
+                {
+                    var own = Id(a["loggerId"]);
+                    if (own.Length > 0 && !string.Equals(own, loggerId, StringComparison.OrdinalIgnoreCase)) continue;
+                    var label = new Device.ChannelLabel(Text(a["deviceId"]), Text(a["loggerId"]) ?? loggerId, Text(a["batchId"]),
+                        Text(a["units"]), Text(a["resolution"]));
+                    foreach (var ch in HardwareBL_Settings.ParseChannels(Text(a["batchChannels"]))) labels[ch] = label;
+                }
+                return labels;
+            }
+            if (data["sensors"] is JArray sensors)
+            {
+                foreach (var s in sensors.OfType<JObject>())
+                {
+                    var sensorId = Text(s["sensorId"]);
+                    var label = new Device.ChannelLabel(sensorId, loggerId, sensorId, Text(s["units"]), Text(s["resolution"]));
+                    foreach (var ch in HardwareBL_Settings.ParseChannels(Text(s["channels"]))) labels[ch] = label;
+                }
+            }
+            return labels;
+        }
+
+        /// <summary>A text or number field as text; null when absent or empty.</summary>
+        private static string Text(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+            var text = token.Type == JTokenType.String ? (string)token : token.ToString(Newtonsoft.Json.Formatting.None);
+            return string.IsNullOrEmpty(text) ? null : text;
+        }
+
+        /// <summary>
+        /// The labels of logger <paramref name="mabaId"/> when the reading was measured, or null. A change counts
+        /// from the moment it was written (its <c>pc</c>), compared with the reading's time on the station clock -
+        /// not by seq (review of #123): scans read back from a logger's memory are journaled after the fact, with
+        /// seqs later than a setup that came in while the link was down, but they were measured under the setup
+        /// before it. A change with no stamp falls back to seq order.
+        /// </summary>
+        private IReadOnlyDictionary<int, Device.ChannelLabel> LabelsAt(string mabaId, long seq, DateTime time)
+        {
+            if (string.IsNullOrWhiteSpace(mabaId) || !_labels.TryGetValue(mabaId.Trim(), out var list)) return null;
+            IReadOnlyDictionary<int, Device.ChannelLabel> found = null;
+            foreach (var entry in list)
+            {
+                if (entry.At.HasValue ? entry.At.Value <= time : entry.Seq < seq) found = entry.Labels;
+            }
+            return found;
         }
 
         /// <summary>
@@ -150,6 +285,7 @@ namespace Maba.VCT.Core.Journal
                 MabaId = logger?.MabaId,
                 Time = time,
                 HeldAt = row.Count > 8 && row[8].Type == JTokenType.Integer ? (long)row[8] : 0,
+                Labels = LabelsAt(logger?.MabaId, seq, time),
             };
 
             for (int i = 0; i < channels.Count && i < raw.Count; i++)
