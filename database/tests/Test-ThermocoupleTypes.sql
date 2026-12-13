@@ -128,23 +128,26 @@ BEGIN TRANSACTION;
            CASE WHEN @Got IS NULL THEN N'PASS' ELSE N'FAIL' END;
 ROLLBACK TRANSACTION;
 
-/* 4b an unsupported type is refused before anything is written */
+/* 4b an unsupported type is refused before anything is written. Plain EXEC, not INSERT ... EXEC: a THROW caught
+   from INSERT ... EXEC dooms the transaction (XACT_STATE() = -1) and the row could not be read back; after plain EXEC
+   it stays usable, so what the refusal left written is read inside it, before the rollback (review of #124). */
 SET @Err = NULL;
+SET @Got = NULL;
+SET @SerialAfter = NULL;
 SELECT @SerialBefore = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
 BEGIN TRY
     BEGIN TRANSACTION;
-    INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
+    EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'N', @SerialNumber = N'MBA-1038-should-not-save';
     SELECT @Got = ThermocoupleType, @SerialAfter = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
     ROLLBACK TRANSACTION;
 END TRY
 BEGIN CATCH
     SET @Err = ERROR_MESSAGE();
-    /* read inside the failed transaction, before the rollback: what the refusal left written */
     IF XACT_STATE() = 1
         SELECT @Got = ThermocoupleType, @SerialAfter = SerialNumber FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @ItemId;
     ELSE
-        SELECT @Got = NULL, @SerialAfter = @SerialBefore;
+        SET @Err = CONCAT(N'transaction doomed, nothing could be read: ', @Err);
     IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
 END CATCH;
 INSERT @Out SELECT N'4 save', N'an unsupported type (N) is refused and nothing is written', N'refused, none, serial kept',
