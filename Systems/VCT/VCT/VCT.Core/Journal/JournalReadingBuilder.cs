@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Maba.DAL.BaseDAL.Records;
+using Maba.VCT.CommServer.BL.HydraDevices.Settings;
 using Newtonsoft.Json.Linq;
 
 namespace Maba.VCT.Core.Journal
@@ -23,6 +24,13 @@ namespace Maba.VCT.Core.Journal
         public List<double> Values = new List<double>();
         /// <summary>A scan held while no session was open: its hold stamp (the row's 9th element), else 0.</summary>
         public long HeldAt;
+        /// <summary>
+        /// MBA-1012 5d: the sensor each channel of this logger belonged to when the scan was taken, from the
+        /// session's LoggerSetup events before its seq (minus the sensors removed since), as the browser named
+        /// them in its SensorsAssociations. Null when the journal has no setup for the logger then - the reading
+        /// is then labelled as today, from the connection's own associations.
+        /// </summary>
+        public IReadOnlyDictionary<int, Device.ChannelLabel> Labels;
     }
 
     /// <summary>
@@ -65,6 +73,17 @@ namespace Maba.VCT.Core.Journal
         private readonly Dictionary<string, List<CertificateEntry>> _certificates =
             new Dictionary<string, List<CertificateEntry>>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>One change of a logger's channel labels; null labels = the logger has no setup from here on.</summary>
+        private struct LabelEntry
+        {
+            public long Seq;
+            public IReadOnlyDictionary<int, Device.ChannelLabel> Labels;
+        }
+
+        /// <summary>MBA-1012 5d: each logger's channel labels over the session, by MABA id, in seq order.</summary>
+        private readonly Dictionary<string, List<LabelEntry>> _labels =
+            new Dictionary<string, List<LabelEntry>>(StringComparer.OrdinalIgnoreCase);
+
         public string SessionId { get; set; }
 
         /// <summary>One event of the session, in seq order.</summary>
@@ -105,7 +124,95 @@ namespace Maba.VCT.Core.Journal
                     list.Add(new CertificateEntry { Seq = seq, Certificate = data["certificate"] });
                     break;
                 }
+                case "LoggerSetup":
+                {
+                    var loggerId = ((string)data["loggerId"] ?? "").Trim();
+                    if (loggerId.Length == 0) break;
+                    AddLabels(loggerId, seq, LabelsOf(loggerId, data));
+                    break;
+                }
+                case "LoggerRemoved":
+                {
+                    var loggerId = ((string)data["loggerId"] ?? "").Trim();
+                    if (loggerId.Length > 0) AddLabels(loggerId, seq, null);
+                    break;
+                }
+                case "SensorRemoved":
+                {
+                    // As SessionState: the sensor leaves the named logger, or every logger when none is named.
+                    var sensorId = ((string)data["sensorId"] ?? "").Trim();
+                    if (sensorId.Length == 0) break;
+                    var onlyLogger = ((string)data["loggerId"] ?? "").Trim();
+                    foreach (var loggerId in _labels.Keys.ToList())
+                    {
+                        if (onlyLogger.Length > 0 && !string.Equals(loggerId, onlyLogger, StringComparison.OrdinalIgnoreCase)) continue;
+                        var current = _labels[loggerId][_labels[loggerId].Count - 1].Labels;
+                        if (current == null) continue;
+                        var kept = current.Where(l => !string.Equals((l.Value.DeviceId ?? "").Trim(), sensorId, StringComparison.OrdinalIgnoreCase))
+                            .ToDictionary(l => l.Key, l => l.Value);
+                        if (kept.Count != current.Count) AddLabels(loggerId, seq, kept);
+                    }
+                    break;
+                }
             }
+        }
+
+        private void AddLabels(string loggerId, long seq, IReadOnlyDictionary<int, Device.ChannelLabel> labels)
+        {
+            if (!_labels.TryGetValue(loggerId, out var list)) _labels[loggerId] = list = new List<LabelEntry>();
+            list.Add(new LabelEntry { Seq = seq, Labels = labels });
+        }
+
+        /// <summary>
+        /// The labels a LoggerSetup gives its logger's channels - the SensorsAssociations the browser sent with
+        /// it (<c>associations</c>), exactly what the live path labels them with; or, for a setup written
+        /// without them, its <c>sensors</c> (the sensor is its own batch, as the app sends it). A channel two
+        /// sensors claim keeps the later one, as live.
+        /// </summary>
+        private static Dictionary<int, Device.ChannelLabel> LabelsOf(string loggerId, JObject data)
+        {
+            var labels = new Dictionary<int, Device.ChannelLabel>();
+            if (data["associations"] is JArray associations && associations.Count > 0)
+            {
+                foreach (var a in associations.OfType<JObject>())
+                {
+                    var label = new Device.ChannelLabel(Text(a["deviceId"]), Text(a["loggerId"]) ?? loggerId, Text(a["batchId"]),
+                        Text(a["units"]), Text(a["resolution"]));
+                    foreach (var ch in HardwareBL_Settings.ParseChannels(Text(a["batchChannels"]))) labels[ch] = label;
+                }
+                return labels;
+            }
+            if (data["sensors"] is JArray sensors)
+            {
+                foreach (var s in sensors.OfType<JObject>())
+                {
+                    var sensorId = Text(s["sensorId"]);
+                    var label = new Device.ChannelLabel(sensorId, loggerId, sensorId, Text(s["units"]), Text(s["resolution"]));
+                    foreach (var ch in HardwareBL_Settings.ParseChannels(Text(s["channels"]))) labels[ch] = label;
+                }
+            }
+            return labels;
+        }
+
+        /// <summary>A text or number field as text; null when absent or empty.</summary>
+        private static string Text(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+            var text = token.Type == JTokenType.String ? (string)token : token.ToString(Newtonsoft.Json.Formatting.None);
+            return string.IsNullOrEmpty(text) ? null : text;
+        }
+
+        /// <summary>The labels of logger <paramref name="mabaId"/> in effect at <paramref name="seq"/> (set before it), or null.</summary>
+        private IReadOnlyDictionary<int, Device.ChannelLabel> LabelsAt(string mabaId, long seq)
+        {
+            if (string.IsNullOrWhiteSpace(mabaId) || !_labels.TryGetValue(mabaId.Trim(), out var list)) return null;
+            IReadOnlyDictionary<int, Device.ChannelLabel> found = null;
+            foreach (var entry in list)
+            {
+                if (entry.Seq >= seq) break;
+                found = entry.Labels;
+            }
+            return found;
         }
 
         /// <summary>
@@ -150,6 +257,7 @@ namespace Maba.VCT.Core.Journal
                 MabaId = logger?.MabaId,
                 Time = time,
                 HeldAt = row.Count > 8 && row[8].Type == JTokenType.Integer ? (long)row[8] : 0,
+                Labels = LabelsAt(logger?.MabaId, seq),
             };
 
             for (int i = 0; i < channels.Count && i < raw.Count; i++)

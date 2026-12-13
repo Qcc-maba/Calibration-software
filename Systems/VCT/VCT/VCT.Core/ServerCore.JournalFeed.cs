@@ -435,7 +435,10 @@ namespace Maba.VCT.Core
                 // The same stamp the plain broadcast carried when the scan was held.
                 suffix += string.Format(CultureInfo.InvariantCulture, ", Held:\"{0}\"", reading.HeldAt);
             }
-            var lines = BuildLoggerDataLines(parts, client.ChannelLabels, fallback, defaults,
+            // MBA-1012 5d: a reading replayed from before the subscription carries the sensors of its own time
+            // (a sensor moved to another logger or channel since keeps its old readings); a live one, and one the
+            // journal has no setup for, is labelled from this connection's associations as before.
+            var lines = BuildLoggerDataLines(parts, reading.Labels ?? client.ChannelLabels, fallback, defaults,
                 FormatLoggerDataTime(reading.Time, DateTime.Now));
             for (int i = 0; i < lines.Count; i++)
             {
