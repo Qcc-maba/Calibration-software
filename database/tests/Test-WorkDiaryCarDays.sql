@@ -31,11 +31,12 @@ IF DB_NAME() = N'CalibratorProd'
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(100), Expected NVARCHAR(80), Actual NVARCHAR(400), Result NVARCHAR(20));
 
-/* GetWorkPlanData's 36 columns, all as text: INSERT ... EXEC converts each value. */
+/* GetWorkPlanData's 33 columns, all as text: INSERT ... EXEC converts each value.
+   MBA-940 removed its three special-care columns; against an older GetWorkPlanData this fails. */
 DROP TABLE IF EXISTS #WP;
 CREATE TABLE #WP (OrderNumber NVARCHAR(MAX), CalibDate NVARCHAR(MAX), CustomerId NVARCHAR(MAX), OrderWorkPlanId NVARCHAR(MAX),
-    SpecialCares NVARCHAR(MAX), ClientName NVARCHAR(MAX), Location NVARCHAR(MAX), WorkPlanOpenDate NVARCHAR(MAX),
-    SpecialCareENG NVARCHAR(MAX), SpecialCareHEB NVARCHAR(MAX), Cars NVARCHAR(MAX), EquipmentIds NVARCHAR(MAX),
+    ClientName NVARCHAR(MAX), Location NVARCHAR(MAX), WorkPlanOpenDate NVARCHAR(MAX),
+    Cars NVARCHAR(MAX), EquipmentIds NVARCHAR(MAX),
     EquipmentNames NVARCHAR(MAX), Calibrators NVARCHAR(MAX), CoordinatorMabaNumber NVARCHAR(MAX), Notes NVARCHAR(MAX),
     MainCategory NVARCHAR(MAX), IsCancelled NVARCHAR(MAX), CustomerPackingExists NVARCHAR(MAX), ExpectedReturnDate NVARCHAR(MAX),
     ActualReturnDate NVARCHAR(MAX), CalibratorMabaNumber NVARCHAR(MAX), HasContactInfo NVARCHAR(MAX), ShippingDoc NVARCHAR(MAX),

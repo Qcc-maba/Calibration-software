@@ -1,5 +1,7 @@
 ﻿-- Mirrors the deployed definition, regenerated 2026-08-23 (identical on STAGE and PROD, 2026-12-06),
 -- plus MBA-1073 (cancelled service calls). Redeploy after editing.
+-- MBA-940: no longer carries the special-care type into OrderDetails - every staged row had it NULL
+-- (PROD 0 of 1,002, 2026-12-13). Deploy before the column is dropped from either table.
 -- Deploy dbo.PriorityCancelledServiceCalls, dbo.ReconcileCancelledServiceCallsLog and
 -- dbo.ReconcileCancelledServiceCalls FIRST: the MERGEs below read the table, so without it every
 -- hourly sync fails. Holds Hebrew literals: deploy with Invoke-CalibratorStageSqlFile.ps1 / the prod
@@ -137,8 +139,7 @@ MERGE INTO [dbo].[OrderDetails] AS dest
 USING (
 	SELECT DISTINCT
 	    wp.[OrderWorkPlanId]
-		,o.[SpecialCareTypeId]
-		,CASE 
+		,CASE
 			WHEN RIGHT(o.[PartName], 2) IN ('-7','-8','-9') AND TRY_CAST(RIGHT(o.[PartName], 2) AS INT) IS NOT NULL THEN 0 
 			WHEN RIGHT(o.[PartName], 2) IN ('-3','-0','-1') AND TRY_CAST(RIGHT(o.[PartName], 2) AS INT) IS NOT NULL THEN 1 --10 should be external 
 		ELSE NULL END  as [IsInHouse]
@@ -175,8 +176,7 @@ USING (
 	ON dest.[OrderWorkPlanId] = source.[OrderWorkPlanId] AND source.OrderDetailSourceId = dest.[OrderDetailSourceId] 
 WHEN MATCHED AND
 	(
-		  COALESCE(dest.[SpecialCareTypeId],0) <> COALESCE(source.[SpecialCareTypeId],0)
-		OR COALESCE(dest.[IsInHouse],0) <> COALESCE(source.[IsInHouse],0)
+		  COALESCE(dest.[IsInHouse],0) <> COALESCE(source.[IsInHouse],0)
 		OR COALESCE(dest.[OrderLineCnt],0) <> COALESCE(source.[OrderLineCnt],0)
 		OR COALESCE(dest.OrdersProductTypeId,0) <> COALESCE(source.[OrdersProductTypeId],0)
 		OR COALESCE(dest.[PART],0) <> COALESCE(source.[PART],0)
@@ -191,8 +191,7 @@ WHEN MATCHED AND
 	)
 	THEN
 		UPDATE
-		SET  dest.[SpecialCareTypeId] = source.[SpecialCareTypeId]
-			,dest.[IsInHouse] = source.[IsInHouse]
+		SET  dest.[IsInHouse] = source.[IsInHouse]
 			,dest.[UpdatedDate] = source.[UpdatedDate]
 			,dest.[UpdateUserID] = source.[UpdateUserID]
 			,dest.[OrderLineCnt] = source.[OrderLineCnt]
@@ -211,7 +210,6 @@ WHEN NOT MATCHED BY TARGET
 	THEN
 		INSERT (
 			[OrderWorkPlanId]
-			,[SpecialCareTypeId]
 			,[IsInHouse]
 			,[PartName]
 			--,[KLINE]
@@ -233,7 +231,6 @@ WHEN NOT MATCHED BY TARGET
 			)
 		VALUES (
 			 source.[OrderWorkPlanId]
-			,source.[SpecialCareTypeId]
 			,source.[IsInHouse]
 			,source.[PartName]
 		--	,source.[KLINE]
@@ -285,7 +282,6 @@ USING (
 		,od.OrderDetailId
 		,o.[ManufacturerNumber]
 		,REVERSE(o.[Devicemodel]) as [DeviceModel]
-		,o.[SpecialCareTypeId]
 		,o.[InHouse] as [IsInHouse]
 		,o.[PartName]
 		,o.[MbaReportNumber]

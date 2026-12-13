@@ -1,4 +1,7 @@
-﻿CREATE OR ALTER PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
+﻿-- MBA-940: the SpecialTreatment column (the special-care status name) is gone, from the result,
+-- @GlobalSearch and therefore from @OrderBy; no order detail ever had a special-care type.
+-- Deploy only after the app stops reading it (raw-ungrouped-device.ts).
+CREATE OR ALTER PROCEDURE [dbo].[GetDevicesUngroupedByOrderV2]
     @OrderNumber NVARCHAR(20) = NULL,
     @MainCategories NVARCHAR(MAX) = NULL,
     @SecondaryCategories NVARCHAR(MAX) = NULL,
@@ -105,7 +108,6 @@ N'SELECT
     ,itm.ExpectedReturnDate as CalibrationDeadline
     ,c.CustomerName
     ,cbl.Calibrators
-    ,scs.StatusDescriptionHEB as SpecialTreatment
     ,itm.CustomerReceivingDate
     ,itm.ShippingDoc
     ,itm.ShippingAddress
@@ -120,7 +122,6 @@ N'SELECT
     ,COUNT(1) OVER() as ItemsCount
 FROM [dbo].[OrderDetails] as od
 JOIN [dbo].[OrderWorkPlans] as op ON od.OrderWorkPlanId = op.OrderWorkPlanId
-LEFT JOIN [dbo].[Statuses] as scs ON od.SpecialCareTypeId = scs.StatusId
 LEFT JOIN [dbo].[OrderDetailsItems] as itm ON itm.OrderDetailId = od.OrderDetailId
 LEFT JOIN [dbo].[Customers] as c ON op.[CustomerId] = c.[CustomerId]
 LEFT JOIN [dbo].[MainCategories] as mc ON od.MainCategoryId = mc.ID
@@ -177,7 +178,7 @@ WHERE op.OrderOverallStatusId IN(', @StatusesForOrders, N')
 ,IIF(@DeviceManufacturer IS NOT NULL, N'AND itm.OrdersDeviceManufacturer LIKE ''%' + @DeviceManufacturer + N'%''', N' ')
 ,CASE WHEN @ExtIntFilter IS NOT NULL THEN N' AND od.IsInHouse=' + CAST(@ExtIntFilter as NVARCHAR(MAX)) + N' ' ELSE N' ' END
 ,CASE WHEN @GlobalSearch IS NOT NULL THEN
-    N' AND CONCAT(op.OrderNumber,opt.OrdersProductTypeName,mc.MainCategoryName,sc.SecondaryCategoryName,itm.SerialNumber,itm.AdditionalDeviceNumber,itm.DeviceModel,itm.MbaReportNumber,itm.OrdersDeviceManufacturer,cals.[StatusDescriptionHEB],c.CustomerName,cbl.Calibrators,scs.StatusDescriptionHEB,od.PART,od.PartName,itm.SERN,ct.CatalogText,dt.DeviceText,op.CustomerComment) LIKE N''%' + @GlobalSearch + N'%'''
+    N' AND CONCAT(op.OrderNumber,opt.OrdersProductTypeName,mc.MainCategoryName,sc.SecondaryCategoryName,itm.SerialNumber,itm.AdditionalDeviceNumber,itm.DeviceModel,itm.MbaReportNumber,itm.OrdersDeviceManufacturer,cals.[StatusDescriptionHEB],c.CustomerName,cbl.Calibrators,od.PART,od.PartName,itm.SERN,ct.CatalogText,dt.DeviceText,op.CustomerComment) LIKE N''%' + @GlobalSearch + N'%'''
  ELSE N' ' END
 ,N'ORDER BY ', @OrderBy,
   CASE WHEN @OrderByAsc = 1 THEN N' ASC' WHEN @OrderByAsc = 0 THEN N' DESC' ELSE N'' END,
