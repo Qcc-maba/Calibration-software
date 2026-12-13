@@ -7,6 +7,7 @@
 -- MBA-800: returns SecondaryMeasurementUnitId, SecondaryMeasurementUnit (ShortNameEn, e.g. %RH) and
 -- SecondaryMeasurementValueList (checked identical to STAGE before it, 2026-11-19).
 -- MBA-984: returns BillingCycles (checked identical to STAGE before it, 2026-12-03).
+-- MBA-1038: returns ThermocoupleType.
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -254,6 +255,8 @@ odi.[HumidityResolution],
 odi.[SecondaryMeasurementUnitId],
 smu.[ShortNameEn] as [SecondaryMeasurementUnit],
 odi.[SecondaryMeasurementValueList],
+-- MBA-1038: the customer's thermocouple type (T, S, R, K, J, E). NULL = not read in mV.
+odi.[ThermocoupleType],
 -- MBA-666: Calibration Item / device description sourced from Priority (amaba.dbo.PART +
 -- FAMILY) and the CRM free-text blocks, all served from the local cache refreshed by
 -- dbo.RefreshCrmTextCache - no per-request linked-server round-trip.
