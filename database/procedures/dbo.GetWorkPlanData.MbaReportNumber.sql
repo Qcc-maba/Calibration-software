@@ -33,6 +33,16 @@
 --      date and counted deleted calibrator rows, so LA26104798 (calibrator 08.11, car 11.11)
 --      never showed. Its PlacementDate is the first car day inside the week. See the filter
 --      block and #CarsAndPlacement.
+--   6. MBA-940: the special-care feature is gone - its type-id filter parameter, its three result
+--      columns (the id list and the ENG/HEB names), and the two temp tables that fed them, each of
+--      which aggregated every OrderDetails row on every call. Not one order detail carries a
+--      special-care type (STAGE 0 of 8,027, PROD 0 of 16,718 on 2026-12-13), so every one of those
+--      columns was NULL. Deploy only after the app stops sending the parameter, reading the
+--      columns and sorting by the id-list column (@OrderBy is spliced into the ORDER BY): until
+--      then the filter fails with "not a parameter" and that sort with "invalid column name".
+--      @GlobalSearch no longer matches a special-care status name, which no order had.
+--      The identifiers are spelled out in the ticket, not here: this header is stored with the
+--      procedure, and the ticket's check is that no module mentions them.
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -81,7 +91,6 @@ CREATE OR ALTER PROCEDURE [dbo].[GetWorkPlanData]
 	@DeviceManufacturer NVARCHAR(255) = NULL,
 	@AssignedCalibratorsIds NVARCHAR(MAX) = NULL, -- -1 means that we should include orders with empty calibrator
 	@EquipmentIds NVARCHAR(MAX) = NULL,
-	@SpecialCareTypeIds NVARCHAR(255) = NULL,
 	@OrderNumber NVARCHAR(MAX) = NULL,
 	@GlobalSearch NVARCHAR(200) = NULL,
 	@WorkPlanOpenDate DATETIME2(0) = NULL,
@@ -204,10 +213,10 @@ BEGIN
 	/*-------------------------------------------------*/
 
 	--IF @OrderBy NOT IN 
-	--(N'OrderNumber',N'SpecialCares',N'ClientName',N'Location',N'WorkPlanOpenDate',
+	--(N'OrderNumber',N'ClientName',N'Location',N'WorkPlanOpenDate',
 	--N'Cars',N'Calibrators',N'EquipmentNames',N'Notes',N'MainCategory',N'CalibDate',N'ClientConfirmationStatus',N'ExpectedReturnDate',
 	--N'ActualReturnDate',N'CustomerPackingExists',N'PrintedReport',N'ReceivingDate',N'WorkPlanStatus')
-	--THROW 51000, 'Incorrect value for parameter @OrderBy. Available values |OrderNumber|SpecialCares|ClientName|
+	--THROW 51000, 'Incorrect value for parameter @OrderBy. Available values |OrderNumber|ClientName|
 	--ExpectedReturnDate|ActualReturnDate
 	--|Location|WorkPlanOpenDate|Cars|Calibrators|EquipmentNames|Notes|MainCategory|CalibDate|ClientConfirmationStatus', 1;
 
@@ -339,15 +348,7 @@ BEGIN
 	FROM STRING_SPLIT(@CarsIds,',') as sp
     JOIN [dbo].[CarsToOrder] as c ON sp.value = c.CarId
 	JOIN [dbo].[OrderWorkPlans] as wp ON wp.OrderWorkPlanId = c.OrderWorkPlanId
-	WHERE wp.IsCancelled = 0 AND c.IsDeleted = 0 
-
-	DROP TABLE IF EXISTS #SpecialCareTypes
-	CREATE TABLE #SpecialCareTypes
-	(
-	[SpecialCareTypeId] INT
-	)
-	INSERT #SpecialCareTypes([SpecialCareTypeId])
-	SELECT DISTINCT f.Value FROM dbo.ParseCSVToTable(@SpecialCareTypeIds) as f
+	WHERE wp.IsCancelled = 0 AND c.IsDeleted = 0
 
 	IF @MainCategory IS NOT NULL
 	BEGIN
@@ -510,25 +511,7 @@ BEGIN
 	CREATE UNIQUE CLUSTERED INDEX UC_IDX_WorkPlanCalibrators ON #WorkPlanCalibrators(OrderWorkPlanId)
 
 
-	-- 4. Statuses (SpecialCareTypeId Statuses)
-	DROP TABLE IF EXISTS #WorkPlanStatuses;
-	CREATE TABLE #WorkPlanStatuses (
-		OrderWorkPlanId INT,
-		StatusDescriptionENG NVARCHAR(800) COLLATE Latin1_General_100_CI_AI_SC,
-		StatusDescriptionHEB NVARCHAR(800) COLLATE Latin1_General_100_CI_AI_SC
-	);
-	INSERT INTO #WorkPlanStatuses (OrderWorkPlanId, StatusDescriptionENG, StatusDescriptionHEB)
-	SELECT OrderWorkPlanId, STRING_AGG(StatusDescriptionENG,',') AS StatusDescriptionENG, STRING_AGG(StatusDescriptionHEB,',') AS StatusDescriptionHEB
-	FROM (
-		SELECT DISTINCT od.OrderWorkPlanId, s.StatusDescriptionENG, s.StatusDescriptionHEB
-		FROM [dbo].[OrderDetails] as od
-		JOIN [dbo].[Statuses] as s ON od.SpecialCareTypeId = s.StatusId
-	) ds 
-	GROUP BY OrderWorkPlanId;
-
-	CREATE UNIQUE CLUSTERED INDEX UC_IDX_WorkPlanStatuses ON #WorkPlanStatuses(OrderWorkPlanId)
-
-	-- 5. Equipment
+	-- 4. Equipment
 	DROP TABLE IF EXISTS #WorkPlanEquipment;
 	CREATE TABLE #WorkPlanEquipment (
 		OrderWorkPlanId INT,
@@ -544,19 +527,6 @@ BEGIN
 
 	CREATE UNIQUE CLUSTERED INDEX UC_IDX_WorkPlanEquipment ON #WorkPlanEquipment(OrderWorkPlanId)
 
-	-- 6. Special Cares
-	DROP TABLE IF EXISTS #WorkPlanSpecialCares;
-	CREATE TABLE #WorkPlanSpecialCares (
-		OrderWorkPlanId INT,
-		SpecialCares NVARCHAR(800) COLLATE Latin1_General_100_CI_AI_SC
-	);
-	INSERT INTO #WorkPlanSpecialCares (OrderWorkPlanId, SpecialCares)
-	SELECT OrderWorkPlanId, STRING_AGG(CAST(SpecialCareTypeId AS NVARCHAR(MAX)),',') as SpecialCares
-	FROM [dbo].[OrderDetails]
-	GROUP BY OrderWorkPlanId;
-
-	CREATE UNIQUE CLUSTERED INDEX UC_IDX_WorkPlanSpecialCares ON #WorkPlanSpecialCares(OrderWorkPlanId)
-
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(
 'SELECT 
@@ -570,7 +540,6 @@ CONCAT(
         MAX(co.[PlacementDate]) AS [CalibDate], -- one row per work plan, so this is the earliest assignment; see #CarsAndPlacement
 		wp.[CustomerId] as [CustomerId], 
 		wp.[OrderWorkPlanId],
-        spc.[SpecialCares],
         c.[CustomerName] as [ClientName],
         /* One row per order, not one per site. The address of an order is the site address when any
            of its detail lines carries a CustomerSiteId, and the customer address otherwise.
@@ -583,8 +552,6 @@ CONCAT(
             MAX(CONCAT_WS('', '',c.CustomerAddress, c.CustomerCity))
         ) as [Location],
         wp.[WorkPlanOpenDate] as [WorkPlanOpenDate],
-		sp.StatusDescriptionENG AS SpecialCareENG,
-		sp.StatusDescriptionHEB AS SpecialCareHEB, 
         co.[Cars],
         coh.EquipmentIds,
 		coh.EquipmentNames,
@@ -657,7 +624,7 @@ CONCAT(
 	  LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwpdef ON ctwpdef.[OrderWorkPlanId] = wp.[OrderWorkPlanId] AND ctwpdef.IsDeleted = 0
 	  LEFT JOIN [dbo].[SecondaryCategories] as scf ON od.SecondaryCategoryId = scf.ID
 	  LEFT JOIN [dbo].[CustomerSites] as css ON css.CustomerSiteId = od.CustomerSiteId
-	',IIF(@SpecialCareTypeIds IS NOT NULL,' JOIN #SpecialCareTypes as sct ON od.SpecialCareTypeId = sct.SpecialCareTypeId ',' ')
+	'
 	 ,IIF(@MainCategory IS NOT NULL,' JOIN #MainCategory as mainc ON od.MainCategoryId = mainc.ID ',' ')
 	 ,IIF(@SecondCategory IS NOT NULL,' JOIN #SecondCategory as secc ON od.SecondaryCategoryId = secc.ID ',' ')
 	,'LEFT JOIN #MainCatNames as mcat ON wp.OrderWorkPlanId = mcat.OrderWorkPlanId
@@ -666,9 +633,7 @@ CONCAT(
 	,'
 	JOIN #CarsAndPlacement as co ON wp.OrderWorkPlanId = co.OrderWorkPlanId
 	LEFT JOIN #WorkPlanCalibrators as cwp ON wp.OrderWorkPlanId = cwp.OrderWorkPlanId
-	LEFT JOIN #WorkPlanStatuses as sp ON wp.OrderWorkPlanId = sp.OrderWorkPlanId
 	LEFT JOIN #WorkPlanEquipment as coh ON wp.OrderWorkPlanId = coh.OrderWorkPlanId
-	LEFT JOIN #WorkPlanSpecialCares as spc ON wp.OrderWorkPlanId = spc.OrderWorkPlanId	
 	OUTER APPLY
 	(
 	SELECT COUNT(DISTINCT pb.PackingBoxId) as BoxesCount
@@ -690,7 +655,7 @@ CONCAT(
 	,CASE WHEN @DeviceModel IS NOT NULL THEN ' AND itm.DeviceModel LIKE N''%'+ @DeviceModel +'%'' 'ELSE ' ' END
 	,CASE WHEN @DeviceNumber IS NOT NULL THEN ' AND itm.SerialNumber LIKE N''%'+ @DeviceNumber +'%'' 'ELSE ' ' END
 	,CASE WHEN @DeviceManufacturer IS NOT NULL THEN ' AND dm.OrdersDeviceManufacturerDescription LIKE N''%'+ @DeviceManufacturer +'%'''ELSE ' ' END
-    ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(cwp.[Calibrators],mcf.[MainCategoryName],c.[CustomerCity],c.[CustomerName],scf.[SecondaryCategoryName],sp.[StatusDescriptionENG],wp.[OrderNumber],c.[CustomerCode],wp.[CustomerId]) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
+    ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(cwp.[Calibrators],mcf.[MainCategoryName],c.[CustomerCity],c.[CustomerName],scf.[SecondaryCategoryName],wp.[OrderNumber],c.[CustomerCode],wp.[CustomerId]) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
 	,CASE WHEN @WorkPlanOpenDate IS NOT NULL THEN ' AND wp.WorkPlanOpenDate = '''+CAST(@WorkPlanOpenDate as NVARCHAR(MAX)) +''' 'ELSE ' ' END
 	,CASE WHEN @Notes IS NOT NULL THEN ' AND wp.Notes LIKE N''%'+ @Notes +'%'''ELSE ' ' END
 	,CASE WHEN @ExtIntFilter IS NOT NULL THEN ' AND od.IsInHouse='+CAST(@ExtIntFilter as NVARCHAR(MAX))+' 'ELSE ' ' END
@@ -723,8 +688,7 @@ CONCAT(
 	--END, 
 	wp.[OrderNumber],
 	wp.[OrderWorkPlanId],
-	spc.[SpecialCares],
-	c.[CustomerName], 
+	c.[CustomerName],
 	wp.[WorkPlanOpenDate],
 	co.[Cars],
     coh.EquipmentIds,
@@ -732,8 +696,6 @@ CONCAT(
 	cwp.Calibrators,
 	cwp.CoordinatorMabaNumber,
 	wp.Notes,
-	sp.StatusDescriptionENG,
-	sp.StatusDescriptionHEB, 
 	wp.[IsCancelled],
 	wp.OrderSourceId '
   ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , @TieBreak , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')

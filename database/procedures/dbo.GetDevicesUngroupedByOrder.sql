@@ -10,6 +10,10 @@
 
 -- Description:	Get ungrouped devices data to show lowest level data about device for calibration
 
+-- MBA-940: the SpecialTreatment column (the special-care status name) is gone, from the result,
+-- @GlobalSearch and therefore from @OrderBy; no order detail ever had a special-care type.
+-- Deploy only after the app's packing screen stops reading and sorting by it.
+
 -- =============================================
 
 CREATE OR ALTER PROCEDURE [dbo].[GetDevicesUngroupedByOrder]
@@ -150,7 +154,7 @@ N'OrderId',N'OrderDetailId',N'OrderDetailsItemId',
 
 N'DeviceType',N'DepartmentId',N'MainCategory',N'SecondCategory',N'SerialNumber',N'AdditionalDeviceNumber',N'DeviceModel',N'MbaReportNumber',N'DeviceManufacturer',
 
-N'CalibrationStatus',N'IsChecked',N'CustomerId',N'ActualCalibrationDate',N'CalibrationDeadline',N'CustomerName',N'Calibrators',N'SpecialTreatment'
+N'CalibrationStatus',N'IsChecked',N'CustomerId',N'ActualCalibrationDate',N'CalibrationDeadline',N'CustomerName',N'Calibrators'
 
 )
 
@@ -162,7 +166,7 @@ THROW 51000, 'Incorrect value for parameter @OrderBy. Available values
 
 |DeviceType|DepartmentId|MainCategory|SecondCategory|SerialNumber|AdditionalDeviceNumber|DeviceModel|MbaReportNumber|DeviceManufacturer
 
-|CalibrationStatus|IsChecked|CustomerId|ActualCalibrationDate|CalibrationDeadline|CustomerName|Calibrators|SpecialTreatment
+|CalibrationStatus|IsChecked|CustomerId|ActualCalibrationDate|CalibrationDeadline|CustomerName|Calibrators
 
 ', 1;*/
 
@@ -364,9 +368,7 @@ CONCAT(
 
 	,cbl.Calibrators
 
-	,scs.StatusDescriptionHEB as SpecialTreatment
-
-	,itm.CustomerReceivingDate	
+	,itm.CustomerReceivingDate
 
 	,itm.ShippingDoc	
 
@@ -387,8 +389,6 @@ CONCAT(
 FROM [dbo].[OrderDetails] as od
 
 JOIN [dbo].[OrderWorkPlans] as op ON od.OrderWorkPlanId = op.OrderWorkPlanId
-
-LEFT JOIN [dbo].[Statuses] as scs ON od.SpecialCareTypeId = scs.StatusId
 
 LEFT JOIN [dbo].[OrderDetailsItems] as itm ON itm.OrderDetailId = od.OrderDetailId
 
@@ -493,7 +493,7 @@ WHERE op.OrderOverallStatusId IN(',@StatusesForOrders,')
       THEN ' AND NULLIF(LTRIM(RTRIM(itm.ShippingDoc)),'''') IS NOT NULL '
       ELSE ' ' END
 
- ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(op.OrderNumber,opt.OrdersProductTypeName,mc.MainCategoryName,sc.SecondaryCategoryName,itm.SerialNumber,itm.AdditionalDeviceNumber,itm.DeviceModel,itm.MbaReportNumber,itm.OrdersDeviceManufacturer,cals.[StatusDescriptionHEB],c.CustomerName,cbl.Calibrators,scs.StatusDescriptionHEB) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
+ ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(op.OrderNumber,opt.OrdersProductTypeName,mc.MainCategoryName,sc.SecondaryCategoryName,itm.SerialNumber,itm.AdditionalDeviceNumber,itm.DeviceModel,itm.MbaReportNumber,itm.OrdersDeviceManufacturer,cals.[StatusDescriptionHEB],c.CustomerName,cbl.Calibrators) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
 
 ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
 
