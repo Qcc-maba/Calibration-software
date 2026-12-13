@@ -1,0 +1,54 @@
+/*
+    dbo.ThermocoupleTypes                                                                MBA-1038
+    ---------------------------------------------------------------------------------------------
+    The thermocouple types a customer's thermocouple can be calibrated as, when the lab reads it in
+    mV and converts the reading to temperature per ASTM E230 (cold junction in a 0 °C bath). One row
+    per type; its table of points is dbo.ThermocoupleReferencePoints.
+
+    Code is the type's letter and is the key everywhere (OrderDetailsItems.ThermocoupleType points
+    at it), so STAGE and PROD cannot disagree about which type an id means.
+
+    SupportedMinC / SupportedMaxC are the range the calibration is supported for (Nofar, MBA-1038
+    description). A reading that converts to a temperature outside it gets a warning and no value.
+    The reference table itself is wider (E230 / NIST: type K goes to 1372 °C), so moving the range
+    is a change of these two numbers, not a reload. Asked Nofar which range she means (Jira 38894).
+
+    AstmTable is the E230 table the type's points come from, shown to the calibrator.
+*/
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
+IF OBJECT_ID('dbo.ThermocoupleTypes', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.ThermocoupleTypes
+    (
+        Code          CHAR(1)       NOT NULL,
+        AstmTable     NVARCHAR(20)  NOT NULL,
+        SupportedMinC DECIMAL(9,3)  NOT NULL,
+        SupportedMaxC DECIMAL(9,3)  NOT NULL,
+        IsActive      BIT           NOT NULL CONSTRAINT DF_ThermocoupleTypes_IsActive DEFAULT (1),
+
+        CONSTRAINT PK_ThermocoupleTypes PRIMARY KEY CLUSTERED (Code),
+        /* binary: the database collation is case-insensitive, so '[A-Z]' alone accepts 'k' (review of #124) */
+        CONSTRAINT CK_ThermocoupleTypes_Code CHECK (Code COLLATE Latin1_General_100_BIN2 LIKE '[A-Z]'),
+        CONSTRAINT CK_ThermocoupleTypes_Range CHECK (SupportedMinC < SupportedMaxC)
+    );
+END
+GO
+/* The ranges are the ticket's table (MBA-1038). */
+MERGE dbo.ThermocoupleTypes AS t
+USING (VALUES
+    ('T', N'Table 22', CAST(-200 AS DECIMAL(9,3)), CAST( 370 AS DECIMAL(9,3))),
+    ('S', N'Table 20', CAST(   0 AS DECIMAL(9,3)), CAST(1480 AS DECIMAL(9,3))),
+    ('R', N'Table 18', CAST(   0 AS DECIMAL(9,3)), CAST(1480 AS DECIMAL(9,3))),
+    ('K', N'Table 14', CAST(-200 AS DECIMAL(9,3)), CAST(1260 AS DECIMAL(9,3))),
+    ('J', N'Table 12', CAST(   0 AS DECIMAL(9,3)), CAST( 760 AS DECIMAL(9,3))),
+    ('E', N'Table 10', CAST(-200 AS DECIMAL(9,3)), CAST( 870 AS DECIMAL(9,3)))
+) AS s (Code, AstmTable, SupportedMinC, SupportedMaxC)
+ON t.Code = s.Code
+WHEN MATCHED AND (t.AstmTable <> s.AstmTable OR t.SupportedMinC <> s.SupportedMinC
+                  OR t.SupportedMaxC <> s.SupportedMaxC)
+    THEN UPDATE SET AstmTable = s.AstmTable, SupportedMinC = s.SupportedMinC, SupportedMaxC = s.SupportedMaxC
+WHEN NOT MATCHED BY TARGET
+    THEN INSERT (Code, AstmTable, SupportedMinC, SupportedMaxC) VALUES (s.Code, s.AstmTable, s.SupportedMinC, s.SupportedMaxC);
+GO

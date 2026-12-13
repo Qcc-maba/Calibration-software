@@ -85,6 +85,13 @@
     they are also its main calibrator, and once the report is signed. Re-sending the stored value,
     or a first value on a line that has none, is never refused; the app's approver session does not
     send it at all.
+
+    MBA-1038: @ThermocoupleType is the customer's thermocouple type (T, S, R, K, J, E;
+    database/schema/dbo.OrderDetailsItems.ThermocoupleType.sql). With one, the sensors table converts
+    the sensor's mV reading to temperature with the type's ASTM E230 table. NULL leaves it, ''
+    clears it; anything but an active type in dbo.ThermocoupleTypes is refused (51000) before
+    anything is written, and so is any change of type once the report is signed (RemarksLockedDate),
+    because the type decides which table the signed readings were converted with.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -145,9 +152,27 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 	/* MBA-800: the chamber's second measured value - its unit (an id; only %RH for now) and its
 	   set points (CSV like @MeasurementValueList). Text, so '' clears them (see the header). */
 	@SecondaryMeasurementUnitId NVARCHAR(50) = NULL,
-	@SecondaryMeasurementValueList NVARCHAR(MAX) = NULL
+	@SecondaryMeasurementValueList NVARCHAR(MAX) = NULL,
+	/* MBA-1038: the thermocouple type's letter; NULL leaves it, '' clears it (see the header). */
+	@ThermocoupleType NVARCHAR(10) = NULL
 AS
 BEGIN
+
+	/* MBA-1038: checked before anything is written. */
+	DECLARE @ThermocoupleText NVARCHAR(10) = UPPER(LTRIM(RTRIM(@ThermocoupleType)));
+	IF NULLIF(@ThermocoupleText, N'') IS NOT NULL
+	   AND NOT EXISTS (SELECT 1 FROM [dbo].[ThermocoupleTypes] WHERE Code = @ThermocoupleText AND IsActive = 1)
+		THROW 51000, 'ThermocoupleType is not a supported thermocouple type (T, S, R, K, J, E).', 1;
+
+	/* MBA-1038 (review of #124): the type decides which table the readings were converted with, so a
+	   signed report's type is locked like its approver and options. '' and NULL both mean "none";
+	   re-sending the stored type is never refused. */
+	IF @ThermocoupleText IS NOT NULL
+	   AND EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems]
+	               WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId
+	                 AND RemarksLockedDate IS NOT NULL
+	                 AND ISNULL(ThermocoupleType, '') <> ISNULL(NULLIF(@ThermocoupleText, N''), ''))
+		THROW 51000, 'The report is signed; its thermocouple type can no longer change.', 1;
 
 	/* MBA-800: checked before anything is written. Only %RH, because the second value's Guard
 	   Band, tolerance and resolution are the Humidity* columns - CO2 or pressure must not land
@@ -278,6 +303,7 @@ BEGIN
 					   ,[HumidityResolution]
 					   ,[SecondaryMeasurementUnitId]
 					   ,[SecondaryMeasurementValueList]
+					   ,[ThermocoupleType]
 					)
 				 SELECT
 					@OrderDetailId,	
@@ -320,7 +346,8 @@ BEGIN
 					TRY_CONVERT(DECIMAL(18,6), NULLIF(LTRIM(RTRIM(@HumidityTolerance)), N'')),
 					TRY_CONVERT(DECIMAL(18,6), NULLIF(LTRIM(RTRIM(@HumidityResolution)), N'')),
 					@SecondaryUnitId,
-					NULLIF(LTRIM(RTRIM(@SecondaryMeasurementValueList)), N'')
+					NULLIF(LTRIM(RTRIM(@SecondaryMeasurementValueList)), N''),
+					NULLIF(@ThermocoupleText, N'')
 				SELECT @OrderDetailItemIdInserted = SCOPE_IDENTITY()
 
 		END
@@ -393,6 +420,9 @@ BEGIN
 			                                    COALESCE(@SecondaryUnitId, [SecondaryMeasurementUnitId]))
 			,[SecondaryMeasurementValueList] = IIF(LTRIM(RTRIM(@SecondaryMeasurementValueList)) = N'', NULL,
 			                                       COALESCE(LTRIM(RTRIM(@SecondaryMeasurementValueList)), [SecondaryMeasurementValueList]))
+			/* MBA-1038: NULL leaves it, '' clears it; the type was validated at the top. */
+			,[ThermocoupleType] = IIF(@ThermocoupleText = N'', NULL,
+			                          COALESCE(@ThermocoupleText, [ThermocoupleType]))
 	WHERE [OrderDetailId] = @OrderDetailId AND OrderDetailsItemId = COALESCE(@OrderDetailsItemId,@OrderDetailItemIdInserted)
 
 	/* MBA-855: one UUT serial per MABA No. A new serial on the device also goes to its sensor
