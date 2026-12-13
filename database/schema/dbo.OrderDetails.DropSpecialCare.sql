@@ -39,7 +39,9 @@
       3. Every module that references dbo.OrderDetails is refreshed (sp_refreshsqlmodule). One that
          fails rolls the whole transaction back.
 
-    @Apply = 0 (default) reports and changes nothing. Replayable: once everything is gone it says
+    @Apply = 0 (default) reports and changes nothing. It also refreshes the modules of step 3 inside
+    a transaction it rolls back, so a module that is already broken shows up before the apply run
+    (review of PR #126). Replayable: once everything is gone it says
     so and stops.
 
     Rollback:
@@ -124,19 +126,59 @@ BEGIN
     THROW 51000, 'Special care is still in use (listed above). Deploy the MBA-940 versions of the five procedures first, after the app change.', 1;
 END;
 
+/* Modules to refresh after the drop: every module that references the table. */
+DECLARE @Modules TABLE (QualifiedName NVARCHAR(300) PRIMARY KEY);
+INSERT @Modules (QualifiedName)
+SELECT DISTINCT QUOTENAME(OBJECT_SCHEMA_NAME(m.object_id)) + N'.' + QUOTENAME(OBJECT_NAME(m.object_id))
+FROM sys.sql_expression_dependencies AS d
+JOIN sys.sql_modules AS m ON m.object_id = d.referencing_id
+WHERE d.referenced_id = OBJECT_ID(N'dbo.OrderDetails')
+  AND m.is_schema_bound = 0
+  AND m.object_id <> ISNULL(OBJECT_ID(N'dbo.GetAssignedSpecialCaresForOrders'), 0);
+
+DECLARE @Name NVARCHAR(300);
+DECLARE @Refreshed INT = 0;
+DECLARE @Broken TABLE (Module NVARCHAR(300) NOT NULL, Error NVARCHAR(4000) NOT NULL);
+
 IF @Apply = 0
 BEGIN
-    SELECT Outcome = 'Would drop GetAssignedSpecialCaresForOrders, FK_OrderDetails_SpecialCareTypeId and OrderDetails.SpecialCareTypeId (dry run, nothing changed)';
+    /* Refresh the same modules now, before any drop, and roll back. A module that is already broken
+       for another reason would roll back the apply run; this names it first. */
+    BEGIN TRAN;
+    DECLARE DryCursor CURSOR LOCAL FAST_FORWARD FOR SELECT QualifiedName FROM @Modules ORDER BY QualifiedName;
+    OPEN DryCursor;
+    FETCH NEXT FROM DryCursor INTO @Name;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        BEGIN TRY
+            EXEC sys.sp_refreshsqlmodule @name = @Name;
+            SET @Refreshed += 1;
+        END TRY
+        BEGIN CATCH
+            INSERT @Broken VALUES (@Name, ERROR_MESSAGE());
+            IF XACT_STATE() = -1 BREAK;
+        END CATCH;
+        FETCH NEXT FROM DryCursor INTO @Name;
+    END;
+    CLOSE DryCursor;
+    DEALLOCATE DryCursor;
+    IF XACT_STATE() <> 0 ROLLBACK;
+
+    IF EXISTS (SELECT 1 FROM @Broken)
+    BEGIN
+        SELECT AlreadyBroken = Module, Error FROM @Broken ORDER BY Module;
+        THROW 51000, 'These modules fail to refresh even before the drop (listed above); fix or drop them first, or the apply run will roll back.', 1;
+    END;
+
+    SELECT Outcome = 'Would drop GetAssignedSpecialCaresForOrders, FK_OrderDetails_SpecialCareTypeId and OrderDetails.SpecialCareTypeId (dry run, nothing changed)',
+           ModulesThatRefresh = @Refreshed;
     RETURN;
 END;
 
 /* ---- Apply ---------------------------------------------------------------------------------- */
 DECLARE @BackupName SYSNAME = N'Backup_OrderDetails_SpecialCareTypeId_' + CONVERT(NCHAR(8), GETDATE(), 112);
 DECLARE @Sql NVARCHAR(MAX);
-DECLARE @Name NVARCHAR(300);
-DECLARE @Refreshed INT = 0;
 DECLARE @HasValues BIT = 0;
-DECLARE @Broken TABLE (Module NVARCHAR(300) NOT NULL, Error NVARCHAR(4000) NOT NULL);
 
 BEGIN TRY
     BEGIN TRAN;
@@ -170,12 +212,7 @@ BEGIN TRY
         EXEC sys.sp_executesql N'ALTER TABLE dbo.OrderDetails DROP COLUMN SpecialCareTypeId;';
 
     /* 3. Refresh every module that references the table; one that still uses the column fails. */
-    DECLARE RefreshCursor CURSOR LOCAL FAST_FORWARD FOR
-        SELECT DISTINCT QUOTENAME(OBJECT_SCHEMA_NAME(m.object_id)) + N'.' + QUOTENAME(OBJECT_NAME(m.object_id))
-        FROM sys.sql_expression_dependencies AS d
-        JOIN sys.sql_modules AS m ON m.object_id = d.referencing_id
-        WHERE d.referenced_id = OBJECT_ID(N'dbo.OrderDetails')
-          AND m.is_schema_bound = 0;
+    DECLARE RefreshCursor CURSOR LOCAL FAST_FORWARD FOR SELECT QualifiedName FROM @Modules ORDER BY QualifiedName;
     OPEN RefreshCursor;
     FETCH NEXT FROM RefreshCursor INTO @Name;
     WHILE @@FETCH_STATUS = 0

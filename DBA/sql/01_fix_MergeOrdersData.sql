@@ -1,3 +1,7 @@
+-- STALE PROPOSAL - DO NOT DEPLOY. Never deployed (neither STAGE nor PROD runs it, checked 2026-12-13),
+-- and it still writes OrderDetails.SpecialCareTypeId, which MBA-940 drops: deployed after that, the
+-- hourly order sync would fail on every run. The live source is
+-- database/procedures/stg.MergeOrdersData.sql. Kept for its hardening ideas only.
 /* ============================================================================
    01 — stg.MergeOrdersData  (מוקשח לפי SP-DEVELOPMENT-PLAN)
    ----------------------------------------------------------------------------
