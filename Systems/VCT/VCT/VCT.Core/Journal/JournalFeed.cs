@@ -210,7 +210,7 @@ namespace Maba.VCT.Core.Journal
             {
                 if (SessionJournal.ParseLine(JournalLine.Verify(text)) is JObject evt)
                 {
-                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject);
+                    builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                 }
             }
             return builder;
@@ -239,7 +239,7 @@ namespace Maba.VCT.Core.Journal
                     {
                         if (r.Seq > upTo && r.Line is JObject evt)
                         {
-                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject);
+                            loaded.ApplyEvent(r.Seq, (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                         }
                     }
                     _builder = loaded;
@@ -288,7 +288,7 @@ namespace Maba.VCT.Core.Journal
                 }
                 else if (line is JObject evt && !_reloadPending)
                 {
-                    _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject);
+                    _builder.ApplyEvent(e.Seq, (string)evt["type"], evt["data"] as JObject, evt["pc"]);
                 }
                 _recent.Add(new Recent { Seq = e.Seq, Line = line, HeldAt = e.HeldAt });
                 if (_recent.Count > _recentLimit)

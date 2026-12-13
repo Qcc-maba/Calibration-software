@@ -220,6 +220,49 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void Builder_AScanReadBackLate_GetsTheSensorsOfWhenItWasMeasured_NotOfWhenItWasJournaled()
+        {
+            string Stamp(DateTime t) => new DateTimeOffset(t).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+            var b = new JournalReadingBuilder();
+            b.ApplyEvent(1, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+            b.ApplyEvent(2, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S")) });
+            b.ApplyEvent(3, "CertificateLoaded", new JObject { ["sensor"] = "S", ["certificate"] = FlatHalf });
+            b.ApplyEvent(4, "LoggerSetup", LoggerSetup("21-337", ("31-98", "1")), new JValue(Stamp(T0)));
+            // the link drops; while it is down 31-98 is moved away and 31-50 takes channel 1
+            b.ApplyEvent(5, "LoggerSetup", LoggerSetup("21-337", ("31-50", "1")), new JValue(Stamp(T0.AddMinutes(10))));
+
+            // read back from the logger's memory afterwards: later seqs, earlier measurement times
+            Assert.IsTrue(b.TryBuild(Row(6, 0, 0, null, T0.AddMinutes(5), 1, 20.0), out var offline));
+            Assert.IsTrue(b.TryBuild(Row(7, 0, 0, null, T0.AddMinutes(11), 1, 20.0), out var after));
+            Assert.IsTrue(b.TryBuild(Row(8, 0, 0, null, T0.AddSeconds(-1), 1, 20.0), out var beforeAny));
+
+            Assert.AreEqual("31-98", offline.Labels[1].DeviceId, "review of #123: measured before the move");
+            Assert.AreEqual("31-50", after.Labels[1].DeviceId);
+            Assert.IsNull(beforeAny.Labels);
+        }
+
+        [TestMethod]
+        public void Builder_MalformedFields_AreSkipped_NotThrown_AndAnotherLoggersAssociationIsLeftOut()
+        {
+            var b = new JournalReadingBuilder();
+            b.ApplyEvent(1, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+            b.ApplyEvent(2, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S"), (2, "S")) });
+            b.ApplyEvent(3, "CertificateLoaded", new JObject { ["sensor"] = "S", ["certificate"] = FlatHalf });
+            var setup = LoggerSetup("21-337", ("31-98", "1"));
+            ((JArray)setup["associations"]).Add(new JObject { ["deviceId"] = "99-1", ["loggerId"] = "21-400", ["batchChannels"] = "1,2" });
+            b.ApplyEvent(4, "LoggerSetup", setup, new JValue("not a time"));
+            b.ApplyEvent(5, "SensorRemoved", new JObject { ["sensorId"] = "31-98", ["loggerId"] = new JObject { ["x"] = 1 } });
+            b.ApplyEvent(6, "SensorRemoved", new JObject { ["sensorId"] = new JArray() });
+            b.ApplyEvent(7, "LoggerRemoved", new JObject { ["loggerId"] = 5 });
+
+            Assert.IsTrue(b.TryBuild(Row(5, 0, 0, null, T0, 1, 20.0, 20.0), out var before));
+            Assert.IsTrue(b.TryBuild(Row(8, 0, 0, null, T0, 1, 20.0, 20.0), out var after));
+            Assert.AreEqual("31-98", before.Labels[1].DeviceId, "21-400's channel 1 is not 21-337's");
+            Assert.IsFalse(before.Labels.ContainsKey(2), "nor its channel 2");
+            Assert.AreEqual(0, after.Labels.Count, "a logger that is not text names none: as SessionState, the sensor leaves every logger");
+        }
+
+        [TestMethod]
         public void Builder_ASetupWithoutAssociations_LabelsFromItsSensors_AndASensorRemovedFromEveryLogger()
         {
             var b = new JournalReadingBuilder();
@@ -305,7 +348,8 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void ReplayedReadings_KeepTheSensorsOfTheirTime_LiveOnesAreLabelledFromTheConnection()
         {
-            using (var j = new SessionJournal(_root))
+            // the station clock: the setup is written before the scans it labels
+            using (var j = new SessionJournal(_root, new FixedClock { Now = new DateTimeOffset(T0.AddSeconds(-5)) }))
             {
                 int r = StartLogger(j);
                 j.RecordBrowserEvent("s1", "LoggerSetup", LoggerSetup("21-337", ("31-98", "1")), out _, out _);
@@ -701,6 +745,27 @@ namespace Maba.VCT.Core.Tests
             StringAssert.Contains(then, "DeviceID:\"31-98\"", "replayed: the sensor that was on channel 1 then");
             StringAssert.Contains(now, "DeviceID:\"31-50\"", "no labels of its own: this connection's association");
             StringAssert.Contains(then, "Seq:\"5\"");
+
+            var reading = Reading(new Dictionary<int, ChannelLabel>());
+            reading.MabaId = "21-337";
+            var unnamed = server.BuildFeedLines(client, reading).Single();
+            StringAssert.Contains(unnamed, "DeviceID:\"FLUKE,2625A\"", "review of #123: no sensor then - the logger itself, not 31-50");
+            StringAssert.Contains(unnamed, "LoggerID:\"21-337\"");
+        }
+
+        [TestMethod]
+        public void SessionState_ASensorRemovedWithAMalformedLogger_IsKeptWithoutStoppingTheSession()
+        {
+            using (var j = new SessionJournal(_root))
+            {
+                j.EnsureSession("test");
+                j.RecordBrowserEvent("s1", "LoggerSetup", LoggerSetup("21-337", ("31-98", "1"), ("31-99", "2")), out _, out _);
+                // journaled directly, as one written before ServerCore checked the field
+                Assert.AreEqual(SessionJournal.BrowserEventResult.Saved,
+                    j.RecordBrowserEvent("s2", "SensorRemoved", new JObject { ["sensorId"] = "31-98", ["loggerId"] = new JObject() }, out _, out _));
+                var sensors = (JArray)j.GetSetup(out _).Single()["sensors"];
+                Assert.AreEqual(1, sensors.Count, "taken as no logger named: removed from every logger");
+            }
         }
 
         [TestMethod]

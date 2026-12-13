@@ -142,7 +142,8 @@ namespace Maba.VCT.Core.Journal
                 {
                     var sensorId = (string)data["sensorId"];
                     if (string.IsNullOrWhiteSpace(sensorId)) break;
-                    var onlyLogger = (string)data["loggerId"];
+                    // Text only (review of #123): an event journaled before VCT checked the field must not stop the session loading.
+                    var onlyLogger = data["loggerId"]?.Type == JTokenType.String ? (string)data["loggerId"] : null;
                     foreach (var entry in Setup)
                     {
                         if (!string.IsNullOrWhiteSpace(onlyLogger) && !string.Equals(entry.Key, onlyLogger.Trim(), StringComparison.OrdinalIgnoreCase)) continue;

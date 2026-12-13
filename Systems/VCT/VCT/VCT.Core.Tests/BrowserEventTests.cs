@@ -139,6 +139,39 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void TheFieldsVctLabelsReplayedReadingsWith_AreChecked_BeforeTheyAreJournaled()
+        {
+            using (var s = Start())
+            {
+                JObject WithAssociations(JToken associations)
+                {
+                    var setup = Setup("21-337", "1", ("31-98", "1"));
+                    setup["associations"] = associations;
+                    return setup;
+                }
+
+                s.Send(Event("a-1", "LoggerSetup", WithAssociations(new JObject())));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "associations must be a list");
+                s.Send(Event("a-2", "LoggerSetup", WithAssociations(new JArray(new JObject { ["batchChannels"] = "1" }))));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "needs deviceId");
+                s.Send(Event("a-3", "LoggerSetup", WithAssociations(new JArray(new JObject { ["deviceId"] = "31-98", ["batchChannels"] = new JArray() }))));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "must be text");
+                s.Send(Event("r-1", "SensorRemoved", new JObject { ["sensorId"] = "31-98", ["loggerId"] = new JObject() }));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "SensorRemoved loggerId must be text");
+
+                s.Send(Event("a-4", "LoggerSetup", WithAssociations(new JArray(new JObject
+                {
+                    ["deviceId"] = "31-98", ["loggerId"] = "21-337", ["batchId"] = "31-98", ["batchChannels"] = "1", ["units"] = "°C", ["resolution"] = 2,
+                }))));
+                Assert.AreEqual("a-4", (string)s.LastReply("EventSaved")["id"]);
+                s.Send(Event("a-5", "LoggerSetup", WithAssociations(JValue.CreateNull())));
+                Assert.AreEqual("a-5", (string)s.LastReply("EventSaved")["id"], "none: labelled from its sensors");
+                s.Send(Event("r-2", "SensorRemoved", new JObject { ["sensorId"] = "31-98", ["loggerId"] = "21-337" }));
+                Assert.AreEqual("r-2", (string)s.LastReply("EventSaved")["id"]);
+            }
+        }
+
+        [TestMethod]
         public void ASubscribedTab_GetsTheEventBackFromTheFeed_ButNotVctsOwnEvents()
         {
             using (var s = Start())

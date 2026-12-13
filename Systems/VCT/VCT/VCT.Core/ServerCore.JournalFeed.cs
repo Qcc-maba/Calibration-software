@@ -220,6 +220,17 @@ namespace Maba.VCT.Core
                         if (!IsTextOrNumber(data[field])) return "LoggerSetup " + field + " must be text";
                     }
                     if (data["sensors"] != null && !(data["sensors"] is JArray)) return "LoggerSetup sensors must be a list";
+                    // MBA-1012 5d (review of #123): VCT labels replayed readings from these, as the live path from the
+                    // SensorsAssociations they copy.
+                    if (data["associations"] != null && data["associations"].Type != JTokenType.Null)
+                    {
+                        if (!(data["associations"] is JArray associations)) return "LoggerSetup associations must be a list";
+                        if (associations.Any(a => !(a is JObject) || a["deviceId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)a["deviceId"])))
+                            return "every LoggerSetup association needs deviceId";
+                        if (associations.Any(a => !IsTextOrNumber(a["loggerId"]) || !IsTextOrNumber(a["batchId"]) || !IsTextOrNumber(a["batchChannels"])
+                            || !IsTextOrNumber(a["units"]) || !IsTextOrNumber(a["resolution"])))
+                            return "LoggerSetup association loggerId, batchId, batchChannels, units and resolution must be text";
+                    }
                     if (data["sensors"] is JArray sensors)
                     {
                         if (sensors.Any(s => !(s is JObject) || s["sensorId"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string)s["sensorId"])))
@@ -231,6 +242,8 @@ namespace Maba.VCT.Core
                 case "LoggerRemoved":
                     return data["loggerId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["loggerId"]) ? null : "LoggerRemoved needs loggerId";
                 case "SensorRemoved":
+                    if (data["loggerId"] != null && data["loggerId"].Type != JTokenType.Null && data["loggerId"].Type != JTokenType.String)
+                        return "SensorRemoved loggerId must be text";
                     return data["sensorId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["sensorId"]) ? null : "SensorRemoved needs sensorId";
                 default:
                     return null;
@@ -437,7 +450,10 @@ namespace Maba.VCT.Core
             }
             // MBA-1012 5d: a reading replayed from before the subscription carries the sensors of its own time
             // (a sensor moved to another logger or channel since keeps its old readings); a live one, and one the
-            // journal has no setup for, is labelled from this connection's associations as before.
+            // journal has no setup for, is labelled from this connection's associations as before. A channel the
+            // setup of that time gave no sensor goes out under the logger itself, never under the sensor this
+            // connection associated last, which may be another logger's (review of #123).
+            if (reading.Labels != null) fallback = new ChannelLabel(null, reading.MabaId, null, null, null);
             var lines = BuildLoggerDataLines(parts, reading.Labels ?? client.ChannelLabels, fallback, defaults,
                 FormatLoggerDataTime(reading.Time, DateTime.Now));
             for (int i = 0; i < lines.Count; i++)
