@@ -51,8 +51,9 @@
     own soft delete, and the source's opinion must not be folded into it.
 
     Text is compared with a binary collation. The database default is case- and
-    accent-insensitive, and it would treat a remark that differs only in case or trailing
-    spaces as already correct.
+    accent-insensitive, and it would treat a remark that differs only in case or accents as
+    already correct. Trailing spaces are still ignored: SQL Server pads strings before = and <>
+    under every collation, BIN2 included.
 
     Only rows whose text actually differs are written, so a re-run after a clean sync is a no-op.
     Run with @Apply = 0 first: it reports what would change and touches nothing.
