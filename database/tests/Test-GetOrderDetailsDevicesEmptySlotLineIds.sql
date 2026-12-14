@@ -21,6 +21,9 @@
             and no OrderDetailId shared with another work plan (STAGE test data has one: 58)
         T3  a calibrator with two live assignments on one work plan, run as that calibrator
         T4  the most recent work plan where a deleted device ranks inside its line's slots
+        T5  the most recent deleted device, asked for by @OrderDetailsItems as the wizard does: it comes back once
+    Every line must also return at least one row carrying its own line columns (rn used to be partitioned by
+    a NULL item id, so only one item-less line of the plan got them).
 */
 SET NOCOUNT ON;
 
@@ -62,6 +65,7 @@ SELECT TOP 1 N'T3', c.OrderWorkPlanId, u.Email
 FROM dbo.CalibratorsToWorkPlan c
 JOIN dbo.Users u ON u.ID = c.CalibratorId
 WHERE c.IsDeleted = 0 AND u.Email IS NOT NULL
+  AND LEN(u.Email) <= 50   -- @LoggedInUserEmail is NVARCHAR(50): a longer address resolves no one, and T3 would test nothing
   AND EXISTS (SELECT 1 FROM dbo.OrderDetails od WHERE od.OrderWorkPlanId = c.OrderWorkPlanId)
 GROUP BY c.OrderWorkPlanId, c.CalibratorId, u.Email
 HAVING COUNT(*) > 1
@@ -102,8 +106,10 @@ BEGIN
         WHERE od.OrderWorkPlanId = @Wp
     ),
     got AS (
-        SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues
+        SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues, SUM(f.HasLineRow) AS LineRows
         FROM (SELECT o.OrderDetailId,
+                     -- ActualCalibrationDate is GETDATE() on every row that carries the line's own columns
+                     HasLineRow = CASE WHEN o.ActualCalibrationDate IS NOT NULL THEN 1 ELSE 0 END,
                      -- NULL-safe: a line with no product type must still match itself
                      Bad = CASE WHEN EXISTS (SELECT o.OrderLineCnt, o.OrdersProductTypeId
                                              INTERSECT SELECT l.OrderLineCnt, l.OrdersProductTypeId) THEN 0 ELSE 1 END
@@ -123,6 +129,7 @@ BEGIN
                       THEN CONCAT(N'line ', l.OrderDetailId, N': ', ISNULL(g.Rows, 0), N' rows, expected ',
                                   CASE WHEN l.Slots < 1 THEN 1 ELSE l.Slots END)
                     WHEN g.BadValues > 0 THEN CONCAT(N'line ', l.OrderDetailId, N': ', g.BadValues, N' rows with another line''s count or product type')
+                    WHEN g.LineRows = 0 THEN CONCAT(N'line ', l.OrderDetailId, N': no row carries the line''s columns (categories)')
                END AS Problem
         FROM lines l FULL JOIN got g ON g.OrderDetailId = l.OrderDetailId
         UNION ALL
@@ -147,6 +154,33 @@ BEGIN
     FETCH NEXT FROM c INTO @Test, @Wp, @Email;
 END
 CLOSE c; DEALLOCATE c;
+
+-- T5: the wizard asks for one device by id. A device deleted meanwhile must still come back, once.
+DECLARE @DelWp INT, @DelItem INT, @DelLine INT;
+SELECT TOP 1 @DelWp = od.OrderWorkPlanId, @DelItem = i.OrderDetailsItemId, @DelLine = i.OrderDetailId
+FROM dbo.OrderDetailsItems i
+JOIN dbo.OrderDetails od ON od.OrderDetailId = i.OrderDetailId
+WHERE ISNULL(i.IsDeleted, 0) = 1
+  AND i.OrderDetailsItemId NOT IN (SELECT OrderDetailsItemId FROM dbo.OrderDetailsItems GROUP BY OrderDetailsItemId HAVING COUNT(*) > 1)
+  AND od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
+ORDER BY i.OrderDetailsItemId DESC;
+
+IF @DelItem IS NULL
+    INSERT @Results (Test, Result) VALUES (N'T5', N'SKIP: no deleted device');
+ELSE
+BEGIN
+    TRUNCATE TABLE #Out;
+    EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @OrderDetailsItems = @Item',
+                       N'@Wp INT, @Item INT', @Wp = @DelWp, @Item = @DelItem;
+    INSERT @Results
+    SELECT N'T5', @DelWp, (SELECT OrderNumber FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @DelWp), NULL,
+           (SELECT COUNT(*) FROM #Out),
+           (SELECT COUNT(*) FROM #Out WHERE NOT (OrderDetailsItemId = @DelItem AND OrderDetailId = @DelLine)),
+           CONCAT(N'deleted item ', @DelItem, N' asked for by id'),
+           CASE WHEN (SELECT COUNT(*) FROM #Out) = 1
+                 AND (SELECT COUNT(*) FROM #Out WHERE OrderDetailsItemId = @DelItem AND OrderDetailId = @DelLine) = 1
+                THEN N'PASS' ELSE N'FAIL: the requested deleted device did not come back exactly once' END;
+END
 
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T1')
     INSERT @Results (Test, Result) VALUES (N'T1', N'SKIP: LA26101808 is not on this server');

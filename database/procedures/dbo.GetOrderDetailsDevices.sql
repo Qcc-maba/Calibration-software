@@ -12,6 +12,7 @@
 -- the OrderDetails joins are pinned to the work plan (a line id on two plans multiplied rows).
 -- PR #130 review: deleted devices no longer take slots, the two unused CalibratorsToWorkPlan joins are
 -- removed (two live assignments doubled every row), and a NULL OrderLineCnt no longer stops at one slot.
+-- Review 2: a deleted device asked for by @OrderDetailsItems still comes back; rn is partitioned by line.
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -69,8 +70,10 @@ as
 SELECT 1 as cnt, od.OrderLineCnt, od.OrderDetailId, od.OrdersProductTypeId, od.OrderWorkPlanId,
        Slots = CASE WHEN ic.ItemCount > ISNULL(od.OrderLineCnt, 0) THEN ic.ItemCount ELSE ISNULL(od.OrderLineCnt, 0) END
 FROM [dbo].[OrderDetails] as od 
+-- MBA-920: the same items as result below: live ones, plus the one device the caller asked for by id
 OUTER APPLY (SELECT ItemCount = COUNT(*) FROM [dbo].[OrderDetailsItems] AS i
-             WHERE i.OrderDetailId = od.OrderDetailId AND ISNULL(i.IsDeleted, 0) = 0) AS ic
+             WHERE i.OrderDetailId = od.OrderDetailId
+               AND (ISNULL(i.IsDeleted, 0) = 0 OR i.OrderDetailsItemId = @OrderDetailsItems)) AS ic
 WHERE od.OrderWorkPlanId = @OrderWorkPlanId
 UNION ALL
 SELECT n.cnt +1, od.OrderLineCnt, od.OrderDetailId, od.OrdersProductTypeId, od.OrderWorkPlanId, n.Slots
@@ -132,14 +135,21 @@ stit.StatusDescriptionHEB as StickerType,
 cust.SignatureAmount as CustomerSignatureAmount, -- MBA-1005
 -- MBA-1002: ordered by item, not by the partition column, so a device keeps its slot (and the MABA No
 -- generated from that slot's position) between loads.
-ROW_NUMBER() OVER( PARTITION BY odi.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
+-- MBA-920 (PR #130 review 2): partitioned by the line, not by odi.OrderDetailId, which is NULL for every
+-- line with no item: they all shared one partition, so only one of them got rn = 1 and the others' first
+-- slot lost its line columns (categories, ActualCalibrationDate).
+ROW_NUMBER() OVER( PARTITION BY od.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
  FROM [dbo].[OrderWorkPlans] as wp 
 JOIN  [dbo].[OrderDetails] as od ON od.OrderWorkPlanId = wp.OrderWorkPlanId
 LEFT JOIN [dbo].[Customers] as cust ON wp.CustomerId = cust.CustomerId
 -- MBA-920: live devices only. Slots count only live items, but deleted ones were joined and numbered
 -- here too, so a deleted device took a slot (STAGE: 401 lines showed one) and pushed a live device past
 -- the last slot (3 dropped). The procedure does not return IsDeleted, so no screen could tell them apart.
-LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId AND ISNULL(odi.IsDeleted, 0) = 0
+-- The device asked for by @OrderDetailsItems still comes back when deleted (PR #130 review 2): the wizard
+-- asks for one device, and one deleted meanwhile (by a user, or retired by ReconcileCancelledServiceCalls)
+-- opened it to 'no items'.
+LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId
+      AND (ISNULL(odi.IsDeleted, 0) = 0 OR odi.OrderDetailsItemId = @OrderDetailsItems)
 LEFT JOIN [dbo].[OrdersProductTypes] as opt ON od.[OrdersProductTypeId] = opt.[OrdersProductTypeId]
 LEFT JOIN [dbo].[MainCategories] as omc ON od.[MainCategoryId] = omc.ID
 LEFT JOIN [dbo].[SecondaryCategories] as oc ON od.[SecondaryCategoryId] = oc.ID

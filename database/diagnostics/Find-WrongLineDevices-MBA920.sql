@@ -15,6 +15,15 @@
         Overflow         its line now has MORE live items than its quantity: the strongest hint
         Within quantity  its line is not over its quantity. Line A may simply not be full yet, so the
                          device can still be misplaced; equally it can be exactly where it belongs.
+        No quantity      its line has no OrderLineCnt, so there is nothing to overflow; weakest.
+
+    What it cannot find:
+    - A misplaced device whose intended line B was filled later (Add device, or its quantity edited):
+      nothing is short any more, so the order is not listed.
+    - The rest of the same save. AssignProductIdentificationData also writes the product type, main and
+      secondary category and the quantity onto the slot's OrderDetailId, so line A may carry what was
+      picked for line B. That UPDATE sets no UpdatedDate or UpdateUserID, so this database cannot show
+      which lines it changed; compare a listed line with its Priority order line by hand.
 
     These are CANDIDATES, not proof. A calibrator adding an extra device on purpose ("Add device"), or
     identifying a device into its own line's slot, looks the same, and nothing records which slot was
@@ -51,7 +60,9 @@ WHERE od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP 
 
 IF OBJECT_ID('tempdb..#Cand') IS NOT NULL DROP TABLE #Cand;
 SELECT l.*,
-       Fit = CASE WHEN l.Live > ISNULL(l.OrderLineCnt, 0) THEN N'Overflow' ELSE N'Within quantity' END,
+       Fit = CASE WHEN l.OrderLineCnt IS NULL THEN N'No quantity'
+                  WHEN l.Live > l.OrderLineCnt THEN N'Overflow'
+                  ELSE N'Within quantity' END,
        i.OrderDetailsItemId, i.SerialNumber, i.MbaReportNumber, i.DeviceModel,
        ItemCreatedDate = i.CreatedDate, i.CreatedByUserId
 INTO #Cand
@@ -68,6 +79,7 @@ SELECT
     COUNT(*)                                                                    AS CandidateItems,
     SUM(CASE WHEN Fit = N'Overflow' THEN 1 ELSE 0 END)                          AS OverflowItems,
     SUM(CASE WHEN Fit = N'Within quantity' THEN 1 ELSE 0 END)                   AS WithinQuantityItems,
+    SUM(CASE WHEN Fit = N'No quantity' THEN 1 ELSE 0 END)                       AS NoQuantityItems,
     COUNT(DISTINCT CASE WHEN Fit = N'Overflow' THEN OrderDetailId END)          AS OverflowingLines,
     COUNT(DISTINCT OrderWorkPlanId)                                             AS WorkPlans,
     MIN(ItemCreatedDate)                                                        AS FirstCreated,
@@ -83,7 +95,8 @@ SELECT
     c.OrderWorkPlanId,
     c.Fit,
     OverflowLinesInPlan = (SELECT COUNT(*) FROM #Lines o
-                           WHERE o.OrderWorkPlanId = c.OrderWorkPlanId AND o.Live > ISNULL(o.OrderLineCnt, 0)),
+                           WHERE o.OrderWorkPlanId = c.OrderWorkPlanId AND o.Live > o.OrderLineCnt
+                             AND o.LineIsDeleted = 0 AND o.LineIsCancelled = 0),
     c.OrderDetailId        AS LineId,
     c.PartName             AS LinePart,
     opt.OrdersProductTypeName AS LineProductType,
@@ -107,7 +120,7 @@ FROM #Cand c
 JOIN dbo.OrderWorkPlans wp ON wp.OrderWorkPlanId = c.OrderWorkPlanId
 LEFT JOIN dbo.OrdersProductTypes opt ON opt.OrdersProductTypeId = c.OrdersProductTypeId
 LEFT JOIN dbo.Users u ON u.ID = c.CreatedByUserId
-ORDER BY CASE c.Fit WHEN N'Overflow' THEN 0 ELSE 1 END, OverflowLinesInPlan, c.ItemCreatedDate DESC,
+ORDER BY CASE c.Fit WHEN N'Overflow' THEN 0 WHEN N'Within quantity' THEN 1 ELSE 2 END, OverflowLinesInPlan, c.ItemCreatedDate DESC,
          wp.OrderNumber, c.OrderDetailId, c.OrderDetailsItemId;
 
 -- 3
