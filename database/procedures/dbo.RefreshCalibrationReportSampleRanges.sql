@@ -121,7 +121,9 @@ BEGIN
             /* an empty freeze is [] (review of #131): NULL means "not frozen yet" */
             SET Windows = ISNULL((SELECT fromUtc = CONVERT(VARCHAR(23), FromUtc, 126), toUtc = CONVERT(VARCHAR(23), ToUtc, 126)
                                   FROM #Windows FOR JSON PATH), N'[]'),
-                Sensors = ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers), N'[]')
+                Sensors = ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers), N'[]'),
+                WindowsFromUtc = (SELECT MIN(FromUtc) FROM #Windows),
+                WindowsToUtc = (SELECT MAX(ToUtc) FROM #Windows)
             WHERE OrderDetailsItemId = @OrderDetailsItemId AND RequestedUtc = @RequestedUtc;
         END
         INSERT INTO dbo.CalibrationReportSampleRanges (OrderDetailsItemId, LoggerKey, FromUtc, ToUtc, MbaReportNumber, CreatedBy)

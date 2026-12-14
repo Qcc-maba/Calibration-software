@@ -846,7 +846,7 @@ namespace Maba.VCT.Core.Journal
             }
 
             long cursorSeq = -1, cursorOffset = 0;
-            int chars = 0;
+            int chars = 0, pendingDamaged = 0;
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 if (offset > fs.Length) offset = 0; // the file was replaced or cut: read it from the top
@@ -873,7 +873,9 @@ namespace Maba.VCT.Core.Journal
                         {
                             if (line.Length > 0)
                             {
-                                damaged++;
+                                // counted once the read is past afterSeq (review of #131): one before it was counted by
+                                // an earlier page; held until the next good line says which side it is on
+                                pendingDamaged++;
                                 Libs.Trace.Tracer.Info("[Journal] Skipping a damaged line in {0} at byte {1}", path, after - Encoding.UTF8.GetByteCount(line) - 1);
                             }
                             continue;
@@ -881,10 +883,13 @@ namespace Maba.VCT.Core.Journal
                         long seq = SeqOf(verified);
                         if (seq <= afterSeq)
                         {
+                            pendingDamaged = 0;
                             cursorSeq = seq;
                             cursorOffset = after;
                             continue;
                         }
+                        damaged += pendingDamaged;
+                        pendingDamaged = 0;
                         if (seq > cap)
                         {
                             // rows written after the call began follow (review of #131): more to read
@@ -915,6 +920,8 @@ namespace Maba.VCT.Core.Journal
                     pendingStart += start;
                 }
             }
+            // damaged lines after the last good one: past afterSeq unless the page ended before them
+            if (!more) damaged += pendingDamaged;
 
             if (cursorSeq >= 0)
             {

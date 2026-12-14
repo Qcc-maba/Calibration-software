@@ -288,23 +288,31 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
-        /// Review of #131: after a VCT restart the history is empty, so a page that starts inside the repeated hour
-        /// with a PC-timed scan would have nothing to place it after. Only then, the session's rows before the page
-        /// are built once from the journal (a page at a time, outside the lock) to fill the history.
+        /// Review of #131: after a VCT restart, or when pages are asked out of order, the history may stop well before a
+        /// page that has a PC-timed scan inside the repeated hour. For such a page only, the session's rows between
+        /// where the history stops and the page are built from the journal (a page at a time, outside the lock).
         /// </summary>
         private void WarmSampleHistory(string sessionId, IList<JArray> rows, TimeZoneInfo zone)
         {
             if (rows.Count == 0 || rows[0] == null || rows[0].Count == 0) return;
             long firstSeq = (long)rows[0][0];
             if (!rows.Any(r => JournalReadingBuilder.IsAmbiguousPcTimed(r, zone))) return;
+            // Review of #131: from where each logger's remembered scans stop before the page - the earliest of those, or
+            // the top when a logger has none before it - so a gap between what was built and the page is filled too.
+            long after = 0;
             lock (_lock)
             {
-                if (string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal) && _sampleUtcHistory.Values.Any(l => l.Count > 0 && l[0].Key < firstSeq))
+                if (string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal) && _sampleUtcHistory.Count > 0)
                 {
-                    return;
+                    long earliest = long.MaxValue;
+                    foreach (var logger in _sampleUtcHistory.Values)
+                    {
+                        int i = LastBefore(logger, firstSeq);
+                        earliest = Math.Min(earliest, i >= 0 ? logger[i].Key : 0);
+                    }
+                    after = earliest == long.MaxValue ? 0 : earliest;
                 }
             }
-            long after = 0;
             while (after < firstSeq - 1)
             {
                 var earlier = _journal.ReadSamples(after, 2000, int.MaxValue, out var readSession, out var more, out var last);

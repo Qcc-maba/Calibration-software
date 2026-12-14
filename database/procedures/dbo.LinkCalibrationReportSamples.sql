@@ -55,7 +55,7 @@ BEGIN
            done as this Send would be, never against the previous Send's windows */
         WHEN MATCHED THEN UPDATE SET MbaReportNumber = @Report, RequestedUtc = SYSUTCDATETIME(), RequestedBy = @UserId,
                                      NeedsRelink = 1, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL,
-                                     Windows = NULL, Sensors = NULL
+                                     Windows = NULL, Sensors = NULL, WindowsFromUtc = NULL, WindowsToUtc = NULL
         WHEN NOT MATCHED THEN INSERT (OrderDetailsItemId, MbaReportNumber, RequestedBy, NeedsRelink)
                               VALUES (@OrderDetailsItemId, @Report, @UserId, 1);
     END

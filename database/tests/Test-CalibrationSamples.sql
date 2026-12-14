@@ -161,8 +161,10 @@ INSERT @Out SELECT N'7c after 8 failed tries it is left alone, and reported', N'
 UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 0, RelinkAttempts = 0 WHERE OrderDetailsItemId = @Line;
 
 /* 7e. an empty freeze is [], not NULL (review of #131) */
-INSERT @Out SELECT N'7e the Send froze its windows and sensors as JSON', N'yes | yes',
-    (SELECT CONCAT(CASE WHEN ISJSON(Windows) = 1 THEN N'yes' ELSE N'no' END, N' | ', CASE WHEN ISJSON(Sensors) = 1 THEN N'yes' ELSE N'no' END)
+INSERT @Out SELECT N'7e the Send froze its windows and sensors as JSON, and their span', N'yes | yes | yes',
+    (SELECT CONCAT(CASE WHEN ISJSON(Windows) = 1 THEN N'yes' ELSE N'no' END, N' | ', CASE WHEN ISJSON(Sensors) = 1 THEN N'yes' ELSE N'no' END,
+                   N' | ', CASE WHEN WindowsFromUtc <= CONVERT(DATETIME2(3), @FromUtc) AND WindowsToUtc >= CONVERT(DATETIME2(3), @ToUtc)
+                                THEN N'yes' ELSE N'no' END)
      FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line);
 
 /* 7b. samples copied after the Send: the device is linked again (review of #131) */

@@ -480,6 +480,37 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void GetSamples_AHistoryThatStopsLongBeforeThePage_IsFilledUpToIt()
+        {
+            // Review of #131: an early page was built, then a page inside the second pass is asked; what lies between
+            // is built first, so the scan is placed after the logger's last scan before it.
+            using (var s = Start())
+            {
+                s.Journal.EnsureSession("test");
+                int loggerRef = s.Journal.BindLogger("DAQ9600,1", "Daq9600", "31-83");
+                s.Journal.RecordScanConfig(loggerRef, new JObject
+                {
+                    ["family"] = "Daq9600",
+                    ["function"] = "VoltageDc",
+                    ["channels"] = new JArray(new JObject { ["ch"] = 1, ["sensor"] = "V" }),
+                    ["intervalSec"] = 600,
+                });
+                foreach (var t in new[] { "00:30", "00:40", "01:30", "01:50", "01:10" })
+                {
+                    var pc = DateTime.ParseExact("2026-10-25 " + t, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    s.Journal.RecordScan(loggerRef, null, pc, new double?[] { 1.0 }, null);
+                }
+                long secondPass = s.Journal.LastSeq;
+
+                var early = s.Ask("{\"op\":\"GetSamples\",\"limit\":1}");
+                Assert.AreEqual(1, ((JArray)early["scans"]).Count);
+                var page = s.Ask("{\"op\":\"GetSamples\",\"fromSeq\":" + (secondPass - 1) + ",\"session\":\"" + (string)early["session"] + "\"}");
+
+                Assert.AreEqual("2026-10-24T23:10:00.000Z", (string)((JArray)page["scans"])[0]["utc"], "the second pass");
+            }
+        }
+
+        [TestMethod]
         public void GetSamples_ARowThatCannotBeBuilt_IsCountedAsSkipped()
         {
             using (var s = Start())

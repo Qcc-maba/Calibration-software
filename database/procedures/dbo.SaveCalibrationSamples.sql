@@ -192,7 +192,8 @@ BEGIN
         WHERE (l.NeedsRelink = 1 AND l.RelinkAttempts < 8
                AND (l.LastRelinkAttemptUtc IS NULL
                     OR l.LastRelinkAttemptUtc < DATEADD(MINUTE, -POWER(2, l.RelinkAttempts), SYSUTCDATETIME())))
-           OR (@NewFrom IS NOT NULL AND ISJSON(l.Windows) = 1
+           /* the frozen span by index first (review of #131), the windows' JSON only for the few left */
+           OR (@NewFrom IS NOT NULL AND l.WindowsToUtc >= @NewFrom AND l.WindowsFromUtc <= @NewTo AND ISJSON(l.Windows) = 1
                AND EXISTS (SELECT 1
                            FROM OPENJSON(l.Windows) WITH (FromUtc DATETIME2(3) N'$.fromUtc', ToUtc DATETIME2(3) N'$.toUtc') AS w
                            WHERE w.FromUtc <= @NewTo AND w.ToUtc >= @NewFrom

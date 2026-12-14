@@ -35,6 +35,10 @@ BEGIN
            ranges of scans that arrived late in these windows and never removes any; only a Send replaces them. */
         Windows              NVARCHAR(MAX) NULL,
         Sensors              NVARCHAR(MAX) NULL,
+        /* the frozen windows' overall span, so an upload finds the devices it may add to by index before
+           reading any JSON (review of #131: this table only grows) */
+        WindowsFromUtc       DATETIME2(3)  NULL,
+        WindowsToUtc         DATETIME2(3)  NULL,
 
         CONSTRAINT PK_CalibrationReportSampleLinks PRIMARY KEY CLUSTERED (OrderDetailsItemId)
     );
@@ -51,4 +55,13 @@ IF COL_LENGTH('dbo.CalibrationReportSampleLinks', 'RelinkAttempts') IS NULL
             LastRelinkAttemptUtc DATETIME2(3) NULL,
             Windows NVARCHAR(MAX) NULL,
             Sensors NVARCHAR(MAX) NULL;
+IF COL_LENGTH('dbo.CalibrationReportSampleLinks', 'WindowsFromUtc') IS NULL
+    ALTER TABLE dbo.CalibrationReportSampleLinks ADD WindowsFromUtc DATETIME2(3) NULL, WindowsToUtc DATETIME2(3) NULL;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CalibrationReportSampleLinks_WindowsSpan'
+                                             AND object_id = OBJECT_ID(N'dbo.CalibrationReportSampleLinks'))
+    CREATE NONCLUSTERED INDEX IX_CalibrationReportSampleLinks_WindowsSpan
+        ON dbo.CalibrationReportSampleLinks (WindowsToUtc)
+        INCLUDE (WindowsFromUtc);
 GO
