@@ -1121,9 +1121,11 @@ namespace Maba.VCT.Core
             TimerManager_DeviceHost.Start();
             Libs.Trace.Tracer.Info($"[STARTUP] Device timer started (interval={CurrentServerSettings.ServerTimerInterval}ms)");
 
-            // A network instrument tunnel needs the timer too, discovery or not: it is what reconnects a dropped link.
-            var anyTcpInstrument = CurrentServerSettings.Tunnels.Any(t => t != null && t.IsTcpClient());
-            if ((CurrentServerSettings.AutoDiscoverTransports || anyTcpInstrument) && CurrentServerSettings.RediscoverIntervalSeconds > 0)
+            // A network instrument tunnel needs the timer too, discovery or not: it is what connects it and reconnects a
+            // dropped link. MBA-1071: network loggers can also arrive after startup, when a calibrator signs in and their
+            // loggers are read from the database, so the timer runs even when none is configured yet. With discovery off
+            // and no network tunnel a pass does nothing.
+            if (CurrentServerSettings.RediscoverIntervalSeconds > 0)
             {
                 TimerRediscover = new Timer();
                 TimerRediscover.Interval = CurrentServerSettings.RediscoverIntervalSeconds * 1000;
@@ -1131,7 +1133,10 @@ namespace Maba.VCT.Core
                 TimerRediscover.AutoReset = true;
                 TimerRediscover.Start();
                 Libs.Trace.Tracer.Info(
-                    $"[STARTUP] Rediscovery timer started (every {CurrentServerSettings.RediscoverIntervalSeconds}s) - an instrument plugged in later will be picked up without a restart.");
+                    $"[STARTUP] Rediscovery timer started (every {CurrentServerSettings.RediscoverIntervalSeconds}s) - "
+                    + (CurrentServerSettings.AutoDiscoverTransports
+                        ? "an instrument plugged in later will be picked up without a restart."
+                        : "network instruments only (discovery is off): they are connected and reconnected; a newly plugged serial/USB instrument still needs a restart."));
             }
             else
             {

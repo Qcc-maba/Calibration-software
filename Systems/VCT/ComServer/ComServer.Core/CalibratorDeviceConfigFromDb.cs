@@ -24,10 +24,10 @@ namespace Maba.VCT.CommServer.Core
     /// HydraBL_Settings.json values untouched. Nothing is written back to disk — the override is
     /// in-memory for the running process only.
     /// </para>
-    /// Connection note: outbound device links are serial/GPIB only (see <c>Tunnel</c>). Masters whose
-    /// DB protocol is IP/LAN (host:port) cannot be dialed by the current com layer; that is logged and
-    /// the serial/GPIB tunnel from VCT.json is kept. See <see cref="CalibratorLoggerSettingsFromDb"/>
-    /// for the serial COM/baud side.
+    /// Connection note: this class does not open links. Serial/GPIB masters use the tunnel from VCT.json;
+    /// network (IP) loggers are dialled from their MeasurementDevices.IP address by
+    /// <see cref="CalibratorLoggerSettingsFromDb"/> (ApplyNetworkLoggers, MBA-1071), which also sets the
+    /// serial COM/baud side. Any other protocol is logged and the VCT.json tunnel is kept.
     /// </summary>
     public static class CalibratorDeviceConfigFromDb
     {
@@ -276,11 +276,13 @@ namespace Maba.VCT.CommServer.Core
                 type.Channels = channels;
             }
 
-            // 4) Connection reality check — we can only dial serial/GPIB masters.
-            if (!IsSerialLikeProtocol(protocol))
+            // 4) Connection: serial/GPIB masters keep their VCT.json tunnel. A network logger (protocol IP) is dialled from
+            //    its DB address by CalibratorLoggerSettingsFromDb (MBA-1071); anything else is only reported.
+            if (!IsSerialLikeProtocol(protocol)
+                && !string.Equals((protocol ?? "").Trim(), "IP", StringComparison.OrdinalIgnoreCase))
             {
                 VCT.Libs.Trace.Tracer.Info(
-                    "[DB->HW] {0} (MabaID {1}): DB protocol '{2}' ({3}) is not serial/GPIB; the current com layer cannot dial it — keeping VCT.json tunnel. Measurement config still applied.",
+                    "[DB->HW] {0} (MabaID {1}): DB protocol '{2}' ({3}) is neither serial/GPIB nor IP; keeping the VCT.json tunnel. Measurement config still applied.",
                     familyName, mabaId, protocol ?? "(none)", details ?? "(no details)");
             }
 
