@@ -823,9 +823,15 @@ namespace Maba.VCT.Core.Journal
             long offset = 0;
             lock (_samplesCursorLock)
             {
-                if (string.Equals(_samplesCursorDir, dir, StringComparison.OrdinalIgnoreCase) && afterSeq >= _samplesCursorSeq)
+                // the furthest resume point at or before afterSeq (review of #131: several readers, several points)
+                long best = -1;
+                foreach (var cursor in _samplesCursors)
                 {
-                    offset = _samplesCursorOffset;
+                    if (string.Equals(cursor.Dir, dir, StringComparison.OrdinalIgnoreCase) && cursor.Seq <= afterSeq && cursor.Seq > best)
+                    {
+                        best = cursor.Seq;
+                        offset = cursor.Offset;
+                    }
                 }
             }
 
@@ -894,19 +900,26 @@ namespace Maba.VCT.Core.Journal
             {
                 lock (_samplesCursorLock)
                 {
-                    _samplesCursorDir = dir;
-                    _samplesCursorSeq = cursorSeq;
-                    _samplesCursorOffset = cursorOffset;
+                    _samplesCursors.RemoveAll(c => !string.Equals(c.Dir, dir, StringComparison.OrdinalIgnoreCase) || c.Seq == cursorSeq);
+                    _samplesCursors.Add(new SamplesCursor { Dir = dir, Seq = cursorSeq, Offset = cursorOffset });
+                    if (_samplesCursors.Count > MaxSamplesCursors) _samplesCursors.RemoveAt(0);
                 }
             }
             return result;
         }
 
-        /// <summary>Where the last ReadSamples stopped: the byte offset just after the row with seq <c>_samplesCursorSeq</c>.</summary>
+        /// <summary>Where a ReadSamples stopped: the byte offset just after the row with seq <c>Seq</c>.</summary>
+        private sealed class SamplesCursor
+        {
+            public string Dir;
+            public long Seq;
+            public long Offset;
+        }
+
+        /// <summary>Resume points kept: the readers paging at once (tabs, the feed warming its history).</summary>
+        private const int MaxSamplesCursors = 4;
         private readonly object _samplesCursorLock = new object();
-        private string _samplesCursorDir;
-        private long _samplesCursorSeq = long.MaxValue;
-        private long _samplesCursorOffset;
+        private readonly List<SamplesCursor> _samplesCursors = new List<SamplesCursor>();
 
         #endregion
 

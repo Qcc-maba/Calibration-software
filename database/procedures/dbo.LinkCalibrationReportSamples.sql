@@ -12,9 +12,10 @@ GO
       - replaces the device's ranges in dbo.CalibrationReportSampleRanges, worked out by
         dbo.RefreshCalibrationReportSampleRanges: the loggers whose samples carry one of the device's
         sensors inside its cycles, each over the cycle window in UTC.
-    A station that copies its samples after the Send (offline, slow) is still linked: when
-    dbo.SaveCalibrationSamples stores scans inside the cycles of a requested device, it links it again
-    (review of #131). So no rows now means "none copied yet", not "none".
+    The Send freezes the windows and sensors it used (review of #131, decided by Ezequiel). A station that
+    copies its samples after the Send (offline, slow) is still linked: when dbo.SaveCalibrationSamples stores
+    scans inside those windows, it adds their loggers' ranges, never removing any. So no rows now means "none
+    copied yet", not "none". The request stays NeedsRelink until its refresh succeeds.
 
     @Apply  0 (default) writes nothing and answers what would be linked.
 
@@ -49,14 +50,17 @@ BEGIN
     BEGIN
         MERGE dbo.CalibrationReportSampleLinks WITH (HOLDLOCK) AS t
         USING (SELECT OrderDetailsItemId = @OrderDetailsItemId) AS s ON t.OrderDetailsItemId = s.OrderDetailsItemId
-        WHEN MATCHED THEN UPDATE SET MbaReportNumber = @Report, RequestedUtc = SYSUTCDATETIME(), RequestedBy = @UserId
-        WHEN NOT MATCHED THEN INSERT (OrderDetailsItemId, MbaReportNumber, RequestedBy) VALUES (@OrderDetailsItemId, @Report, @UserId);
+        /* NeedsRelink until the refresh below succeeds (review of #131): if it fails, the next upload tries it again */
+        WHEN MATCHED THEN UPDATE SET MbaReportNumber = @Report, RequestedUtc = SYSUTCDATETIME(), RequestedBy = @UserId,
+                                     NeedsRelink = 1, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL
+        WHEN NOT MATCHED THEN INSERT (OrderDetailsItemId, MbaReportNumber, RequestedBy, NeedsRelink)
+                              VALUES (@OrderDetailsItemId, @Report, @UserId, 1);
     END
 
     DROP TABLE IF EXISTS #Linked;
     CREATE TABLE #Linked (LoggerKey NVARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL, FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
     EXEC dbo.RefreshCalibrationReportSampleRanges @OrderDetailsItemId = @OrderDetailsItemId,
-         @MbaReportNumber = @Report, @UserId = @UserId, @Apply = @Apply;
+         @MbaReportNumber = @Report, @UserId = @UserId, @Apply = @Apply, @Replace = 1;
 
     SELECT l.LoggerKey, l.FromUtc, l.ToUtc,
            Outcome       = CASE WHEN @Apply = 1 THEN 'Saved' ELSE 'WouldSave' END,

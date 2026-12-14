@@ -517,6 +517,14 @@ namespace Maba.VCT.Core.Tests
                 var again = journal.ReadSamples(0, 100, int.MaxValue, out _, out var moreAgain, out _);
                 CollectionAssert.AreEqual(seen, again.Select(r => (long)r[0]).ToList(), "a page from an earlier seq reads from the top");
                 Assert.IsFalse(moreAgain);
+
+                // review of #131: two readers at different places both go on from their own (and get the right rows)
+                var a = journal.ReadSamples(seen[5], 3, int.MaxValue, out _, out _, out var lastA);
+                var b = journal.ReadSamples(seen[15], 3, int.MaxValue, out _, out _, out var lastB);
+                var a2 = journal.ReadSamples(lastA, 3, int.MaxValue, out _, out _, out _);
+                var b2 = journal.ReadSamples(lastB, 3, int.MaxValue, out _, out _, out _);
+                CollectionAssert.AreEqual(seen.Skip(6).Take(6).ToList(), a.Concat(a2).Select(r => (long)r[0]).ToList());
+                CollectionAssert.AreEqual(seen.Skip(16).Take(6).ToList(), b.Concat(b2).Select(r => (long)r[0]).ToList());
             }
         }
 

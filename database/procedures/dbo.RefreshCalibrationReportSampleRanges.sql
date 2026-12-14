@@ -7,26 +7,32 @@ GO
     Works out which samples a device's report used, for dbo.LinkCalibrationReportSamples (at Send) and
     dbo.SaveCalibrationSamples (when late samples arrive for a device already sent). Returns no result
     set: it fills the caller's #Linked (LoggerKey NVARCHAR(64), FromUtc DATETIME2(3), ToUtc DATETIME2(3)),
-    which the caller creates and empties. Design: Jira MBA-1012 38930.
+    which the caller creates and empties. Design: Jira MBA-1012 38930; decisions of the reviews on the ticket.
 
     Worked out here, not sent by the page: a cycle point names its sensor by device id only, while the
-    loggers and channels a sensor was on are in the samples. So:
-      - the windows: the device's live cycles, start to end, in station local time as cycles are kept;
-      - the sensors: the devices on the device's live measurement points, by their MABA number and by
-        the old numbers of a merged device (MBA-1019: a station may still name 30-1000-1);
+    loggers and channels a sensor was on are in the samples.
+      - the windows: at Send (@Replace = 1), the device's live cycles, converted to UTC by
+        dbo.fnStationWindowUtc (Israel time, the repeated hour covered at both edges); afterwards, the
+        windows that Send stored in dbo.CalibrationReportSampleLinks.Windows;
+      - the sensors: at Send, the devices on the device's live measurement points, by their MABA number and
+        by the old numbers of a merged device (MBA-1019); afterwards, the ones the Send stored (Sensors);
       - for each logger whose samples carry one of those sensors inside a window, one range: the window
-        itself in UTC. The window, not the scans already here, so scans copied later are covered.
-        Cycles are kept in the stations' time, Israel's, whatever zone the SQL Server runs in (review of
-        #131): the window is converted by dbo.fnStationWindowUtc.
+        itself, so scans copied later are covered. One row per logger and window start.
 
-    @Apply  0: only fills #Linked. 1: also replaces the device's rows in dbo.CalibrationReportSampleRanges
-            and stamps LinkedUtc on its dbo.CalibrationReportSampleLinks row.
+    The link is frozen at Send (review of #131, decided by Ezequiel): a relink (@Replace = 0) only adds the
+    ranges of scans that arrived late in the Send's windows and never removes any, so a cycle edited or
+    deleted after the Send does not change what the sent report is linked to. A Send again replaces all.
+
+    @Apply    0: only fills #Linked. 1: also writes dbo.CalibrationReportSampleRanges (replace or add) and,
+              on success, stamps LinkedUtc and clears NeedsRelink / RelinkAttempts.
+    @Replace  1 at Send (the live cycles, the set replaced and frozen), 0 for a relink (the frozen windows).
 */
 CREATE OR ALTER PROCEDURE dbo.RefreshCalibrationReportSampleRanges
     @OrderDetailsItemId INT,
     @MbaReportNumber    NVARCHAR(50) = NULL,
     @UserId             INT = NULL,
-    @Apply              BIT = 0
+    @Apply              BIT = 0,
+    @Replace            BIT = 1
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -50,41 +56,75 @@ BEGIN
     END
 
     DROP TABLE IF EXISTS #Windows;
-    SELECT w.FromUtc, w.ToUtc
-    INTO #Windows
-    FROM dbo.CalibrationCycles AS c
-    CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
-                                       CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
-    WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
-      AND c.CalibrationCycleEndDate >= c.CalibrationCycleStartDate;
-
+    CREATE TABLE #Windows (FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
     DROP TABLE IF EXISTS #SensorNumbers;
-    SELECT DISTINCT MabaID = n.MabaID COLLATE DATABASE_DEFAULT
-    INTO #SensorNumbers
-    FROM (SELECT DISTINCT p.SensorMeasurementDeviceId
-          FROM dbo.MeasurmentPointsToCalibrationCycles AS p
-          WHERE p.OrderDetailsItemId = @OrderDetailsItemId AND p.IsDeleted = 0) AS s
-    CROSS APPLY (SELECT md.MabaID FROM dbo.MeasurementDevices AS md WHERE md.ID = s.SensorMeasurementDeviceId
-                 UNION
-                 SELECT r.LegacyMabaID FROM dbo.MeasurementDeviceRanges AS r
-                 WHERE r.MeasurementDevicesId = s.SensorMeasurementDeviceId AND r.LegacyMabaID IS NOT NULL) AS n
-    WHERE NULLIF(LTRIM(RTRIM(n.MabaID)), N'') IS NOT NULL;
+    CREATE TABLE #SensorNumbers (MabaID NVARCHAR(50) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY);
 
-    /* matched in UTC: the window converted (both passes of the repeated hour at its edges), the scans by their instant */
+    IF @Replace = 1
+    BEGIN
+        INSERT INTO #Windows (FromUtc, ToUtc)
+        SELECT DISTINCT w.FromUtc, w.ToUtc
+        FROM dbo.CalibrationCycles AS c
+        CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
+                                           CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
+        WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
+          AND c.CalibrationCycleEndDate >= c.CalibrationCycleStartDate;
+
+        INSERT INTO #SensorNumbers (MabaID)
+        SELECT DISTINCT LTRIM(RTRIM(n.MabaID))
+        FROM (SELECT DISTINCT p.SensorMeasurementDeviceId
+              FROM dbo.MeasurmentPointsToCalibrationCycles AS p
+              WHERE p.OrderDetailsItemId = @OrderDetailsItemId AND p.IsDeleted = 0) AS s
+        CROSS APPLY (SELECT md.MabaID FROM dbo.MeasurementDevices AS md WHERE md.ID = s.SensorMeasurementDeviceId
+                     UNION
+                     SELECT r.LegacyMabaID FROM dbo.MeasurementDeviceRanges AS r
+                     WHERE r.MeasurementDevicesId = s.SensorMeasurementDeviceId AND r.LegacyMabaID IS NOT NULL) AS n
+        WHERE NULLIF(LTRIM(RTRIM(n.MabaID)), N'') IS NOT NULL;
+    END
+    ELSE
+    BEGIN
+        DECLARE @FrozenWindows NVARCHAR(MAX), @FrozenSensors NVARCHAR(MAX);
+        SELECT @FrozenWindows = Windows, @FrozenSensors = Sensors
+        FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @OrderDetailsItemId;
+
+        IF ISJSON(@FrozenWindows) = 1
+            INSERT INTO #Windows (FromUtc, ToUtc)
+            SELECT DISTINCT w.FromUtc, w.ToUtc
+            FROM OPENJSON(@FrozenWindows) WITH (FromUtc DATETIME2(3) N'$.fromUtc', ToUtc DATETIME2(3) N'$.toUtc') AS w
+            WHERE w.FromUtc IS NOT NULL AND w.ToUtc IS NOT NULL;
+        IF ISJSON(@FrozenSensors) = 1
+            INSERT INTO #SensorNumbers (MabaID)
+            SELECT DISTINCT LTRIM(RTRIM(j.[value])) FROM OPENJSON(@FrozenSensors) AS j
+            WHERE NULLIF(LTRIM(RTRIM(j.[value])), N'') IS NOT NULL;
+    END
+
+    /* matched in UTC; one row per logger and window start (review of #131: the ranges' key), the longest end */
     INSERT INTO #Linked (LoggerKey, FromUtc, ToUtc)
-    SELECT DISTINCT x.LoggerKey, w.FromUtc, w.ToUtc
+    SELECT x.LoggerKey, w.FromUtc, MAX(w.ToUtc)
     FROM #Windows AS w
     JOIN dbo.CalibrationSamples AS x
       ON x.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc
-    WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers);
+    WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers)
+    GROUP BY x.LoggerKey, w.FromUtc;
 
     IF @Apply = 1
     BEGIN
-        DELETE FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @OrderDetailsItemId;
+        IF @Replace = 1
+        BEGIN
+            DELETE FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @OrderDetailsItemId;
+            UPDATE dbo.CalibrationReportSampleLinks
+            SET Windows = (SELECT fromUtc = CONVERT(VARCHAR(23), FromUtc, 126), toUtc = CONVERT(VARCHAR(23), ToUtc, 126)
+                           FROM #Windows FOR JSON PATH),
+                Sensors = (SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers)
+            WHERE OrderDetailsItemId = @OrderDetailsItemId;
+        END
         INSERT INTO dbo.CalibrationReportSampleRanges (OrderDetailsItemId, LoggerKey, FromUtc, ToUtc, MbaReportNumber, CreatedBy)
-        SELECT @OrderDetailsItemId, LoggerKey, FromUtc, ToUtc, NULLIF(LTRIM(RTRIM(@MbaReportNumber)), N''), @UserId
-        FROM #Linked;
-        UPDATE dbo.CalibrationReportSampleLinks SET LinkedUtc = SYSUTCDATETIME(), NeedsRelink = 0
+        SELECT @OrderDetailsItemId, l.LoggerKey, l.FromUtc, l.ToUtc, NULLIF(LTRIM(RTRIM(@MbaReportNumber)), N''), @UserId
+        FROM #Linked AS l
+        WHERE NOT EXISTS (SELECT 1 FROM dbo.CalibrationReportSampleRanges AS r
+                          WHERE r.OrderDetailsItemId = @OrderDetailsItemId AND r.LoggerKey = l.LoggerKey AND r.FromUtc = l.FromUtc);
+        UPDATE dbo.CalibrationReportSampleLinks
+        SET LinkedUtc = SYSUTCDATETIME(), NeedsRelink = 0, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL
         WHERE OrderDetailsItemId = @OrderDetailsItemId;
     END
     COMMIT TRANSACTION;

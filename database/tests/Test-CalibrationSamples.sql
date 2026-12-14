@@ -152,6 +152,13 @@ INSERT @Out SELECT N'7c a device marked NeedsRelink: linked again by a chunk wit
     CONCAT((SELECT Inserted FROM #R), N' | ', (SELECT Relinked FROM #R), N' | ', (SELECT RelinkFailed FROM #R), N' | ',
            (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line));
 
+/* 7c'. a relink that failed 8 times is not tried again (review of #131: bounded retries) */
+UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 1, RelinkAttempts = 8 WHERE OrderDetailsItemId = @Line;
+DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @Two, @Apply = 1;
+INSERT @Out SELECT N'7c after 8 failed tries it is left alone', N'0 | 1',
+    CONCAT((SELECT Relinked FROM #R), N' | ', (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line));
+UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 0, RelinkAttempts = 0 WHERE OrderDetailsItemId = @Line;
+
 /* 7b. samples copied after the Send: the device is linked again (review of #131) */
 DECLARE @Late NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
 DECLARE @LateScans NVARCHAR(MAX) = REPLACE(REPLACE(N'[{"session":"T-3","seq":7,"logger":"@K","time":"2099-01-01T10:00:20","utc":"2099-01-01T08:00:20Z",
@@ -160,10 +167,22 @@ DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @
 INSERT @Out SELECT N'7b a late logger''s scan: stored, the device linked again, the logger in its ranges', N'1 | 1 | 1',
     CONCAT((SELECT Inserted FROM #R), N' | ', (SELECT Relinked FROM #R), N' | ',
            (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Late));
+/* 7d. frozen at Send (decided by Ezequiel): the cycle deleted after the Send, a late scan in its window still adds
+   its logger, and the ranges the Send made stay */
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @CalibrationCycleStartDate = @T1;
+DECLARE @Later NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
+DECLARE @LaterScans NVARCHAR(MAX) = REPLACE(REPLACE(N'[{"session":"T-4","seq":8,"logger":"@K","time":"2099-01-01T10:00:25","utc":"2099-01-01T08:00:25Z",
+  "channels":[{"ch":4,"sensor":"@S","raw":21.7}]}]', N'@K', @Later), N'@S', @SensorMaba);
+DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @LaterScans, @Apply = 1;
+INSERT @Out SELECT N'7d cycle deleted after the Send: a late logger added, the Send''s ranges kept', N'1 | 1 | 1',
+    CONCAT((SELECT Relinked FROM #R), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Later), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger));
+
+/* a Send again replaces it all: with no live cycle, nothing */
 DELETE #G;
 INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @Apply = 1;
-INSERT @Out SELECT N'7 with its cycle deleted the device''s link is cleared', N'0 | 0',
+INSERT @Out SELECT N'7 sent again with its cycle deleted: the link is cleared', N'0 | 0',
     CONCAT((SELECT COUNT(*) FROM #G WHERE LoggerKey = @Logger), N' | ',
            (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger));
 /* 9. a station window in UTC: the repeated hour (Israel, 25 Oct 2026 01:00-02:00) is covered at both edges */
@@ -219,8 +238,8 @@ END CATCH
 INSERT @Out SELECT N'6 an unknown user is refused', N'51000 Unknown user.', @Error;
 
 INSERT @Out SELECT N'8 rolled back: nothing left', N'0 | 0',
-    CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey IN (@Logger, @Other, @Late)), N' | ',
-           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other, @Late)));
+    CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey IN (@Logger, @Other, @Late, @Later)), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other, @Late, @Later)));
 
 SELECT Test, Expected, Actual, Result = CASE WHEN Expected = Actual THEN N'PASS' ELSE N'FAIL' END
 FROM @Out ORDER BY Seq;

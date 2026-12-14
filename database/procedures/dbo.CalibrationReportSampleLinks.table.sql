@@ -25,16 +25,30 @@ BEGIN
         RequestedBy        INT           NULL,
         /* when its ranges were last worked out: at Send, and again whenever late samples arrived */
         LinkedUtc          DATETIME2(3)  NULL,
-        /* a relink failed (review of #131): the next dbo.SaveCalibrationSamples call tries it again */
-        NeedsRelink        BIT           NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_NeedsRelink DEFAULT (0),
+        /* a relink failed, or the Send's own did not finish (review of #131): dbo.SaveCalibrationSamples tries it
+           again, at most 8 times, waiting 2^attempts minutes between tries */
+        NeedsRelink          BIT           NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_NeedsRelink DEFAULT (0),
+        RelinkAttempts       INT           NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_RelinkAttempts DEFAULT (0),
+        LastRelinkAttemptUtc DATETIME2(3)  NULL,
+        /* what the Send used, frozen (review of #131, decided by Ezequiel): the cycle windows in UTC,
+           [{"fromUtc":"...","toUtc":"..."}], and the sensors' MABA numbers, ["31-98", ...]. A relink adds the
+           ranges of scans that arrived late in these windows and never removes any; only a Send replaces them. */
+        Windows              NVARCHAR(MAX) NULL,
+        Sensors              NVARCHAR(MAX) NULL,
 
         CONSTRAINT PK_CalibrationReportSampleLinks PRIMARY KEY CLUSTERED (OrderDetailsItemId)
     );
 END
 GO
 
-/* an earlier draft of this table had no NeedsRelink (only ever deployed on local copies) */
+/* earlier drafts of this table lacked these columns (only ever deployed on local copies) */
 IF COL_LENGTH('dbo.CalibrationReportSampleLinks', 'NeedsRelink') IS NULL
     ALTER TABLE dbo.CalibrationReportSampleLinks
         ADD NeedsRelink BIT NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_NeedsRelink DEFAULT (0);
+IF COL_LENGTH('dbo.CalibrationReportSampleLinks', 'RelinkAttempts') IS NULL
+    ALTER TABLE dbo.CalibrationReportSampleLinks
+        ADD RelinkAttempts INT NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_RelinkAttempts DEFAULT (0),
+            LastRelinkAttemptUtc DATETIME2(3) NULL,
+            Windows NVARCHAR(MAX) NULL,
+            Sensors NVARCHAR(MAX) NULL;
 GO

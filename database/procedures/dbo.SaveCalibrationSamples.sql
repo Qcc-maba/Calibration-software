@@ -170,47 +170,47 @@ BEGIN
 
     COMMIT TRANSACTION;
 
-    /* Review of #131: a report sent before these scans arrived is linked again, so it covers them. Only devices
-       already sent (dbo.CalibrationReportSampleLinks) whose cycle windows hold a scan just stored, and devices
-       whose relink failed before. A failed relink is marked NeedsRelink and tried again by the next call: the
-       samples are stored either way - unless the caller runs this inside its own transaction, which then gets
-       the error. */
+    /* Review of #131: a report sent before these scans arrived gets their loggers' ranges added, within the windows
+       its Send froze (never removing any). Only devices already sent (dbo.CalibrationReportSampleLinks) whose
+       windows hold a scan just stored, and devices whose relink is due again. A failed relink is retried by a
+       later call, at most 8 times with back-off: the samples are stored either way - unless the caller runs
+       this inside its own transaction, which then gets the error. */
     DECLARE @Relinked INT = 0, @RelinkFailed INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
     DECLARE @NewFrom DATETIME2(3), @NewTo DATETIME2(3);
-    SELECT @NewFrom = MIN(ScanTimeLocal), @NewTo = MAX(ScanTimeLocal) FROM #Compared WHERE Outcome = 'New';
+    SELECT @NewFrom = MIN(ScanTimeUtc), @NewTo = MAX(ScanTimeUtc) FROM #Compared WHERE Outcome = 'New';
     IF @Apply = 1 AND (@NewFrom IS NOT NULL OR EXISTS (SELECT 1 FROM dbo.CalibrationReportSampleLinks WHERE NeedsRelink = 1))
     BEGIN
-        /* the devices whose cycle windows hold a scan just stored, by UTC as the link matches them, and any device
-           whose relink failed before (review of #131: the next call retries it, not only a chunk in its window) */
-        DECLARE @RelinkItems TABLE (OrderDetailsItemId INT PRIMARY KEY, MbaReportNumber NVARCHAR(50));
-        INSERT INTO @RelinkItems (OrderDetailsItemId, MbaReportNumber)
-        SELECT l.OrderDetailsItemId, MAX(l.MbaReportNumber)
+        /* the devices whose frozen Send windows (UTC) hold a scan just stored, and the ones whose relink is due
+           again: at most 8 tries, 2^attempts minutes apart (review of #131) */
+        /* Frozen 0: the Send's own refresh never finished, so nothing was frozen yet - done as the Send would */
+        DECLARE @RelinkItems TABLE (OrderDetailsItemId INT PRIMARY KEY, MbaReportNumber NVARCHAR(50), RequestedBy INT, Frozen BIT);
+        INSERT INTO @RelinkItems (OrderDetailsItemId, MbaReportNumber, RequestedBy, Frozen)
+        SELECT l.OrderDetailsItemId, l.MbaReportNumber, l.RequestedBy, CASE WHEN l.Windows IS NULL THEN 0 ELSE 1 END
         FROM dbo.CalibrationReportSampleLinks AS l
-        WHERE l.NeedsRelink = 1
-           OR EXISTS (SELECT 1
-                      FROM dbo.CalibrationCycles AS c
-                      CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
-                                                         CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
-                      WHERE c.OrderDetailsItemId = l.OrderDetailsItemId AND c.IsDeleted = 0
-                        /* a coarse cut first (a day either side covers any zone offset), then the exact UTC test */
-                        AND c.CalibrationCycleStartDate <= DATEADD(DAY, 1, @NewTo)
-                        AND c.CalibrationCycleEndDate >= DATEADD(DAY, -1, @NewFrom)
-                        AND EXISTS (SELECT 1 FROM #Compared AS n
-                                    WHERE n.Outcome = 'New' AND n.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc))
-        GROUP BY l.OrderDetailsItemId;
+        WHERE (l.NeedsRelink = 1 AND l.RelinkAttempts < 8
+               AND (l.LastRelinkAttemptUtc IS NULL
+                    OR l.LastRelinkAttemptUtc < DATEADD(MINUTE, -POWER(2, l.RelinkAttempts), SYSUTCDATETIME())))
+           OR (@NewFrom IS NOT NULL AND ISJSON(l.Windows) = 1
+               AND EXISTS (SELECT 1
+                           FROM OPENJSON(l.Windows) WITH (FromUtc DATETIME2(3) N'$.fromUtc', ToUtc DATETIME2(3) N'$.toUtc') AS w
+                           WHERE w.FromUtc <= @NewTo AND w.ToUtc >= @NewFrom
+                             AND EXISTS (SELECT 1 FROM #Compared AS n
+                                         WHERE n.Outcome = 'New' AND n.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc)));
 
         DROP TABLE IF EXISTS #Linked;
         CREATE TABLE #Linked (LoggerKey NVARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL, FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
-        DECLARE @Item INT, @Report NVARCHAR(50);
-        DECLARE relink CURSOR LOCAL FAST_FORWARD FOR SELECT OrderDetailsItemId, MbaReportNumber FROM @RelinkItems;
+        DECLARE @Item INT, @Report NVARCHAR(50), @SentBy INT, @Frozen BIT, @Replace BIT;
+        DECLARE relink CURSOR LOCAL FAST_FORWARD FOR SELECT OrderDetailsItemId, MbaReportNumber, RequestedBy, Frozen FROM @RelinkItems;
         OPEN relink;
-        FETCH NEXT FROM relink INTO @Item, @Report;
+        FETCH NEXT FROM relink INTO @Item, @Report, @SentBy, @Frozen;
         WHILE @@FETCH_STATUS = 0
         BEGIN
             BEGIN TRY
                 TRUNCATE TABLE #Linked;
+                /* added to the Send's frozen windows, as the user who sent the report (review of #131) */
+                SET @Replace = CASE WHEN @Frozen = 1 THEN 0 ELSE 1 END;
                 EXEC dbo.RefreshCalibrationReportSampleRanges @OrderDetailsItemId = @Item, @MbaReportNumber = @Report,
-                     @UserId = @UserId, @Apply = 1;
+                     @UserId = @SentBy, @Apply = 1, @Replace = @Replace;
                 SET @Relinked += 1;
             END TRY
             BEGIN CATCH
@@ -219,10 +219,12 @@ BEGIN
                    caller's transaction a rollback would take the caller's work with it: the error goes to the caller. */
                 IF @TranCountAtStart > 0 THROW;
                 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-                UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 1 WHERE OrderDetailsItemId = @Item;
+                UPDATE dbo.CalibrationReportSampleLinks
+                SET NeedsRelink = 1, RelinkAttempts = RelinkAttempts + 1, LastRelinkAttemptUtc = SYSUTCDATETIME()
+                WHERE OrderDetailsItemId = @Item;
                 SET @RelinkFailed += 1;
             END CATCH
-            FETCH NEXT FROM relink INTO @Item, @Report;
+            FETCH NEXT FROM relink INTO @Item, @Report, @SentBy, @Frozen;
         END
         CLOSE relink;
         DEALLOCATE relink;
