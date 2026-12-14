@@ -24,10 +24,10 @@ namespace Maba.VCT.CommServer.Core
     /// HydraBL_Settings.json values untouched. Nothing is written back to disk — the override is
     /// in-memory for the running process only.
     /// </para>
-    /// Connection note: outbound device links are serial/GPIB only (see <c>Tunnel</c>). Masters whose
-    /// DB protocol is IP/LAN (host:port) cannot be dialed by the current com layer; that is logged and
-    /// the serial/GPIB tunnel from VCT.json is kept. See <see cref="CalibratorLoggerSettingsFromDb"/>
-    /// for the serial COM/baud side.
+    /// Connection note: this class does not open links. Serial/GPIB masters use the tunnel from VCT.json;
+    /// network (IP) loggers are dialled from their MeasurementDevices.IP address by
+    /// <see cref="CalibratorLoggerSettingsFromDb"/> (ApplyNetworkLoggers, MBA-1071), which also sets the
+    /// serial COM/baud side. Any other protocol is logged and the VCT.json tunnel is kept.
     /// </summary>
     public static class CalibratorDeviceConfigFromDb
     {

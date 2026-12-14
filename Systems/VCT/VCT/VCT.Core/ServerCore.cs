@@ -1133,7 +1133,10 @@ namespace Maba.VCT.Core
                 TimerRediscover.AutoReset = true;
                 TimerRediscover.Start();
                 Libs.Trace.Tracer.Info(
-                    $"[STARTUP] Rediscovery timer started (every {CurrentServerSettings.RediscoverIntervalSeconds}s) - an instrument plugged in later will be picked up without a restart.");
+                    $"[STARTUP] Rediscovery timer started (every {CurrentServerSettings.RediscoverIntervalSeconds}s) - "
+                    + (CurrentServerSettings.AutoDiscoverTransports
+                        ? "an instrument plugged in later will be picked up without a restart."
+                        : "network instruments only (discovery is off): they are connected and reconnected; a newly plugged serial/USB instrument still needs a restart."));
             }
             else
             {

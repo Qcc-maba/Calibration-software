@@ -121,6 +121,20 @@ namespace Maba.VCT.Core.Tests
             StringAssert.Contains(logged[0], "COM1");
         }
 
+        [TestMethod]
+        public void AVctJsonTunnelNamedLikeADatabaseOneIsKept()
+        {
+            // review of #129: database tunnels are recognised by the object, not by the user-editable name
+            var handWritten = new Tunnel { Name = "DB logger bench", TcpClientAddress = "10.3.3.99", TcpClientPort = 5025 };
+
+            var result = DatabaseTunnels.Replace(new[] { Listener(), handWritten }, new[] { L("31-83", "10.3.3.43:3490") });
+
+            CollectionAssert.AreEqual(new[] { "TCP", "DB logger bench", "DB 31-83" }, result.Select(t => t.Name).ToList());
+            Assert.IsFalse(DatabaseTunnels.IsFromDatabase(handWritten));
+            Assert.IsTrue(DatabaseTunnels.IsFromDatabase(result[2]));
+            CollectionAssert.AreEqual(new[] { "TCP", "DB logger bench" }, DatabaseTunnels.Replace(result, null).Select(t => t.Name).ToList());
+        }
+
         #endregion
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Maba.VCT.ComLayer;
 
 namespace Maba.VCT.Core.Settings
@@ -11,12 +12,16 @@ namespace Maba.VCT.Core.Settings
     /// hand-written tunnel in VCT.json. The ComServer reads the network loggers the signed-in calibrator owns and
     /// hands them here; the rediscovery pass then dials them like any configured network instrument (MBA-1058).
     ///
-    /// These tunnels live in memory only. They are recognised by their name, "DB " + MABA number, so that the next
-    /// load (another calibrator signs in) can replace them without touching the tunnels from VCT.json.
+    /// These tunnels live in memory only. They are named "DB " + MABA number for the log, but recognised by the object
+    /// itself (the ones <see cref="Replace"/> made), so that the next load can replace them without touching the
+    /// tunnels from VCT.json - even one whose hand-written name happens to start with "DB ".
     /// </summary>
     public static class DatabaseTunnels
     {
         public const string NamePrefix = "DB ";
+
+        // the tunnels Replace made; weak, so a tunnel dropped by a later load is not kept alive here
+        private static readonly ConditionalWeakTable<Tunnel, object> Made = new ConditionalWeakTable<Tunnel, object>();
 
         /// <summary>The logger's address as stored in MeasurementDevices.IP: "host:port", e.g. "10.3.3.43:3490".</summary>
         public static bool TryParseEndpoint(string value, out string host, out int port)
@@ -43,7 +48,7 @@ namespace Maba.VCT.Core.Settings
 
         public static bool IsFromDatabase(Tunnel t)
         {
-            return t?.Name != null && t.Name.StartsWith(NamePrefix, StringComparison.Ordinal);
+            return t != null && Made.TryGetValue(t, out _);
         }
 
         /// <summary>
@@ -74,6 +79,7 @@ namespace Maba.VCT.Core.Settings
                     continue;
                 }
 
+                Made.Add(t, null);
                 result.Add(t);
             }
 

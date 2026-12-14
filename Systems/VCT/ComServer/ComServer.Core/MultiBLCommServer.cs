@@ -17,6 +17,10 @@ namespace Maba.VCT.CommServer.Core
 
         private CommonBL.IBLCore[] _BlCores = null;
 
+        // MBA-1071: re-reads the signed-in calibrator's network loggers, see StartNetworkLoggerRefresh
+        private System.Threading.Timer _networkLoggerRefresh;
+        private int _networkLoggerRefreshRunning;
+
         #endregion
 
         #region properties
@@ -75,6 +79,7 @@ namespace Maba.VCT.CommServer.Core
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
                 }
             };
+            StartNetworkLoggerRefresh();
 
             // Override the per-family measurement config (scan rate / interval / channels) with what
             // the coordinator saved for this station's masters (dbo.AssignMeasurmentDevicesToCalibrator).
@@ -211,8 +216,45 @@ namespace Maba.VCT.CommServer.Core
             VCTServer?.EnableHardwareIdentification();
         }
 
+        /// <summary>
+        /// MBA-1071 (review of #129): the calibrator usually signs in first and saves a logger's setup in the app
+        /// afterwards, and a save sends the station nothing. So the network-logger list is re-read every rediscovery
+        /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
+        /// One small query per interval; quiet unless the list changes.
+        /// </summary>
+        private void StartNetworkLoggerRefresh()
+        {
+            var seconds = this.Settings4VCTServer?.RediscoverIntervalSeconds ?? 0;
+            if (seconds <= 0)
+            {
+                VCT.Libs.Trace.Tracer.Info("[DB->HW] Rediscovery is off; network loggers are read only at startup and sign-in.");
+                return;
+            }
+
+            var period = TimeSpan.FromSeconds(seconds);
+            _networkLoggerRefresh = new System.Threading.Timer(_ =>
+            {
+                if (System.Threading.Interlocked.Exchange(ref _networkLoggerRefreshRunning, 1) == 1) return;
+                try
+                {
+                    CalibratorLoggerSettingsFromDb.RefreshNetworkLoggers(this.Settings4VCTServer);
+                }
+                catch (Exception ex)
+                {
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Network logger refresh failed: {0}", ex.Message);
+                }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _networkLoggerRefreshRunning, 0);
+                }
+            }, null, period, period);
+        }
+
         public void Stop()
         {
+            _networkLoggerRefresh?.Dispose();
+            _networkLoggerRefresh = null;
+
             if (_BlCores != null)
             {
                 foreach (var item in _BlCores)

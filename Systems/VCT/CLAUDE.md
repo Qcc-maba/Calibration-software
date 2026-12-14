@@ -363,7 +363,8 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
 - **A network logger's `Connection` must be `IP`.** The app's logger setup only knows `COM` and `IP`
   and opens anything else as COM, falls back to `COM1`, and a save writes `IP = 'COM1'` over the
   address (`dbo.AssignMeasurmentDevicesToCalibrator` writes `IP` and `Connection` as saved). All 16
-  were set to `IP` on 2026-12-14 by `database/data/Set-NetworkLoggerConnection.sql`; a lost address
+  were set to `IP` on 2026-12-14, on STAGE and PROD, by `database/data/Set-NetworkLoggerConnection.sql`
+  (PR #128); a lost address
   comes back by re-running `Set-NetworkLoggerIPs.sql`.
 - **`IP` also holds COM ports** (`COM1`, `COM7`) on some rows, although a `Connection` column exists.
   Do not assume an `IP` value is an address.
@@ -371,13 +372,20 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
   (MBA-1071). `CalibratorLoggerSettingsFromDb.ApplyNetworkLoggers` reads the loggers with `Connection`
   `IP` whose sensor relations the signed-in calibrator was the last to save
   (`SensorToLoggerRelation.UpdateUserID`, last save wins since MBA-1056) and adds one in-memory tunnel
-  per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`). It runs at startup (App.config
-  email) and again on every sign-in, replacing the previous calibrator's `DB` tunnels; the rediscovery
-  pass dials them within `RediscoverIntervalSeconds`, so that timer now always runs. They are never
+  per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not the
+  name). It runs at startup (App.config email), again on every sign-in, replacing the previous
+  calibrator's `DB` tunnels, and every `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless
+  the list changes), because a logger saved in the app after sign-in sends the station nothing. The
+  rediscovery pass dials them, so that timer now always runs; with `RediscoverIntervalSeconds` 0 the list
+  is read only at startup and sign-in. If the list cannot be read at a sign-in, the previous calibrator's
+  tunnels are dropped (not kept for the new one) and the refresh retries; a failed refresh for the same
+  calibrator keeps the list. `SkipCalibratorLoggerFromDatabase` turns this off together with the serial
+  override. They are never
   written to `VCT.json`. **Assumption, asked of Nofar on MBA-1071 (Jira comment 38923):** one calibrator per
   station - a calibrator signed in on two stations makes both dial the same loggers, and a colleague's
   save moves a logger to their station. Relations with no owner (pre-MBA-902) are not dialled, so a
-  logger is dialled only after someone saves its setup in the app. A link already open to a logger that
+  logger is dialled only after someone saves its setup in the app (within one refresh interval, about
+  30 s, plus one rediscovery pass). A link already open to a logger that
   is no longer this calibrator's stays open until it drops or the server restarts. A hand-written
   `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
   twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83

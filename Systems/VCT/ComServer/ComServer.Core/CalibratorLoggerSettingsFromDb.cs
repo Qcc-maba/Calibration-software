@@ -107,11 +107,19 @@ WHERE md.IsDeleted = 0
   AND NULLIF(LTRIM(RTRIM(md.IP)), '') IS NOT NULL
 ORDER BY md.MabaID;";
 
+        /*  MBA-1071: the network-logger list is loaded at sign-in and re-read on a timer (RefreshNetworkLoggers), from
+            two threads, so it is guarded. networkLoadedFor is the calibrator whose loggers settings.Tunnels holds now
+            (null = none loaded); networkLoadFailing keeps a database outage from logging on every refresh. */
+        private static readonly object NetworkLock = new object();
+        private static string networkLoadedFor;
+        private static bool networkLoadFailing;
+
         /// <summary>
         /// MBA-1071: replaces the in-memory "DB ..." network tunnels with this calibrator's network loggers. The
         /// rediscovery pass dials every configured network tunnel that has no link yet, so the loggers are connected
-        /// within one pass - at startup, or after the calibrator signs in. A link already open to a logger that is no
-        /// longer this calibrator's (another one signed in) stays open until it drops or the server restarts.
+        /// within one pass - at startup, after the calibrator signs in, or after they save a logger in the app (the
+        /// refresh timer). A link already open to a logger that is no longer this calibrator's stays open until it
+        /// drops or the server restarts. Logs only when the list or the calibrator changed.
         /// </summary>
         private static void ApplyNetworkLoggers(SqlConnection conn, string email, VCTSettings settings)
         {
@@ -128,24 +136,122 @@ ORDER BY md.MabaID;";
                 }
             }
 
-            var before = (settings.Tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase).Select(t => t.Name).ToList();
-            settings.Tunnels = DatabaseTunnels.Replace(
-                settings.Tunnels, loggers, msg => VCT.Libs.Trace.Tracer.Info("[DB->HW] Network {0}.", msg));
-            var after = settings.Tunnels.Where(DatabaseTunnels.IsFromDatabase).ToList();
-
-            VCT.Libs.Trace.Tracer.Info(
-                "[DB->HW] Network loggers for {0}: {1}",
-                email,
-                after.Count == 0
-                    ? "none"
-                    : string.Join(", ", after.Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)));
-
-            var dropped = before.Except(after.Select(t => t.Name)).ToList();
-            if (dropped.Count > 0)
+            lock (NetworkLock)
             {
+                var sameCalibrator = string.Equals(networkLoadedFor, email, StringComparison.OrdinalIgnoreCase);
+                var before = DescribeNetworkLoggers(settings.Tunnels);
+                var skipped = new List<string>();
+                var replaced = DatabaseTunnels.Replace(settings.Tunnels, loggers, skipped.Add);
+                var after = DescribeNetworkLoggers(replaced);
+
+                var wasFailing = networkLoadFailing;
+                networkLoadFailing = false;
+                if (sameCalibrator && before.SequenceEqual(after))
+                {
+                    if (wasFailing)
+                    {
+                        VCT.Libs.Trace.Tracer.Info("[DB->HW] Network loggers for {0} read again; unchanged.", email);
+                    }
+                    return; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
+                }
+
+                settings.Tunnels = replaced;
+                networkLoadedFor = email;
+
+                foreach (var msg in skipped)
+                {
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Network {0}.", msg);
+                }
+
                 VCT.Libs.Trace.Tracer.Info(
-                    "[DB->HW] No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
-                    string.Join(", ", dropped.Select(n => n.Substring(DatabaseTunnels.NamePrefix.Length))));
+                    "[DB->HW] Network loggers for {0}: {1}", email, after.Count == 0 ? "none" : string.Join(", ", after));
+
+                var dropped = before.Select(MabaIdOf).Except(after.Select(MabaIdOf)).ToList();
+                if (dropped.Count > 0)
+                {
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
+                        string.Join(", ", dropped));
+                }
+            }
+        }
+
+        /// <summary>
+        /// MBA-1071 (review of #129): the network loggers could not be read for <paramref name="email"/>. If the
+        /// tunnels belong to another calibrator (a sign-in whose load failed) they are dropped, so this station does
+        /// not keep dialling, and holding, a colleague's single-client logger; the refresh timer retries. If they are
+        /// this calibrator's own (a database blip on a refresh) they are kept.
+        /// </summary>
+        private static void OnNetworkLoadFailed(VCTSettings settings, string email, string reason)
+        {
+            lock (NetworkLock)
+            {
+                var current = DescribeNetworkLoggers(settings.Tunnels);
+                var ownedByOther = current.Count > 0
+                    && !string.Equals(networkLoadedFor, email, StringComparison.OrdinalIgnoreCase);
+                if (ownedByOther)
+                {
+                    settings.Tunnels = DatabaseTunnels.Replace(settings.Tunnels, null);
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
+                        email ?? "(nobody signed in)", reason, networkLoadedFor, string.Join(", ", current.Select(MabaIdOf)));
+                    networkLoadedFor = null;
+                }
+                else if (!networkLoadFailing)
+                {
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] Could not read the network loggers for {0} ({1}); {2}. Retrying on the next refresh.",
+                        email ?? "(nobody signed in)", reason, current.Count == 0 ? "none dialled" : "keeping " + string.Join(", ", current.Select(MabaIdOf)));
+                }
+
+                networkLoadFailing = true;
+            }
+        }
+
+        /// <summary>"MABA-no host:port" for each database tunnel, in order.</summary>
+        private static List<string> DescribeNetworkLoggers(Tunnel[] tunnels)
+        {
+            return (tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase)
+                .Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)
+                .ToList();
+        }
+
+        private static string MabaIdOf(string described)
+        {
+            var space = described.IndexOf(' ');
+            return space < 0 ? described : described.Substring(0, space);
+        }
+
+        /// <summary>
+        /// MBA-1071 (review of #129): re-reads the signed-in calibrator's network loggers. Called on a timer by the
+        /// ComServer, so a logger the calibrator saves in the app after signing in is dialled without a restart or a
+        /// new sign-in. Quiet unless the list changes. Serial settings are not touched.
+        /// </summary>
+        public static void RefreshNetworkLoggers(VCTSettings settings)
+        {
+            if (settings == null || IsExplicitlyDisabled())
+            {
+                return;
+            }
+
+            var email = GetCalibratorEmail();
+            var cs = GetConnectionString();
+            if (string.IsNullOrEmpty(email) || string.IsNullOrEmpty(cs))
+            {
+                return;
+            }
+
+            try
+            {
+                using (var conn = new SqlConnection(cs))
+                {
+                    conn.Open();
+                    ApplyNetworkLoggers(conn, email, settings);
+                }
+            }
+            catch (Exception ex)
+            {
+                OnNetworkLoadFailed(settings, email, ex.Message);
             }
         }
 
@@ -162,7 +268,8 @@ ORDER BY md.MabaID;";
 
             if (IsExplicitlyDisabled())
             {
-                VCT.Libs.Trace.Tracer.Info("[DB->HW] SkipCalibratorLoggerFromDatabase is set; using VCT.json serial settings only.");
+                VCT.Libs.Trace.Tracer.Info("[DB->HW] SkipCalibratorLoggerFromDatabase is set; using VCT.json only "
+                    + "(serial settings from VCT.json, no network loggers from the database).");
                 return;
             }
 
@@ -170,16 +277,18 @@ ORDER BY md.MabaID;";
             if (string.IsNullOrEmpty(email))
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No CalibratorUserEmail (appSettings or CALIBRATOR_USER_EMAIL); serial from VCT.json only.");
-                return;
+                return; // only before anyone signs in: CalibratorSession never goes back to no e-mail, so nothing to drop
             }
 
             var cs = GetConnectionString();
             if (string.IsNullOrEmpty(cs))
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No SQL connection string; cannot load calibrator loggers.");
+                OnNetworkLoadFailed(settings, email, "no SQL connection string");
                 return;
             }
 
+            var networkHandled = false;
             try
             {
                 using (var conn = new SqlConnection(cs))
@@ -193,8 +302,9 @@ ORDER BY md.MabaID;";
                     catch (Exception ex)
                     {
                         // the serial part below must still run
-                        VCT.Libs.Trace.Tracer.Info("[DB->HW] Failed to load network loggers for {0}: {1}", email, ex.Message);
+                        OnNetworkLoadFailed(settings, email, ex.Message);
                     }
+                    networkHandled = true;
 
                     if (settings.Tunnels == null || settings.Tunnels.Length == 0)
                     {
@@ -281,6 +391,10 @@ ORDER BY md.MabaID;";
             }
             catch (Exception ex)
             {
+                if (!networkHandled)
+                {
+                    OnNetworkLoadFailed(settings, email, ex.Message); // the database could not be opened
+                }
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] Failed to load/apply calibrator logger settings: {0}", ex.Message);
             }
         }
