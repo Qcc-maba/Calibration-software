@@ -200,6 +200,35 @@ namespace Maba.VCT.Core.Journal
             return false;
         }
 
+        /// <summary>
+        /// MBA-1012 6a: <paramref name="rows"/> (sample rows of <paramref name="sessionId"/>, in seq order) as the
+        /// scans copied to the database, built with this feed's builder - it holds every event of the open
+        /// session, so each row gets the certificate, clock offset and labels of its own seq. Null when the
+        /// builder is not that session's yet (another session is open, or its files are still being read): ask
+        /// again shortly. A row that cannot be read is left out.
+        /// </summary>
+        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone)
+        {
+            var scans = new List<SampleScan>(rows.Count);
+            var lastUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            lock (_lock)
+            {
+                if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
+                foreach (var row in rows)
+                {
+                    try
+                    {
+                        if (_builder.TryBuildSample(row, zone, lastUtc, out var scan)) scans.Add(scan);
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal feed] sample row {0} not built: {1}", row?.First, ex.Message);
+                    }
+                }
+            }
+            return scans;
+        }
+
         /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
         private JournalReadingBuilder Load(out long upTo, out string sessionId)
         {

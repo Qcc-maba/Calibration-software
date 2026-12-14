@@ -789,6 +789,48 @@ namespace Maba.VCT.Core.Journal
             return result;
         }
 
+        /// <summary>
+        /// MBA-1012 6a: the open session's sample rows with seq greater than <paramref name="afterSeq"/>, oldest
+        /// first, read from the samples file only (checksum removed, as <see cref="ParseLine"/> gives them). At
+        /// most <paramref name="limit"/> rows and about <paramref name="maxChars"/> characters of them (always at
+        /// least one); <paramref name="more"/> says whether more follow, from <paramref name="lastSeq"/> (the last
+        /// seq returned, or <paramref name="afterSeq"/> when none were). Capped at the last seq written when the
+        /// call began, as <see cref="ReadSince(long)"/>.
+        /// </summary>
+        public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
+            out string sessionId, out bool more, out long lastSeq)
+        {
+            string dir;
+            long cap;
+            lock (_lock)
+            {
+                dir = _sessionDir;
+                cap = _state?.LastSeq ?? 0;
+                sessionId = _state?.SessionId;
+            }
+            more = false;
+            lastSeq = afterSeq;
+            var result = new List<JArray>();
+            if (dir == null) return result;
+
+            int chars = 0;
+            foreach (var line in ReadVerifiedLines(Path.Combine(dir, SamplesFile), out _))
+            {
+                long seq = SeqOf(line.Value);
+                if (seq <= afterSeq || seq > cap) continue;
+                if (result.Count >= limit || (result.Count > 0 && chars + line.Value.Length > maxChars))
+                {
+                    more = true;
+                    break;
+                }
+                if (!(ParseLine(line.Value) is JArray row)) continue;
+                result.Add(row);
+                chars += line.Value.Length;
+                lastSeq = seq;
+            }
+            return result;
+        }
+
         #endregion
 
         #region Writing

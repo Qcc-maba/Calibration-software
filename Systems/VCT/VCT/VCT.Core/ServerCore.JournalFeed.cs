@@ -85,6 +85,11 @@ namespace Maba.VCT.Core
                     SendEvents(client, message);
                     return;
                 }
+                if (string.Equals(op, "GetSamples", StringComparison.OrdinalIgnoreCase))
+                {
+                    SendSamples(client, message);
+                    return;
+                }
                 Libs.Trace.Tracer.Info("[WS RX] #{0} unknown envelope op '{1}'", client.SN, op);
                 Reply(client, new JObject { ["op"] = "Error", ["error"] = "unknown op", ["for"] = op });
             }
@@ -382,6 +387,90 @@ namespace Maba.VCT.Core
                 ["journal"] = true,
                 ["session"] = sessionId,
                 ["events"] = events,
+                ["more"] = more,
+                ["lastSeq"] = lastSeq,
+                ["restarted"] = restarted,
+            });
+        }
+
+        /// <summary>Most scans one GetSamples answer carries, and the default.</summary>
+        internal const int MaxSamplesPerAnswer = 2000;
+        internal const int DefaultSamplesPerAnswer = 500;
+        /// <summary>About how much journal text one GetSamples answer is built from; the answer is about twice that.</summary>
+        internal const int MaxSamplesAnswerChars = 512 * 1024;
+
+        /// <summary>The station's time zone, for the samples' UTC (tests set another).</summary>
+        internal TimeZoneInfo StationZone { get; set; } = TimeZoneInfo.Local;
+
+        /// <summary>
+        /// MBA-1012 6a: <c>{"op":"GetSamples","fromSeq":N,"limit":N,"session":"..."}</c> - the open session's scans
+        /// after seq N (absent: from its start), oldest first, ready to copy to the database: every channel of the
+        /// scan with its raw value, corrected value (null when there is none), flag, sensor and units, and the
+        /// scan's station time and UTC. Answered
+        /// <c>{"op":"Samples","journal":true,"session","scans":[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}],"more","lastSeq","restarted"}</c>,
+        /// paged as GetEvents (a page naming a session that is no longer open gets the open one from its start,
+        /// with <c>restarted</c>). <c>busy</c> true: the session's files are still being read - ask again shortly.
+        /// </summary>
+        private void SendSamples(WebSocketDeviceHost client, JObject message)
+        {
+            var journal = MainEventsBus?.Journal;
+            var feed = _journalFeed;
+            if (journal == null || feed == null)
+            {
+                Reply(client, new JObject { ["op"] = "Samples", ["journal"] = false });
+                return;
+            }
+
+            long fromSeq = 0;
+            var from = message["fromSeq"];
+            if (from != null && (from.Type == JTokenType.Integer || from.Type == JTokenType.Float)) fromSeq = Math.Max(0, (long)from);
+            int limit = DefaultSamplesPerAnswer;
+            var limitToken = message["limit"];
+            if (limitToken != null && limitToken.Type == JTokenType.Integer) limit = (int)Math.Max(1, Math.Min(MaxSamplesPerAnswer, (long)limitToken));
+            var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
+
+            var rows = journal.ReadSamples(fromSeq, limit, MaxSamplesAnswerChars, out var sessionId, out var more, out var lastSeq);
+            bool restarted = false;
+            if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
+            {
+                restarted = true;
+                rows = journal.ReadSamples(0, limit, MaxSamplesAnswerChars, out sessionId, out more, out lastSeq);
+            }
+
+            var scans = sessionId == null ? new List<Journal.SampleScan>() : feed.BuildSamples(sessionId, rows, StationZone);
+            if (scans == null)
+            {
+                Reply(client, new JObject { ["op"] = "Samples", ["journal"] = true, ["busy"] = true, ["session"] = sessionId });
+                return;
+            }
+
+            var items = new JArray();
+            foreach (var scan in scans)
+            {
+                items.Add(new JObject
+                {
+                    ["seq"] = scan.Seq,
+                    ["logger"] = scan.LoggerKey,
+                    ["serial"] = scan.Serial,
+                    ["time"] = scan.Time.ToString("yyyy-MM-dd'T'HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                    ["utc"] = scan.TimeUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                    ["channels"] = new JArray(scan.Channels.Select(c => new JObject
+                    {
+                        ["ch"] = c.Channel,
+                        ["sensor"] = c.Sensor,
+                        ["raw"] = c.Raw,
+                        ["value"] = c.Value,
+                        ["units"] = c.Units,
+                        ["flag"] = c.Flag,
+                    })),
+                });
+            }
+            Reply(client, new JObject
+            {
+                ["op"] = "Samples",
+                ["journal"] = true,
+                ["session"] = sessionId,
+                ["scans"] = items,
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,
                 ["restarted"] = restarted,

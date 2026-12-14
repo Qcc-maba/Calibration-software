@@ -34,6 +34,39 @@ namespace Maba.VCT.Core.Journal
     }
 
     /// <summary>
+    /// MBA-1012 6a: one scan as it is copied to the database - every channel of the scan's configuration,
+    /// including the ones the graph leaves out (no reading, or no certificate to correct it with).
+    /// </summary>
+    public sealed class SampleScan
+    {
+        public long Seq;
+        public string SessionId;
+        /// <summary>The logger's MABA id when the session knows it, else its serial: the database's logger key.</summary>
+        public string LoggerKey;
+        public string Serial;
+        /// <summary>The scan's time on the station clock (as the live path shows it).</summary>
+        public DateTime Time;
+        /// <summary>The same instant in UTC.</summary>
+        public DateTime TimeUtc;
+        public List<SampleChannel> Channels = new List<SampleChannel>();
+    }
+
+    /// <summary>One channel of a <see cref="SampleScan"/>.</summary>
+    public sealed class SampleChannel
+    {
+        public int Channel;
+        /// <summary>The sensor VCT programmed on the channel (its certificate corrects the value), else the browser's label.</summary>
+        public string Sensor;
+        /// <summary>As read; null with a flag.</summary>
+        public double? Raw;
+        /// <summary>Corrected as the live path corrects it; null when there is no reading or nothing to correct it with.</summary>
+        public double? Value;
+        public string Units;
+        /// <summary>"D" disconnected, "M" missing from the reply, as journaled; null for a reading.</summary>
+        public string Flag;
+    }
+
+    /// <summary>
     /// MBA-1012: turns a journal sample row back into the reading the live path broadcast - the
     /// channels, each value corrected with the certificate the journal recorded for its sensor at that
     /// seq, and the time on the PC clock from the logger's clock offset in that epoch. Same arithmetic
@@ -308,6 +341,105 @@ namespace Maba.VCT.Core.Journal
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// MBA-1012 6a: the scan a sample row stands for, every channel of its configuration with its raw value,
+        /// corrected value (as <see cref="TryBuild"/> corrects it), flag, sensor and units. False only when the
+        /// row cannot be read at all: an unknown configuration or a time that cannot be worked out.
+        /// <para>
+        /// UTC: the station time through <paramref name="zone"/>. A time in the hour that repeats when the clocks
+        /// go back is the first pass unless that is not later than <paramref name="lastUtcByLogger"/>'s time for
+        /// the same logger (rows come in seq order, so the second pass follows the first); the caller keeps that
+        /// map across the rows of one answer.
+        /// </para>
+        /// </summary>
+        public bool TryBuildSample(JArray row, TimeZoneInfo zone, IDictionary<string, DateTime> lastUtcByLogger, out SampleScan scan)
+        {
+            scan = null;
+            if (row == null || row.Count < 8) return false;
+
+            long seq = (long)row[0];
+            int loggerRef = (int)row[1];
+            long epoch = (long)row[2];
+            int configVer = (int)row[5];
+            var raw = row[6] as JArray;
+            if (raw == null || !_configs.TryGetValue(configVer, out var config)) return false;
+            var channels = config["channels"] as JArray;
+            if (channels == null) return false;
+            var family = (string)config["family"];
+            if (!TryTime(seq, loggerRef, epoch, row[3], row[4], out var time)) return false;
+
+            _loggers.TryGetValue(loggerRef, out var logger);
+            var loggerKey = !string.IsNullOrWhiteSpace(logger?.MabaId) ? logger.MabaId
+                : !string.IsNullOrWhiteSpace(logger?.Serial) ? logger.Serial
+                : "ref-" + loggerRef.ToString(CultureInfo.InvariantCulture);
+            var flags = row[7] as JObject;
+            var labels = LabelsAt(logger?.MabaId, seq, time);
+
+            scan = new SampleScan
+            {
+                Seq = seq,
+                SessionId = SessionId,
+                LoggerKey = loggerKey,
+                Serial = logger?.Serial,
+                Time = time,
+                TimeUtc = ToUtc(time, zone, lastUtcByLogger, loggerKey),
+            };
+
+            for (int i = 0; i < channels.Count; i++)
+            {
+                var channelSpec = channels[i] as JObject;
+                if (channelSpec == null) continue;
+                int channel = (int)channelSpec["ch"];
+                string sensor = (string)channelSpec["sensor"];
+                Device.ChannelLabel label = null;
+                labels?.TryGetValue(channel, out label);
+
+                double? value = null;
+                double? rawValue = i < raw.Count && raw[i].Type != JTokenType.Null ? (double)raw[i] : (double?)null;
+                if (rawValue.HasValue && TryCorrect(family, config, sensor, seq, rawValue.Value, out double corrected)) value = corrected;
+                var flag = flags?[channel.ToString(CultureInfo.InvariantCulture)];
+
+                scan.Channels.Add(new SampleChannel
+                {
+                    Channel = channel,
+                    Sensor = !string.IsNullOrWhiteSpace(sensor) ? sensor : label?.DeviceId,
+                    Raw = rawValue,
+                    Value = value,
+                    Units = label?.Units,
+                    Flag = flag?.Type == JTokenType.String ? (string)flag : (rawValue.HasValue ? null : "M"),
+                });
+            }
+            return true;
+        }
+
+        /// <summary>The UTC instant of a station time; see <see cref="TryBuildSample"/> for the repeated hour.</summary>
+        private static DateTime ToUtc(DateTime local, TimeZoneInfo zone, IDictionary<string, DateTime> lastUtcByLogger, string loggerKey)
+        {
+            var unspecified = DateTime.SpecifyKind(local, DateTimeKind.Unspecified);
+            DateTime utc;
+            if (zone.IsAmbiguousTime(unspecified))
+            {
+                // The larger offset is the first pass (summer time), the smaller the second.
+                var offsets = zone.GetAmbiguousTimeOffsets(unspecified).OrderByDescending(o => o).ToArray();
+                utc = DateTime.SpecifyKind(unspecified - offsets[0], DateTimeKind.Utc);
+                if (lastUtcByLogger != null && lastUtcByLogger.TryGetValue(loggerKey, out var last) && utc <= last)
+                {
+                    utc = DateTime.SpecifyKind(unspecified - offsets[offsets.Length - 1], DateTimeKind.Utc);
+                }
+            }
+            else if (zone.IsInvalidTime(unspecified))
+            {
+                // The hour skipped when the clocks go forward cannot be on a station clock; taken as standard time.
+                utc = DateTime.SpecifyKind(unspecified - zone.BaseUtcOffset, DateTimeKind.Utc);
+            }
+            else
+            {
+                utc = TimeZoneInfo.ConvertTimeToUtc(unspecified, zone);
+            }
+            if (lastUtcByLogger != null) lastUtcByLogger[loggerKey] = utc;
+            return utc;
         }
 
         private bool TryCorrect(string family, JObject config, string sensor, long seq, double value, out double corrected)

@@ -134,6 +134,16 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   checked when the logger's first record reaches it (then a re-init). A logger in
   `SessionState.RemovedLoggers` is held stopped instead. `LoggerRemoved` stops a connected logger, found
   by `LastKnownLoggerId` or the session's serial (`RequestStopScanning`, which reads back first).
+- **Samples for the database (6a).** `{"op":"GetSamples","fromSeq":N,"limit":N,"session":"..."}` pages the open
+  session's scans out ready to copy (`SessionJournal.ReadSamples`, samples file only; `JournalFeed.BuildSamples`
+  with the feed's builder, so each row gets the certificate, clock offset and labels of its own seq):
+  `{"op":"Samples", session, scans:[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}], more,
+  lastSeq, restarted}`. Unlike the feed it keeps **every** channel: a flagged one (raw null, flag D/M) and one with
+  no certificate (value null). `logger` is the MABA id the session bound, else the serial. `utc` comes from
+  `ServerCore.StationZone`; in the hour that repeats when the clocks go back, a logger's times are the first pass
+  until one would not be later than its previous scan, then the second (`JournalReadingBuilder.TryBuildSample`).
+  `busy:true` = the feed is still reading the session's files, ask again. The page copies them through
+  `dbo.SaveCalibrationSamples` (database side: `database/procedures/dbo.CalibrationSamples.table.sql`).
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
