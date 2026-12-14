@@ -1,7 +1,8 @@
 /*
     Test - GetOrderDetailsDevices returns each slot once, under its own order line (MBA-920)
-    Run on STAGE with Invoke-CalibratorStageSqlFile.ps1. Read-only: it only EXECs the procedure into a
-    temp table. Anything other than 'PASS' in Result is a failure.
+    Run on STAGE with Invoke-CalibratorStageSqlFile.ps1. T1-T5 only EXEC the procedure into a temp table.
+    T6 sets one line's OrderLineCnt to NULL inside a transaction and rolls it back, so nothing is left
+    written. Anything other than 'PASS' in Result is a failure.
 
     A line gets max(its live items, OrderLineCnt) slots; a slot with no item comes back with
     OrderDetailsItemId NULL. Those rows used to take OrderDetailId, OrderLineCnt and OrdersProductTypeId
@@ -21,9 +22,12 @@
             and no OrderDetailId shared with another work plan (STAGE test data has one: 58)
         T3  a calibrator with two live assignments on one work plan, run as that calibrator
         T4  the most recent work plan where a deleted device ranks inside its line's slots
-        T5  the most recent deleted device, asked for by @OrderDetailsItems as the wizard does: it comes back once
-    Every line must also return at least one row carrying its own line columns (rn used to be partitioned by
-    a NULL item id, so only one item-less line of the plan got them).
+        T5  the most recent deleted device, asked for by @OrderDetailsItems as the wizard does: nothing comes
+            back (decided 2026-12-14, PR #130 review 3: a returned dead row could be saved onto)
+        T6  the most recent line with two or more live devices, its OrderLineCnt set to NULL (STAGE has no
+            such line of its own): every device still comes back (the slot recursion used to stop at one)
+    Every row must also carry its own line's columns: categories and ActualCalibrationDate (they came from
+    r, which a slot after a line's devices, or on all but one item-less line, did not have).
 */
 SET NOCOUNT ON;
 
@@ -39,11 +43,11 @@ CREATE TABLE #Out (Dummy INT NULL);
 EXEC (N'ALTER TABLE #Out ADD ' + @Cols);
 ALTER TABLE #Out DROP COLUMN Dummy;
 
-DECLARE @Plans TABLE (Test NVARCHAR(10), OrderWorkPlanId INT, Email NVARCHAR(255) NULL);
+DECLARE @Plans TABLE (Test NVARCHAR(10), OrderWorkPlanId INT, Email NVARCHAR(255) NULL, NullQtyLine INT NULL);
 
-INSERT @Plans SELECT N'T1', wp.OrderWorkPlanId, NULL FROM dbo.OrderWorkPlans wp WHERE wp.OrderNumber = N'LA26101808';
+INSERT @Plans (Test, OrderWorkPlanId, Email) SELECT N'T1', wp.OrderWorkPlanId, NULL FROM dbo.OrderWorkPlans wp WHERE wp.OrderNumber = N'LA26101808';
 
-INSERT @Plans
+INSERT @Plans (Test, OrderWorkPlanId, Email)
 SELECT TOP 20 N'T2', s.OrderWorkPlanId, NULL
 FROM (
     SELECT od.OrderWorkPlanId,
@@ -60,7 +64,7 @@ WHERE s.LinesWithEmptySlots >= 2 AND s.UncountedLines = 0
                   WHERE od.OrderWorkPlanId = s.OrderWorkPlanId)
 ORDER BY s.OrderWorkPlanId DESC;
 
-INSERT @Plans
+INSERT @Plans (Test, OrderWorkPlanId, Email)
 SELECT TOP 1 N'T3', c.OrderWorkPlanId, u.Email
 FROM dbo.CalibratorsToWorkPlan c
 JOIN dbo.Users u ON u.ID = c.CalibratorId
@@ -71,7 +75,7 @@ GROUP BY c.OrderWorkPlanId, c.CalibratorId, u.Email
 HAVING COUNT(*) > 1
 ORDER BY c.OrderWorkPlanId DESC;
 
-INSERT @Plans
+INSERT @Plans (Test, OrderWorkPlanId, Email)
 SELECT TOP 1 N'T4', od.OrderWorkPlanId, NULL
 FROM dbo.OrderDetails od
 CROSS APPLY (SELECT c = COUNT(*) FROM dbo.OrderDetailsItems i
@@ -83,22 +87,35 @@ WHERE ISNULL(r.IsDeleted, 0) = 1
   AND od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
 ORDER BY od.OrderWorkPlanId DESC;
 
+INSERT @Plans (Test, OrderWorkPlanId, Email, NullQtyLine)
+SELECT TOP 1 N'T6', od.OrderWorkPlanId, NULL, od.OrderDetailId
+FROM dbo.OrderDetails od
+WHERE (SELECT COUNT(*) FROM dbo.OrderDetailsItems i
+       WHERE i.OrderDetailId = od.OrderDetailId AND ISNULL(i.IsDeleted, 0) = 0) >= 2
+  AND od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
+ORDER BY od.OrderWorkPlanId DESC, od.OrderDetailId DESC;
+
 DECLARE @Results TABLE (Test NVARCHAR(10), WorkPlan INT, OrderNumber NVARCHAR(50), Lines INT, RowsReturned INT,
                         Wrong INT, Example NVARCHAR(300), Result NVARCHAR(80));
-DECLARE @Test NVARCHAR(10), @Wp INT, @Email NVARCHAR(255);
+DECLARE @Test NVARCHAR(10), @Wp INT, @Email NVARCHAR(255), @NullQtyLine INT;
 
-DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Test, OrderWorkPlanId, Email FROM @Plans;
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Test, OrderWorkPlanId, Email, NullQtyLine FROM @Plans;
 OPEN c;
-FETCH NEXT FROM c INTO @Test, @Wp, @Email;
+FETCH NEXT FROM c INTO @Test, @Wp, @Email, @NullQtyLine;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     TRUNCATE TABLE #Out;
+    IF @NullQtyLine IS NOT NULL
+    BEGIN
+        BEGIN TRAN;   -- T6: rolled back after its result is recorded
+        UPDATE dbo.OrderDetails SET OrderLineCnt = NULL WHERE OrderDetailId = @NullQtyLine AND OrderWorkPlanId = @Wp;
+    END
     EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @LoggedInUserEmail = @Email',
                        N'@Wp INT, @Email NVARCHAR(255)', @Wp = @Wp, @Email = @Email;
 
     -- What each line of the plan should come back as.
     ;WITH lines AS (
-        SELECT od.OrderDetailId, od.OrderLineCnt, od.OrdersProductTypeId,
+        SELECT od.OrderDetailId, od.OrderLineCnt, od.OrdersProductTypeId, od.MainCategoryId, od.SecondaryCategoryId,
                Slots = CASE WHEN ic.c > ISNULL(od.OrderLineCnt, 0) THEN ic.c ELSE ISNULL(od.OrderLineCnt, 0) END
         FROM dbo.OrderDetails od
         OUTER APPLY (SELECT c = COUNT(*) FROM dbo.OrderDetailsItems i
@@ -106,10 +123,13 @@ BEGIN
         WHERE od.OrderWorkPlanId = @Wp
     ),
     got AS (
-        SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues, SUM(f.HasLineRow) AS LineRows
+        SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues, SUM(f.NoLineCols) AS RowsWithoutLineCols
         FROM (SELECT o.OrderDetailId,
-                     -- ActualCalibrationDate is GETDATE() on every row that carries the line's own columns
-                     HasLineRow = CASE WHEN o.ActualCalibrationDate IS NOT NULL THEN 1 ELSE 0 END,
+                     -- every slot carries its line's categories and an ActualCalibrationDate
+                     NoLineCols = CASE WHEN o.ActualCalibrationDate IS NOT NULL
+                                        AND EXISTS (SELECT o.OrdersMainCategoryId, o.OrdersSecondaryCategoryId
+                                                    INTERSECT SELECT l.MainCategoryId, l.SecondaryCategoryId)
+                                       THEN 0 ELSE 1 END,
                      -- NULL-safe: a line with no product type must still match itself
                      Bad = CASE WHEN EXISTS (SELECT o.OrderLineCnt, o.OrdersProductTypeId
                                              INTERSECT SELECT l.OrderLineCnt, l.OrdersProductTypeId) THEN 0 ELSE 1 END
@@ -129,7 +149,8 @@ BEGIN
                       THEN CONCAT(N'line ', l.OrderDetailId, N': ', ISNULL(g.Rows, 0), N' rows, expected ',
                                   CASE WHEN l.Slots < 1 THEN 1 ELSE l.Slots END)
                     WHEN g.BadValues > 0 THEN CONCAT(N'line ', l.OrderDetailId, N': ', g.BadValues, N' rows with another line''s count or product type')
-                    WHEN g.LineRows = 0 THEN CONCAT(N'line ', l.OrderDetailId, N': no row carries the line''s columns (categories)')
+                    WHEN g.RowsWithoutLineCols > 0 THEN CONCAT(N'line ', l.OrderDetailId, N': ', g.RowsWithoutLineCols,
+                                                               N' rows without the line''s categories / ActualCalibrationDate')
                END AS Problem
         FROM lines l FULL JOIN got g ON g.OrderDetailId = l.OrderDetailId
         UNION ALL
@@ -151,11 +172,13 @@ BEGIN
                 ELSE N'PASS' END
     FROM checks k;
 
-    FETCH NEXT FROM c INTO @Test, @Wp, @Email;
+    IF @@TRANCOUNT > 0 ROLLBACK;   -- T6's NULL count; @Results is a table variable and is kept
+
+    FETCH NEXT FROM c INTO @Test, @Wp, @Email, @NullQtyLine;
 END
 CLOSE c; DEALLOCATE c;
 
--- T5: the wizard asks for one device by id. A device deleted meanwhile must still come back, once.
+-- T5: the wizard asks for one device by id. A device deleted meanwhile returns nothing (decided 2026-12-14).
 DECLARE @DelWp INT, @DelItem INT, @DelLine INT;
 SELECT TOP 1 @DelWp = od.OrderWorkPlanId, @DelItem = i.OrderDetailsItemId, @DelLine = i.OrderDetailId
 FROM dbo.OrderDetailsItems i
@@ -175,17 +198,18 @@ BEGIN
     INSERT @Results
     SELECT N'T5', @DelWp, (SELECT OrderNumber FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @DelWp), NULL,
            (SELECT COUNT(*) FROM #Out),
-           (SELECT COUNT(*) FROM #Out WHERE NOT (OrderDetailsItemId = @DelItem AND OrderDetailId = @DelLine)),
-           CONCAT(N'deleted item ', @DelItem, N' asked for by id'),
-           CASE WHEN (SELECT COUNT(*) FROM #Out) = 1
-                 AND (SELECT COUNT(*) FROM #Out WHERE OrderDetailsItemId = @DelItem AND OrderDetailId = @DelLine) = 1
-                THEN N'PASS' ELSE N'FAIL: the requested deleted device did not come back exactly once' END;
+           (SELECT COUNT(*) FROM #Out),
+           CONCAT(N'deleted item ', @DelItem, N' (line ', @DelLine, N') asked for by id'),
+           CASE WHEN (SELECT COUNT(*) FROM #Out) = 0
+                THEN N'PASS' ELSE N'FAIL: a deleted device came back' END;
 END
 
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T1')
     INSERT @Results (Test, Result) VALUES (N'T1', N'SKIP: LA26101808 is not on this server');
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T2')
     INSERT @Results (Test, Result) VALUES (N'T2', N'SKIP: no work plan with empty slots on two lines');
+IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T6')
+    INSERT @Results (Test, Result) VALUES (N'T6', N'SKIP: no line with two live devices');
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T3')
     INSERT @Results (Test, Result) VALUES (N'T3', N'SKIP: no calibrator with two live assignments on one plan');
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T4')

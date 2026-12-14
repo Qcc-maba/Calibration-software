@@ -63,6 +63,9 @@ SELECT l.*,
        Fit = CASE WHEN l.OrderLineCnt IS NULL THEN N'No quantity'
                   WHEN l.Live > l.OrderLineCnt THEN N'Overflow'
                   ELSE N'Within quantity' END,
+       OverflowLinesInPlan = (SELECT COUNT(*) FROM #Lines o
+                              WHERE o.OrderWorkPlanId = l.OrderWorkPlanId AND o.Live > o.OrderLineCnt
+                                AND o.LineIsDeleted = 0 AND o.LineIsCancelled = 0),
        i.OrderDetailsItemId, i.SerialNumber, i.MbaReportNumber, i.DeviceModel,
        ItemCreatedDate = i.CreatedDate, i.CreatedByUserId
 INTO #Cand
@@ -94,9 +97,7 @@ SELECT
     wp.OrderNumber,
     c.OrderWorkPlanId,
     c.Fit,
-    OverflowLinesInPlan = (SELECT COUNT(*) FROM #Lines o
-                           WHERE o.OrderWorkPlanId = c.OrderWorkPlanId AND o.Live > o.OrderLineCnt
-                             AND o.LineIsDeleted = 0 AND o.LineIsCancelled = 0),
+    c.OverflowLinesInPlan,
     c.OrderDetailId        AS LineId,
     c.PartName             AS LinePart,
     opt.OrdersProductTypeName AS LineProductType,
@@ -120,7 +121,10 @@ FROM #Cand c
 JOIN dbo.OrderWorkPlans wp ON wp.OrderWorkPlanId = c.OrderWorkPlanId
 LEFT JOIN dbo.OrdersProductTypes opt ON opt.OrdersProductTypeId = c.OrdersProductTypeId
 LEFT JOIN dbo.Users u ON u.ID = c.CreatedByUserId
-ORDER BY CASE c.Fit WHEN N'Overflow' THEN 0 WHEN N'Within quantity' THEN 1 ELSE 2 END, OverflowLinesInPlan, c.ItemCreatedDate DESC,
+-- best fit first: within each Fit, orders with exactly one overflowing live line (an Overflow item on a
+-- deleted or cancelled line has OverflowLinesInPlan 0 and must not jump ahead of them)
+ORDER BY CASE c.Fit WHEN N'Overflow' THEN 0 WHEN N'Within quantity' THEN 1 ELSE 2 END,
+         CASE WHEN c.OverflowLinesInPlan = 1 THEN 0 ELSE 1 END, c.OverflowLinesInPlan, c.ItemCreatedDate DESC,
          wp.OrderNumber, c.OrderDetailId, c.OrderDetailsItemId;
 
 -- 3
