@@ -10,6 +10,8 @@
 -- MBA-1038: returns ThermocoupleType.
 -- MBA-920: an empty slot returns its own line's OrderDetailId / OrderLineCnt / OrdersProductTypeId, and
 -- the OrderDetails joins are pinned to the work plan (a line id on two plans multiplied rows).
+-- PR #130 review: deleted devices no longer take slots, the two unused CalibratorsToWorkPlan joins are
+-- removed (two live assignments doubled every row), and a NULL OrderLineCnt no longer stops at one slot.
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -73,7 +75,9 @@ WHERE od.OrderWorkPlanId = @OrderWorkPlanId
 UNION ALL
 SELECT n.cnt +1, od.OrderLineCnt, od.OrderDetailId, od.OrdersProductTypeId, od.OrderWorkPlanId, n.Slots
 FROM numbers as n
-JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = n.OrderDetailId AND od.OrderLineCnt = n.OrderLineCnt
+-- MBA-920: joined on the line only. The OrderLineCnt equality was never true for a NULL count, so such a
+-- line stopped at one slot however many live devices it had; Slots already carries the bound.
+JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = n.OrderDetailId
 WHERE od.OrderWorkPlanId = @OrderWorkPlanId
 AND n.cnt < n.Slots
 )
@@ -132,7 +136,10 @@ ROW_NUMBER() OVER( PARTITION BY odi.OrderDetailId ORDER BY odi.OrderDetailsItemI
  FROM [dbo].[OrderWorkPlans] as wp 
 JOIN  [dbo].[OrderDetails] as od ON od.OrderWorkPlanId = wp.OrderWorkPlanId
 LEFT JOIN [dbo].[Customers] as cust ON wp.CustomerId = cust.CustomerId
-LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId
+-- MBA-920: live devices only. Slots count only live items, but deleted ones were joined and numbered
+-- here too, so a deleted device took a slot (STAGE: 401 lines showed one) and pushed a live device past
+-- the last slot (3 dropped). The procedure does not return IsDeleted, so no screen could tell them apart.
+LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId AND ISNULL(odi.IsDeleted, 0) = 0
 LEFT JOIN [dbo].[OrdersProductTypes] as opt ON od.[OrdersProductTypeId] = opt.[OrdersProductTypeId]
 LEFT JOIN [dbo].[MainCategories] as omc ON od.[MainCategoryId] = omc.ID
 LEFT JOIN [dbo].[SecondaryCategories] as oc ON od.[SecondaryCategoryId] = oc.ID
@@ -141,7 +148,8 @@ LEFT JOIN [dbo].[SpecificationReference] as sr ON odi.[SpecificationReferenceId]
 LEFT JOIN [dbo].[MeasurementDeviceUnits] as mu ON odi.[MeasurementUnitId] = mu.MeasurementDeviceUnitId
 LEFT JOIN [dbo].[Statuses] as scs ON odi.[CalibrationStatusId] = scs.StatusId
 LEFT JOIN [dbo].[Statuses] as stit ON odi.StickerTypeId = stit.StatusId
-LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwp ON ctwp.[OrderWorkPlanId] = wp.[OrderWorkPlanId] AND ctwp.[CalibratorId] = @LoggedInUserId AND ctwp.IsDeleted = 0
+-- MBA-920: the CalibratorsToWorkPlan join that stood here is gone. It fed no column, and a calibrator with
+-- two live assignments on the plan (4 pairs on STAGE) got every row twice, which also shifted rn.
 WHERE wp.[OrderWorkPlanId] = @OrderWorkPlanId
 )
 ,
@@ -277,7 +285,7 @@ LEFT JOIN result as r ON  r.OrderDetailId = n.OrderDetailId and r.rn = n.cnt
 LEFT JOIN mbaGen as g ON g.OrderDetailId = n.OrderDetailId AND g.cnt = n.cnt
 LEFT JOIN [dbo].[OrdersProductTypes] as opt1 ON n.[OrdersProductTypeId] = opt1.[OrdersProductTypeId]
 LEFT JOIN [dbo].[OrdersProductTypes] as opt2 ON r.[OrdersProductTypeId] = opt2.[OrdersProductTypeId]
-LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwp ON ctwp.[OrderWorkPlanId] = COALESCE(r.[OrderWorkPlanId],n.[OrderWorkPlanId]) AND ctwp.[CalibratorId] = @LoggedInUserId AND ctwp.IsDeleted = 0
+-- MBA-920: a CalibratorsToWorkPlan join stood here too; it fed no column and doubled rows (see result).
 LEFT JOIN [dbo].[OrderDetailsItems] as odi ON n.OrderDetailId = odi.OrderDetailId AND odi.[OrderDetailsItemId] = r.[OrderDetailsItemId]
 LEFT JOIN [dbo].[Users] as u ON odi.MainCalibratorId = u.ID
 LEFT JOIN [dbo].[MeasurementDeviceUnits] as smu ON smu.MeasurementDeviceUnitId = odi.[SecondaryMeasurementUnitId] -- MBA-800

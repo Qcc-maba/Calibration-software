@@ -1,5 +1,5 @@
 /*
-    Test - GetOrderDetailsDevices returns each empty slot under its own order line (MBA-920)
+    Test - GetOrderDetailsDevices returns each slot once, under its own order line (MBA-920)
     Run on STAGE with Invoke-CalibratorStageSqlFile.ps1. Read-only: it only EXECs the procedure into a
     temp table. Anything other than 'PASS' in Result is a failure.
 
@@ -8,15 +8,19 @@
     from FIRST_VALUE(...) OVER(PARTITION BY r.OrderDetailId), where r.OrderDetailId is NULL for every
     empty slot, so all of a work plan's empty slots came back as one arbitrary line. LA26101808 on STAGE
     (lines 55 x2, 56, 57 and 58's second slot) returned all five as line 58, and the validator showed
-    five "awaiting device" cards for one line.
+    five "awaiting device" cards for one line. PR #130's review added three more ways to get rows wrong:
+    a deleted device took a slot (and could push a live one out), a calibrator with two live assignments
+    on the plan got every row twice, and a line with a NULL OrderLineCnt stopped at one slot.
 
-    For each work plan checked, per order line of the plan:
-        rows returned for the line         = its slot count
-        OrderLineCnt / OrdersProductTypeId = the line's own
-    and no row names a line that is not on the plan.
+    For each work plan checked:
+        per order line: rows returned = its slot count, with the line's own OrderLineCnt / OrdersProductTypeId
+        no row names a line that is not on the plan
+        every live device of the plan comes back exactly once, and no deleted device comes back
         T1  LA26101808, the order the bug was reported on (SKIP where it does not exist)
         T2  the 20 most recent work plans with empty slots on two or more lines, every line counted (>= 1),
             and no OrderDetailId shared with another work plan (STAGE test data has one: 58)
+        T3  a calibrator with two live assignments on one work plan, run as that calibrator
+        T4  the most recent work plan where a deleted device ranks inside its line's slots
 */
 SET NOCOUNT ON;
 
@@ -32,12 +36,12 @@ CREATE TABLE #Out (Dummy INT NULL);
 EXEC (N'ALTER TABLE #Out ADD ' + @Cols);
 ALTER TABLE #Out DROP COLUMN Dummy;
 
-DECLARE @Plans TABLE (Test NVARCHAR(10), OrderWorkPlanId INT);
+DECLARE @Plans TABLE (Test NVARCHAR(10), OrderWorkPlanId INT, Email NVARCHAR(255) NULL);
 
-INSERT @Plans SELECT N'T1', wp.OrderWorkPlanId FROM dbo.OrderWorkPlans wp WHERE wp.OrderNumber = N'LA26101808';
+INSERT @Plans SELECT N'T1', wp.OrderWorkPlanId, NULL FROM dbo.OrderWorkPlans wp WHERE wp.OrderNumber = N'LA26101808';
 
 INSERT @Plans
-SELECT TOP 20 N'T2', s.OrderWorkPlanId
+SELECT TOP 20 N'T2', s.OrderWorkPlanId, NULL
 FROM (
     SELECT od.OrderWorkPlanId,
            SUM(CASE WHEN ic.c < od.OrderLineCnt THEN 1 ELSE 0 END) AS LinesWithEmptySlots,
@@ -53,17 +57,40 @@ WHERE s.LinesWithEmptySlots >= 2 AND s.UncountedLines = 0
                   WHERE od.OrderWorkPlanId = s.OrderWorkPlanId)
 ORDER BY s.OrderWorkPlanId DESC;
 
+INSERT @Plans
+SELECT TOP 1 N'T3', c.OrderWorkPlanId, u.Email
+FROM dbo.CalibratorsToWorkPlan c
+JOIN dbo.Users u ON u.ID = c.CalibratorId
+WHERE c.IsDeleted = 0 AND u.Email IS NOT NULL
+  AND EXISTS (SELECT 1 FROM dbo.OrderDetails od WHERE od.OrderWorkPlanId = c.OrderWorkPlanId)
+GROUP BY c.OrderWorkPlanId, c.CalibratorId, u.Email
+HAVING COUNT(*) > 1
+ORDER BY c.OrderWorkPlanId DESC;
+
+INSERT @Plans
+SELECT TOP 1 N'T4', od.OrderWorkPlanId, NULL
+FROM dbo.OrderDetails od
+CROSS APPLY (SELECT c = COUNT(*) FROM dbo.OrderDetailsItems i
+             WHERE i.OrderDetailId = od.OrderDetailId AND ISNULL(i.IsDeleted, 0) = 0) lv
+JOIN (SELECT i.OrderDetailId, i.IsDeleted, rn = ROW_NUMBER() OVER (PARTITION BY i.OrderDetailId ORDER BY i.OrderDetailsItemId)
+      FROM dbo.OrderDetailsItems i) r ON r.OrderDetailId = od.OrderDetailId
+WHERE ISNULL(r.IsDeleted, 0) = 1
+  AND r.rn <= CASE WHEN ISNULL(od.OrderLineCnt, 0) > lv.c THEN od.OrderLineCnt ELSE lv.c END
+  AND od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
+ORDER BY od.OrderWorkPlanId DESC;
+
 DECLARE @Results TABLE (Test NVARCHAR(10), WorkPlan INT, OrderNumber NVARCHAR(50), Lines INT, RowsReturned INT,
                         Wrong INT, Example NVARCHAR(300), Result NVARCHAR(80));
-DECLARE @Test NVARCHAR(10), @Wp INT;
+DECLARE @Test NVARCHAR(10), @Wp INT, @Email NVARCHAR(255);
 
-DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Test, OrderWorkPlanId FROM @Plans;
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT Test, OrderWorkPlanId, Email FROM @Plans;
 OPEN c;
-FETCH NEXT FROM c INTO @Test, @Wp;
+FETCH NEXT FROM c INTO @Test, @Wp, @Email;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     TRUNCATE TABLE #Out;
-    EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp', N'@Wp INT', @Wp = @Wp;
+    EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @LoggedInUserEmail = @Email',
+                       N'@Wp INT, @Email NVARCHAR(255)', @Wp = @Wp, @Email = @Email;
 
     -- What each line of the plan should come back as.
     ;WITH lines AS (
@@ -75,19 +102,36 @@ BEGIN
         WHERE od.OrderWorkPlanId = @Wp
     ),
     got AS (
-        SELECT o.OrderDetailId, COUNT(*) AS Rows,
-               SUM(CASE WHEN o.OrderLineCnt = l.OrderLineCnt AND o.OrdersProductTypeId = l.OrdersProductTypeId THEN 0 ELSE 1 END) AS BadValues
-        FROM #Out o LEFT JOIN lines l ON l.OrderDetailId = o.OrderDetailId
-        GROUP BY o.OrderDetailId
+        SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues
+        FROM (SELECT o.OrderDetailId,
+                     -- NULL-safe: a line with no product type must still match itself
+                     Bad = CASE WHEN EXISTS (SELECT o.OrderLineCnt, o.OrdersProductTypeId
+                                             INTERSECT SELECT l.OrderLineCnt, l.OrdersProductTypeId) THEN 0 ELSE 1 END
+              FROM #Out o LEFT JOIN lines l ON l.OrderDetailId = o.OrderDetailId) f
+        GROUP BY f.OrderDetailId
+    ),
+    items AS (   -- every item of the plan's lines, against how often it came back
+        SELECT i.OrderDetailId, i.OrderDetailsItemId, Dead = ISNULL(i.IsDeleted, 0),
+               Returned = (SELECT COUNT(*) FROM #Out o WHERE o.OrderDetailId = i.OrderDetailId
+                                                         AND o.OrderDetailsItemId = i.OrderDetailsItemId)
+        FROM dbo.OrderDetailsItems i
+        WHERE i.OrderDetailId IN (SELECT OrderDetailId FROM lines)
     ),
     checks AS (
-        SELECT COALESCE(l.OrderDetailId, g.OrderDetailId) AS OrderDetailId,
-               CASE WHEN l.OrderDetailId IS NULL THEN CONCAT(N'line ', g.OrderDetailId, N' is not on this plan, ', g.Rows, N' rows')
+        SELECT CASE WHEN l.OrderDetailId IS NULL THEN CONCAT(N'line ', g.OrderDetailId, N' is not on this plan, ', g.Rows, N' rows')
                     WHEN ISNULL(g.Rows, 0) <> CASE WHEN l.Slots < 1 THEN 1 ELSE l.Slots END
-                      THEN CONCAT(N'line ', l.OrderDetailId, N': ', ISNULL(g.Rows, 0), N' rows, expected ', l.Slots)
+                      THEN CONCAT(N'line ', l.OrderDetailId, N': ', ISNULL(g.Rows, 0), N' rows, expected ',
+                                  CASE WHEN l.Slots < 1 THEN 1 ELSE l.Slots END)
                     WHEN g.BadValues > 0 THEN CONCAT(N'line ', l.OrderDetailId, N': ', g.BadValues, N' rows with another line''s count or product type')
                END AS Problem
         FROM lines l FULL JOIN got g ON g.OrderDetailId = l.OrderDetailId
+        UNION ALL
+        SELECT CASE WHEN t.Dead = 0 AND t.Returned <> 1
+                      THEN CONCAT(N'live item ', t.OrderDetailsItemId, N' (line ', t.OrderDetailId, N') returned ', t.Returned, N' times')
+                    WHEN t.Dead = 1 AND t.Returned > 0
+                      THEN CONCAT(N'deleted item ', t.OrderDetailsItemId, N' (line ', t.OrderDetailId, N') returned')
+               END
+        FROM items t
     )
     INSERT @Results
     SELECT @Test, @Wp, (SELECT OrderNumber FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @Wp),
@@ -96,11 +140,11 @@ BEGIN
            COUNT(k.Problem),
            MIN(k.Problem),
            CASE WHEN (SELECT COUNT(*) FROM #Out) = 0 THEN N'FAIL: no rows returned'
-                WHEN COUNT(k.Problem) > 0 THEN N'FAIL: empty slots not under their own line'
+                WHEN COUNT(k.Problem) > 0 THEN N'FAIL: a slot missing, repeated or under another line'
                 ELSE N'PASS' END
     FROM checks k;
 
-    FETCH NEXT FROM c INTO @Test, @Wp;
+    FETCH NEXT FROM c INTO @Test, @Wp, @Email;
 END
 CLOSE c; DEALLOCATE c;
 
@@ -108,6 +152,10 @@ IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T1')
     INSERT @Results (Test, Result) VALUES (N'T1', N'SKIP: LA26101808 is not on this server');
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T2')
     INSERT @Results (Test, Result) VALUES (N'T2', N'SKIP: no work plan with empty slots on two lines');
+IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T3')
+    INSERT @Results (Test, Result) VALUES (N'T3', N'SKIP: no calibrator with two live assignments on one plan');
+IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T4')
+    INSERT @Results (Test, Result) VALUES (N'T4', N'SKIP: no deleted device inside a line''s slots');
 
 DROP TABLE #Out;
 SELECT * FROM @Results ORDER BY Test, WorkPlan;

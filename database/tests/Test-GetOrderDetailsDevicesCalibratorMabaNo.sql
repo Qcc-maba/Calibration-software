@@ -41,6 +41,9 @@ BEGIN
                @Wp = (SELECT MAX(od.OrderWorkPlanId)
                       FROM dbo.OrderDetails od JOIN dbo.OrderDetailsItems i ON i.OrderDetailId = od.OrderDetailId
                       WHERE i.MbaReportNumber LIKE '%/%'
+                        -- MBA-920: the procedure returns live devices only; a plan whose numbered devices
+                        -- are all deleted (STAGE 1922) returned none and failed this case.
+                        AND ISNULL(i.IsDeleted, 0) = 0
                         AND od.OrderWorkPlanId NOT IN (SELECT OrderWorkPlanId FROM dbo.CalibratorsToWorkPlan WHERE CalibratorId = u.ID AND IsDeleted = 0))
         FROM dbo.Users u JOIN dbo.UserRoles r ON r.UserRoleId = u.UserRoleId
         WHERE r.UserRoleName = N'Calibrator' AND ISNULL(u.IsActive, 1) = 1
@@ -52,7 +55,8 @@ BEGIN
         WHERE c.IsDeleted = 0 AND r.UserRoleName = N'Calibrator'
           AND NULLIF(LTRIM(RTRIM(c.OrderDetailsMbaReportNumber)), '') IS NULL
           AND EXISTS (SELECT 1 FROM dbo.OrderDetails od JOIN dbo.OrderDetailsItems i ON i.OrderDetailId = od.OrderDetailId
-                      WHERE od.OrderWorkPlanId = c.OrderWorkPlanId AND NULLIF(i.MbaReportNumber, '') IS NOT NULL)
+                      WHERE od.OrderWorkPlanId = c.OrderWorkPlanId AND NULLIF(i.MbaReportNumber, '') IS NOT NULL
+                        AND ISNULL(i.IsDeleted, 0) = 0)   -- MBA-920: live devices only, as the procedure
           -- STAGE has an OrderDetailId on two work plans (58, May test data); the procedure returns such a
           -- line's rows twice, which would read as a repeated MABA No. PROD has none (2026-10-28).
           AND NOT EXISTS (SELECT 1 FROM dbo.OrderDetails od JOIN dbo.OrderDetails od2 ON od2.OrderDetailId = od.OrderDetailId
