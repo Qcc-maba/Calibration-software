@@ -1,5 +1,5 @@
 /*
-    MBA-1012 6a: dbo.SaveCalibrationSamples and dbo.SaveCalibrationReportSampleRanges.
+    MBA-1012 6a: dbo.SaveCalibrationSamples and dbo.LinkCalibrationReportSamples.
                                                                             Writes and rolls back.
 
     - A dry run inserts nothing and says what it would insert; the real run inserts it.
@@ -7,8 +7,10 @@
       chunk counts once.
     - A stored row sent again with another value is a conflict: counted, listed, and the stored row kept.
     - Malformed input is refused with 51000.
-    - A report's sample ranges are saved as a set (a second save replaces it), each answered with the
-      scans and channel rows the server holds in it; overlapping ranges of one logger are refused.
+    - A device's report is linked to the loggers whose samples carry one of its sensors inside its
+      cycles: one range per logger, answered with the scans and channel rows the server holds in it.
+      Another sensor's samples and samples outside the cycles are not linked; with no cycle left the
+      device's set is cleared.
 
     Run on STAGE:
         Invoke-CalibratorStageSqlFile.ps1 -Path database\tests\Test-CalibrationSamples.sql
@@ -26,23 +28,36 @@ CREATE TABLE #G (LoggerKey NVARCHAR(64), FromUtc DATETIME2(3), ToUtc DATETIME2(3
 
 DECLARE @Email NVARCHAR(255) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email LIKE N'%@%' ORDER BY ID);
 DECLARE @Logger NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
-DECLARE @Item INT = -1012;   /* no real device: the ranges table has no foreign key */
+DECLARE @Other NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
+/* a live order line that already has cycles; the test's cycle goes far in the future */
+DECLARE @Line INT = (SELECT TOP (1) cc.OrderDetailsItemId FROM dbo.CalibrationCycles AS cc
+                     JOIN dbo.OrderDetailsItems AS oi ON oi.OrderDetailsItemId = cc.OrderDetailsItemId
+                     WHERE cc.IsDeleted = 0 ORDER BY cc.OrderDetailsItemId DESC);
+/* a live sensor with a MABA number, for the cycle's measurement point */
+DECLARE @SensorDevice INT, @SensorMaba NVARCHAR(50);
+SELECT TOP (1) @SensorDevice = ID, @SensorMaba = MabaID FROM dbo.MeasurementDevices
+WHERE IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(MabaID)), N'') IS NOT NULL ORDER BY ID;
+DECLARE @T1 DATETIME2(0) = '2099-01-01T09:59:00', @T1End DATETIME2(0) = '2099-01-01T10:00:45';
+DECLARE @Returned TABLE (CycleUid UNIQUEIDENTIFIER);
+DECLARE @U UNIQUEIDENTIFIER = NEWID();
 DECLARE @Error NVARCHAR(400);
 
-IF @Email IS NULL
+IF @Email IS NULL OR @Line IS NULL OR @SensorDevice IS NULL
 BEGIN
-    SELECT Test = N'0 prerequisites', Expected = N'a user', Actual = N'none', Result = N'FAIL';
+    SELECT Test = N'0 prerequisites', Expected = N'user, line and sensor found',
+           Actual = CONCAT(N'user ', @Email, N', line ', @Line, N', sensor ', @SensorDevice), Result = N'FAIL';
     RETURN;
 END
 
 /* two scans, the second with channel 12 disconnected */
 DECLARE @Two NVARCHAR(MAX) = REPLACE(N'[
  {"session":"T-1","seq":10,"logger":"@L","serial":"FLUKE,2625A","time":"2099-01-01T10:00:00.500","utc":"2099-01-01T08:00:00.500Z",
-  "channels":[{"ch":11,"sensor":"31-98","raw":22.1,"value":22.23362,"units":"Celsius","flag":null},
-              {"ch":12,"sensor":"31-98","raw":22.2,"value":22.33,"units":"Celsius","flag":null}]},
+  "channels":[{"ch":11,"sensor":"@S","raw":22.1,"value":22.23362,"units":"Celsius","flag":null},
+              {"ch":12,"sensor":"@S","raw":22.2,"value":22.33,"units":"Celsius","flag":null}]},
  {"session":"T-1","seq":11,"logger":"@L","serial":"FLUKE,2625A","time":"2099-01-01T10:00:30.500","utc":"2099-01-01T08:00:30.500Z",
-  "channels":[{"ch":11,"sensor":"31-98","raw":22.1,"value":22.23362,"units":"Celsius","flag":null},
-              {"ch":12,"sensor":"31-98","raw":null,"value":null,"units":"Celsius","flag":"D"}]}]', N'@L', @Logger);
+  "channels":[{"ch":11,"sensor":"@S","raw":22.1,"value":22.23362,"units":"Celsius","flag":null},
+              {"ch":12,"sensor":"@S","raw":null,"value":null,"units":"Celsius","flag":"D"}]}]', N'@L', @Logger);
+SET @Two = REPLACE(@Two, N'@S', @SensorMaba);
 
 BEGIN TRANSACTION;
 
@@ -92,26 +107,41 @@ INSERT @Out SELECT N'5 twice in one chunk: received and inserted once', N'1 | 1 
     CONCAT((SELECT Received FROM #R), N' | ', (SELECT Inserted FROM #R), N' | seq ',
            (SELECT Seq FROM dbo.CalibrationSamples WHERE LoggerKey = @Logger AND ScanTimeUtc = '2099-01-01T08:01:00'));
 
-/* 7. a report's sample ranges */
-DECLARE @Ranges NVARCHAR(MAX) = REPLACE(N'[{"logger":"@L","fromUtc":"2099-01-01T08:00:00.000Z","toUtc":"2099-01-01T08:00:59.000Z"},
-                                           {"logger":"@L","fromUtc":"2099-01-01T08:00:59.000Z","toUtc":"2099-01-01T09:00:00.000Z"}]', N'@L', @Logger);
-INSERT INTO #G EXEC dbo.SaveCalibrationReportSampleRanges @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
-     @MbaReportNumber = N'9999999\1', @Ranges = @Ranges;
-INSERT @Out SELECT N'7 dry run: answered, nothing saved', N'WouldSave | 0 rows',
-    CONCAT((SELECT TOP (1) Outcome FROM #G), N' | ', (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Item), N' rows');
+/* 7. a device's report linked to its samples */
+INSERT INTO @Returned
+EXEC dbo.AddCalibrationCycle @UserEmail = @Email, @OrderDetailsItemId = @Line,
+     @CalibrationCycleStartDate = @T1, @CalibrationCycleEndDate = @T1End, @CalibrationCycleName = N'MBA-1012 samples test',
+     @UnitId = NULL, @TestedValue = NULL, @SpecificationReferenceIds = NULL, @CycleUid = @U;
+INSERT INTO dbo.MeasurmentPointsToCalibrationCycles (OrderDetailsItemId, CalibrationCycleStartDate, SensorMeasurementDeviceId,
+    MeasurmentPointName, MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, CreateDate)
+VALUES (@Line, @T1, @SensorDevice, N'MBA-1012 samples test', 0, 0, 11, GETDATE());
+/* another logger in the same minutes, carrying another sensor: not this device's */
+DECLARE @OtherSensor NVARCHAR(MAX) = REPLACE(N'[{"session":"T-2","seq":5,"logger":"@O","time":"2099-01-01T10:00:10","utc":"2099-01-01T08:00:10Z",
+  "channels":[{"ch":1,"sensor":"NOT-THIS-DEVICE","raw":21.0}]}]', N'@O', @Other);
+DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @OtherSensor, @Apply = 1;
+
+INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
+     @MbaReportNumber = N'9999999\1';
+INSERT @Out SELECT N'7 dry run: one range answered, nothing saved', N'1 | WouldSave | 0 rows',
+    CONCAT((SELECT COUNT(*) FROM #G), N' | ', (SELECT TOP (1) Outcome FROM #G), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other)), N' rows');
 DELETE #G;
-INSERT INTO #G EXEC dbo.SaveCalibrationReportSampleRanges @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
-     @MbaReportNumber = N'9999999\1', @Ranges = @Ranges, @Apply = 1;
-INSERT @Out SELECT N'7 saved: 2 ranges; the first holds 2 scans and 4 channel rows', N'2 rows | 2 scans | 4 rows | 1 scans | 1 rows',
-    CONCAT((SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Item), N' rows | ',
-           (SELECT ScansOnServer FROM #G WHERE FromUtc = '2099-01-01T08:00:00'), N' scans | ',
-           (SELECT RowsOnServer FROM #G WHERE FromUtc = '2099-01-01T08:00:00'), N' rows | ',
-           (SELECT ScansOnServer FROM #G WHERE FromUtc = '2099-01-01T08:00:59'), N' scans | ',
-           (SELECT RowsOnServer FROM #G WHERE FromUtc = '2099-01-01T08:00:59'), N' rows');
+INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
+     @MbaReportNumber = N'9999999\1', @Apply = 1;
+INSERT @Out SELECT N'7 linked: the sensor''s logger, its scans inside the cycle only',
+    CONCAT(@Logger, N' | 2099-01-01 08:00:00.500 - 2099-01-01 08:00:30.500 | 2 scans | 4 rows | saved 1'),
+    (SELECT CONCAT(g.LoggerKey, N' | ', CONVERT(VARCHAR(23), g.FromUtc, 121), N' - ', CONVERT(VARCHAR(23), g.ToUtc, 121), N' | ',
+                   g.ScansOnServer, N' scans | ', g.RowsOnServer, N' rows | saved ',
+                   (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger))
+     FROM #G AS g);
+INSERT @Out SELECT N'7 another sensor''s logger is not linked', N'0',
+    CONVERT(NVARCHAR(10), (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey = @Other));
+EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @CalibrationCycleStartDate = @T1;
 DELETE #G;
-INSERT INTO #G EXEC dbo.SaveCalibrationReportSampleRanges @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
-     @Ranges = N'[]', @Apply = 1;
-INSERT @Out SELECT N'7 an empty set clears the device''s ranges', N'0', CONVERT(NVARCHAR(10), (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Item));
+INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @Apply = 1;
+INSERT @Out SELECT N'7 with its cycle deleted the device''s link is cleared', N'0 | 0',
+    CONCAT((SELECT COUNT(*) FROM #G WHERE LoggerKey = @Logger), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger));
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* Refusals run outside the transaction: the procedures run with XACT_ABORT ON, so a THROW inside it
@@ -152,22 +182,9 @@ BEGIN CATCH
 END CATCH
 INSERT @Out SELECT N'6 an unknown user is refused', N'51000 Unknown user.', @Error;
 
-BEGIN TRY
-    DELETE #G;
-    INSERT INTO #G EXEC dbo.SaveCalibrationReportSampleRanges @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
-         @Ranges = N'[{"logger":"L","fromUtc":"2099-01-01T08:00:00Z","toUtc":"2099-01-01T09:00:00Z"},
-                      {"logger":"L","fromUtc":"2099-01-01T08:30:00Z","toUtc":"2099-01-01T10:00:00Z"}]', @Apply = 1;
-    SET @Error = N'accepted';
-END TRY
-BEGIN CATCH
-    SET @Error = CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE());
-END CATCH
-INSERT @Out SELECT N'7 overlapping ranges of one logger are refused', N'51000 Ranges of one logger must not overlap.', @Error;
-
-
 INSERT @Out SELECT N'8 rolled back: nothing left', N'0 | 0',
     CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey = @Logger), N' | ',
-           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Item));
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other)));
 
 SELECT Test, Expected, Actual, Result = CASE WHEN Expected = Actual THEN N'PASS' ELSE N'FAIL' END
 FROM @Out ORDER BY Seq;

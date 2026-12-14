@@ -68,3 +68,12 @@ BEGIN
         ON dbo.CalibrationSamples (SessionId, Seq);
 END
 GO
+
+/* dbo.LinkCalibrationReportSamples: "which loggers carried these sensors during these cycles" - cycles
+   are kept in station local time, so the search is by sensor and local time. */
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CalibrationSamples_SensorTime'
+                                             AND object_id = OBJECT_ID(N'dbo.CalibrationSamples'))
+    CREATE NONCLUSTERED INDEX IX_CalibrationSamples_SensorTime
+        ON dbo.CalibrationSamples (SensorMabaId, ScanTimeLocal)
+        INCLUDE (ScanTimeUtc);
+GO

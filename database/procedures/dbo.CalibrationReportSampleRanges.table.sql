@@ -2,7 +2,7 @@
     dbo.CalibrationReportSampleRanges                                             MBA-1012 6a
     ---------------------------------------------------------------------------------------------
     Which samples a device's report used: one row per logger and time range (UTC), written at Send by
-    dbo.SaveCalibrationReportSampleRanges. The samples themselves are in dbo.CalibrationSamples, keyed by
+    dbo.LinkCalibrationReportSamples. The samples themselves are in dbo.CalibrationSamples, keyed by
     logger and scan time, so a report's samples are "these loggers between these times" - several
     devices in one chamber share the same scans, which are stored once.
 
