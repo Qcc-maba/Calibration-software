@@ -8,6 +8,8 @@
 -- SecondaryMeasurementValueList (checked identical to STAGE before it, 2026-11-19).
 -- MBA-984: returns BillingCycles (checked identical to STAGE before it, 2026-12-03).
 -- MBA-1038: returns ThermocoupleType.
+-- MBA-920: an empty slot returns its own line's OrderDetailId / OrderLineCnt / OrdersProductTypeId, and
+-- the OrderDetails joins are pinned to the work plan (a line id on two plans multiplied rows).
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -159,9 +161,14 @@ FIRST_VALUE(r.[OrderNumber]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [OrderNu
 FIRST_VALUE(r.[CustomerId]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerId],
 FIRST_VALUE(r.[CustomerName]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerName],
 FIRST_VALUE(r.[CustomerNameENG]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerNameENG],
-FIRST_VALUE(COALESCE(r.[OrderDetailId],n.[OrderDetailId])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrderDetailId],
-FIRST_VALUE(COALESCE(r.[OrderLineCnt],n.[OrderLineCnt])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrderLineCnt],
-FIRST_VALUE(COALESCE(r.[OrdersProductTypeId],n.[OrdersProductTypeId])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrdersProductTypeId],
+-- MBA-920: the line's own values, from its slot. These were FIRST_VALUE(...) OVER(PARTITION BY r.OrderDetailId),
+-- and every slot with no item has r.OrderDetailId NULL, so all the work plan's empty slots fell into one
+-- partition and took one arbitrary line's id, count and product type: STAGE LA26101808 returned its five
+-- empty slots (lines 55, 55, 56, 57 and 58's second) all as line 58. 1,287 STAGE work plans have empty
+-- slots on two or more lines. n is always this row's line (r is joined on it), so nothing else changes.
+n.[OrderDetailId],
+n.[OrderLineCnt],
+n.[OrdersProductTypeId],
 COALESCE(opt1.[OrdersProductTypeName],opt2.[OrdersProductTypeName]) AS [OrdersProductType],
 COALESCE(opt1.[OrdersProductTypeNameENG],opt2.[OrdersProductTypeNameENG]) AS [OrdersProductTypeENG],
 r.[OrderDetailsItemId],
@@ -274,11 +281,14 @@ LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwp ON ctwp.[OrderWorkPlanId] = COAL
 LEFT JOIN [dbo].[OrderDetailsItems] as odi ON n.OrderDetailId = odi.OrderDetailId AND odi.[OrderDetailsItemId] = r.[OrderDetailsItemId]
 LEFT JOIN [dbo].[Users] as u ON odi.MainCalibratorId = u.ID
 LEFT JOIN [dbo].[MeasurementDeviceUnits] as smu ON smu.MeasurementDeviceUnitId = odi.[SecondaryMeasurementUnitId] -- MBA-800
-LEFT JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = odi.OrderDetailId
+-- MBA-920: both OrderDetails joins are pinned to the slot's work plan. OrderDetailId is an identity but
+-- STAGE has one on two work plans (58: LA26101808 and LA26101817, test data), and joined on the id alone
+-- each of these two joins doubled that line's rows: LA26101808 returned its one device four times.
+LEFT JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = odi.OrderDetailId AND od.OrderWorkPlanId = n.OrderWorkPlanId
 LEFT JOIN [dbo].[CustomerSites] as cs ON od.CustomerSiteId = cs.CustomerSiteId
 -- od is reached through odi here, so rows with no item would lose the part data;
 -- join OrderDetails straight off the numbers CTE instead.
-LEFT JOIN [dbo].[OrderDetails]   as odp ON odp.OrderDetailId = n.OrderDetailId
+LEFT JOIN [dbo].[OrderDetails]   as odp ON odp.OrderDetailId = n.OrderDetailId AND odp.OrderWorkPlanId = n.OrderWorkPlanId
 -- resolve by CATALOG NUMBER: OrderDetails.PART is wrong on 169 lines (it points at a different
 -- Priority product), while PartName is authoritative and PART.PARTNAME is unique.
 LEFT JOIN [dbo].[CrmPartInfo]    as cpi ON cpi.PartName = odp.PartName
