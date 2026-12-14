@@ -431,16 +431,29 @@ namespace Maba.VCT.Core
             if (limitToken != null && limitToken.Type == JTokenType.Integer) limit = (int)Math.Max(1, Math.Min(MaxSamplesPerAnswer, (long)limitToken));
             var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
 
-            var rows = journal.ReadSamples(fromSeq, limit, MaxSamplesAnswerChars, out var sessionId, out var more, out var lastSeq);
+            var rows = journal.ReadSamples(fromSeq, limit, MaxSamplesAnswerChars, out var sessionId, out var more, out var lastSeq, out var damaged);
             bool restarted = false;
             if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
             {
                 restarted = true;
-                rows = journal.ReadSamples(0, limit, MaxSamplesAnswerChars, out sessionId, out more, out lastSeq);
+                rows = journal.ReadSamples(0, limit, MaxSamplesAnswerChars, out sessionId, out more, out lastSeq, out damaged);
             }
 
             IList<long> skipped = new List<long>();
-            var scans = sessionId == null ? new List<Journal.SampleScan>() : feed.BuildSamples(sessionId, rows, StationZone, out skipped);
+            long notReadySeq = 0;
+            var scans = sessionId == null ? new List<Journal.SampleScan>()
+                : feed.BuildSamples(sessionId, rows, StationZone, out skipped, out notReadySeq, DateTimeOffset.Now);
+            if (scans != null && notReadySeq != 0)
+            {
+                // review of #131: a logger-clock scan whose clock offset is not measured yet is copied once it is; the
+                // page ends before it (busy when it is the first), so its time is never copied twice
+                if (scans.Count == 0 && skipped.Count == 0) scans = null;
+                else
+                {
+                    lastSeq = Math.Max(scans.Count > 0 ? scans[scans.Count - 1].Seq : 0, skipped.Count > 0 ? skipped.Max() : 0);
+                    more = true;
+                }
+            }
             if (scans == null)
             {
                 Reply(client, new JObject { ["op"] = "Samples", ["journal"] = true, ["busy"] = true, ["session"] = sessionId });
@@ -475,7 +488,8 @@ namespace Maba.VCT.Core
                 ["session"] = sessionId,
                 ["scans"] = items,
                 // review of #131: rows that could not be built are passed over, never silently
-                ["skipped"] = skipped.Count,
+                // and damaged lines, whose seq may not even be readable (review of #131)
+                ["skipped"] = skipped.Count + damaged,
                 ["skippedSeqs"] = new JArray(skipped.Take(20)),
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,

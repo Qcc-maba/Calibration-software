@@ -282,10 +282,11 @@ namespace Maba.VCT.Core.Tests
                 Link.SentStrings.Where(s => s.StartsWith("{", StringComparison.Ordinal)).Select(Parse)
                     .LastOrDefault(m => (string)m["op"] == op);
 
-            public JObject Ask(string json)
+            /// <summary>Asks until the answer is not busy; with <paramref name="acceptBusy"/>, a busy answer after a second is the answer.</summary>
+            public JObject Ask(string json, bool acceptBusy = false)
             {
                 var before = Link.SentStrings.Count;
-                var until = DateTime.UtcNow.AddSeconds(10);
+                var until = DateTime.UtcNow.AddSeconds(acceptBusy ? 1 : 10);
                 while (true)
                 {
                     Send(json);
@@ -493,6 +494,51 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual(2, ((JArray)answer["scans"]).Count);
                 Assert.AreEqual(1, (int)answer["skipped"]);
                 Assert.AreEqual(1, ((JArray)answer["skippedSeqs"]).Count);
+            }
+        }
+
+        [TestMethod]
+        public void Sample_LoggerClock_IsNotFinal_UntilItsEpochHasAnOffset_OrALaterEpoch_OrTheGraceRunsOut()
+        {
+            // Review of #131: copied before the offset is measured, the same scan would be copied again later with it.
+            var now = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.FromHours(2));
+            JArray Logged(long seq, long epoch) => new JArray(seq, 0, epoch, "2026-12-14T09:59:00", JValue.CreateNull(), 1, new JArray(20.0), new JObject());
+            string Pc(DateTimeOffset at) => at.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+
+            var b = new JournalReadingBuilder();
+            b.ApplyEvent(10, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = null, ["newEpoch"] = true }, Pc(now.AddMinutes(-1)));
+            Assert.IsFalse(b.IsTimeFinal(Logged(11, 10), now), "a new epoch, its offset not read yet");
+            Assert.IsTrue(b.IsTimeFinal(Logged(11, 10), now.AddMinutes(11)), "a clock read that never came leaves offset 0");
+            Assert.IsTrue(b.IsTimeFinal(Row(11, 0, T0, 1, null, 20.0), now), "a PC-timed scan is always final");
+
+            b.ApplyEvent(12, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = 0.4, ["newEpoch"] = false }, Pc(now));
+            Assert.IsTrue(b.IsTimeFinal(Logged(11, 10), now), "measured");
+
+            b.ApplyEvent(20, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = null, ["newEpoch"] = true }, Pc(now));
+            Assert.IsFalse(b.IsTimeFinal(Logged(21, 20), now));
+            b.ApplyEvent(30, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = null, ["newEpoch"] = true }, Pc(now));
+            Assert.IsTrue(b.IsTimeFinal(Logged(21, 20), now), "superseded by a later epoch without an offset: 0 is final");
+        }
+
+        [TestMethod]
+        public void GetSamples_ALoggerClockScanBeforeItsOffset_WaitsAndThePageEndsBeforeIt()
+        {
+            using (var s = Start())
+            {
+                RecordScans(s.Journal, 2);
+                int loggerRef = s.Journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");
+                s.Journal.RecordClockOffset(loggerRef, null, DateTime.Now, newEpoch: true);
+                s.Journal.RecordScan(loggerRef, DateTime.Now.AddSeconds(-5), null, new double?[] { 22.1, 22.2 }, null);
+
+                var first = s.Ask("{\"op\":\"GetSamples\"}");
+                Assert.AreEqual(2, ((JArray)first["scans"]).Count, "the scans before it");
+                Assert.IsTrue((bool)first["more"], "it is still to come");
+                var waiting = s.Ask("{\"op\":\"GetSamples\",\"fromSeq\":" + (long)first["lastSeq"] + "}", acceptBusy: true);
+                Assert.IsTrue((bool)waiting["busy"], "first on its page: asked again later");
+
+                s.Journal.RecordClockOffset(loggerRef, 0.4, DateTime.Now, newEpoch: false);
+                var after = s.Ask("{\"op\":\"GetSamples\",\"fromSeq\":" + (long)first["lastSeq"] + "}");
+                Assert.AreEqual(1, ((JArray)after["scans"]).Count, "copied once, with its offset");
             }
         }
 

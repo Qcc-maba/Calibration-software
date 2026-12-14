@@ -805,6 +805,16 @@ namespace Maba.VCT.Core.Journal
         public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
             out string sessionId, out bool more, out long lastSeq)
         {
+            return ReadSamples(afterSeq, limit, maxChars, out sessionId, out more, out lastSeq, out _);
+        }
+
+        /// <inheritdoc cref="ReadSamples(long, int, int, out string, out bool, out long)"/>
+        /// <param name="damaged">Lines read that failed their checksum or did not parse - passed over, counted so the
+        /// copy can say so (review of #131).</param>
+        public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
+            out string sessionId, out bool more, out long lastSeq, out int damaged)
+        {
+            damaged = 0;
             string dir;
             long cap;
             lock (_lock)
@@ -861,7 +871,11 @@ namespace Maba.VCT.Core.Journal
                         var verified = JournalLine.Verify(line);
                         if (verified == null)
                         {
-                            if (line.Length > 0) Libs.Trace.Tracer.Info("[Journal] Skipping a damaged line in {0} at byte {1}", path, after - Encoding.UTF8.GetByteCount(line) - 1);
+                            if (line.Length > 0)
+                            {
+                                damaged++;
+                                Libs.Trace.Tracer.Info("[Journal] Skipping a damaged line in {0} at byte {1}", path, after - Encoding.UTF8.GetByteCount(line) - 1);
+                            }
                             continue;
                         }
                         long seq = SeqOf(verified);
@@ -873,6 +887,8 @@ namespace Maba.VCT.Core.Journal
                         }
                         if (seq > cap)
                         {
+                            // rows written after the call began follow (review of #131): more to read
+                            more = result.Count > 0;
                             done = true;
                             break;
                         }
@@ -886,6 +902,10 @@ namespace Maba.VCT.Core.Journal
                         {
                             result.Add(row);
                             chars += verified.Length;
+                        }
+                        else
+                        {
+                            damaged++;
                         }
                         lastSeq = seq;
                         cursorSeq = seq;

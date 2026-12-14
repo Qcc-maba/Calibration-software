@@ -211,11 +211,23 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped)
         {
-            return BuildSamples(sessionId, rows, zone, out skipped, warm: true);
+            return BuildSamples(sessionId, rows, zone, out skipped, out _, DateTimeOffset.Now, warm: true);
         }
 
-        private IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped, bool warm)
+        /// <inheritdoc cref="BuildSamples(string, IList{JArray}, TimeZoneInfo, out IList{long})"/>
+        /// <param name="notReadySeq">The seq the page stopped before because its time is not final yet
+        /// (<see cref="JournalReadingBuilder.IsTimeFinal"/>), else 0: the rows after it are left for a later page.</param>
+        /// <param name="now">The time now, for the clock-read grace.</param>
+        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped,
+            out long notReadySeq, DateTimeOffset now)
         {
+            return BuildSamples(sessionId, rows, zone, out skipped, out notReadySeq, now, warm: true);
+        }
+
+        private IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped,
+            out long notReadySeq, DateTimeOffset now, bool warm)
+        {
+            notReadySeq = 0;
             var scans = new List<SampleScan>(rows.Count);
             var missed = new List<long>();
             skipped = missed;
@@ -248,6 +260,11 @@ namespace Maba.VCT.Core.Journal
                 lock (_lock)
                 {
                     if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
+                    if (warm && !_builder.IsTimeFinal(row, now))
+                    {
+                        notReadySeq = seq;
+                        break;
+                    }
                     try
                     {
                         if (_builder.TryBuildSample(row, zone, lastUtc, out var scan))
@@ -293,7 +310,7 @@ namespace Maba.VCT.Core.Journal
                 var earlier = _journal.ReadSamples(after, 2000, int.MaxValue, out var readSession, out var more, out var last);
                 if (!string.Equals(readSession, sessionId, StringComparison.Ordinal)) return;
                 var before = earlier.Where(r => r.Count > 0 && (long)r[0] < firstSeq).ToList();
-                if (before.Count > 0 && BuildSamples(sessionId, before, zone, out _, warm: false) == null) return;
+                if (before.Count > 0 && BuildSamples(sessionId, before, zone, out _, out _, DateTimeOffset.Now, warm: false) == null) return;
                 if (!more || last <= after || before.Count < earlier.Count) return;
                 after = last;
             }

@@ -92,6 +92,8 @@ namespace Maba.VCT.Core.Journal
             public double? Offset;
             /// <summary>MBA-1012 6a: the station's UTC offset when the entry was written (its pc stamp), else null.</summary>
             public TimeSpan? Zone;
+            /// <summary>MBA-1012 6a: when the entry was written (its pc stamp), else null.</summary>
+            public DateTimeOffset? At;
         }
 
         private readonly Dictionary<int, JObject> _configs = new Dictionary<int, JObject>();
@@ -162,6 +164,8 @@ namespace Maba.VCT.Core.Journal
                         NewEpoch = (bool?)data["newEpoch"] ?? true,
                         Offset = data["offsetSec"] == null || data["offsetSec"].Type == JTokenType.Null ? (double?)null : (double)data["offsetSec"],
                         Zone = ZoneOf(pc),
+                        At = pc?.Type == JTokenType.String && DateTimeOffset.TryParse((string)pc, CultureInfo.InvariantCulture, DateTimeStyles.None, out var written)
+                            ? written : (DateTimeOffset?)null,
                     });
                     break;
                 }
@@ -645,6 +649,35 @@ namespace Maba.VCT.Core.Journal
                 return DateTime.TryParseExact((string)pcTime, SessionJournal.TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out time);
             }
             return false;
+        }
+
+        /// <summary>How long a new clock epoch may wait for its offset before scans are served with none (the init sets the clock).</summary>
+        internal static readonly TimeSpan ClockReadGrace = TimeSpan.FromMinutes(10);
+
+        /// <summary>
+        /// MBA-1012 6a (review of #131): whether a sample row's time is final, so it is copied once with the time it
+        /// keeps. A logger-clock scan whose epoch has no measured offset yet would be copied with none and again,
+        /// later, with it - a second database row. Not final while its epoch is the logger's latest, has no offset
+        /// measured and began less than <see cref="ClockReadGrace"/> ago (a clock read that never comes leaves 0).
+        /// A PC-timed scan is always final.
+        /// </summary>
+        public bool IsTimeFinal(JArray row, DateTimeOffset now)
+        {
+            if (row == null || row.Count < 5) return true;
+            if (row[3] == null || row[3].Type != JTokenType.String || string.IsNullOrEmpty((string)row[3])) return true;
+            int loggerRef = (int)row[1];
+            long epoch = (long)row[2];
+            if (!_clock.TryGetValue(loggerRef, out var list)) return true;
+            ClockEntry? start = null;
+            foreach (var entry in list)
+            {
+                if (entry.Seq < epoch) continue;
+                if (entry.NewEpoch && entry.Seq > epoch) return true;
+                if (entry.Offset.HasValue) return true;
+                if (entry.Seq == epoch) start = entry;
+            }
+            if (start == null) return true;
+            return start.Value.At.HasValue && now - start.Value.At.Value > ClockReadGrace;
         }
 
         private double? OffsetFor(int loggerRef, long epoch, long seq)

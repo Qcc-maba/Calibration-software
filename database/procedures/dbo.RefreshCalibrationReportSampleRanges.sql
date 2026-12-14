@@ -55,6 +55,11 @@ BEGIN
             THROW 51000, 'Another link of this device is still running; try again.', 1;
     END
 
+    /* the request this refresh works for (review of #131): a re-Send committed meanwhile replaces it, and then
+       this refresh must neither clear its NeedsRelink nor freeze over it */
+    DECLARE @RequestedUtc DATETIME2(3) = (SELECT RequestedUtc FROM dbo.CalibrationReportSampleLinks
+                                          WHERE OrderDetailsItemId = @OrderDetailsItemId);
+
     DROP TABLE IF EXISTS #Windows;
     CREATE TABLE #Windows (FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
     DROP TABLE IF EXISTS #SensorNumbers;
@@ -117,7 +122,7 @@ BEGIN
             SET Windows = ISNULL((SELECT fromUtc = CONVERT(VARCHAR(23), FromUtc, 126), toUtc = CONVERT(VARCHAR(23), ToUtc, 126)
                                   FROM #Windows FOR JSON PATH), N'[]'),
                 Sensors = ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers), N'[]')
-            WHERE OrderDetailsItemId = @OrderDetailsItemId;
+            WHERE OrderDetailsItemId = @OrderDetailsItemId AND RequestedUtc = @RequestedUtc;
         END
         INSERT INTO dbo.CalibrationReportSampleRanges (OrderDetailsItemId, LoggerKey, FromUtc, ToUtc, MbaReportNumber, CreatedBy)
         SELECT @OrderDetailsItemId, l.LoggerKey, l.FromUtc, l.ToUtc, NULLIF(LTRIM(RTRIM(@MbaReportNumber)), N''), @UserId
@@ -126,7 +131,7 @@ BEGIN
                           WHERE r.OrderDetailsItemId = @OrderDetailsItemId AND r.LoggerKey = l.LoggerKey AND r.FromUtc = l.FromUtc);
         UPDATE dbo.CalibrationReportSampleLinks
         SET LinkedUtc = SYSUTCDATETIME(), NeedsRelink = 0, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL
-        WHERE OrderDetailsItemId = @OrderDetailsItemId;
+        WHERE OrderDetailsItemId = @OrderDetailsItemId AND RequestedUtc = @RequestedUtc;
     END
     COMMIT TRANSACTION;
 END
