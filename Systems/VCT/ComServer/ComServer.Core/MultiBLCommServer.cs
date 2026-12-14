@@ -20,6 +20,8 @@ namespace Maba.VCT.CommServer.Core
         // MBA-1071: re-reads the signed-in calibrator's network loggers, see StartNetworkLoggerRefresh
         private System.Threading.Timer _networkLoggerRefresh;
         private int _networkLoggerRefreshRunning;
+        private bool _stopped;
+        private EventHandler<string> _onEmailChanged;
 
         #endregion
 
@@ -63,7 +65,9 @@ namespace Maba.VCT.CommServer.Core
                 seen by everything that reads it from then on; a BL module that already copied a
                 value into its own field at Start keeps the old one until the next restart, which
                 is why the reload says so out loud rather than implying a clean swap. */
-            Maba.VCT.Common.CalibratorSession.EmailChanged += (sender, email) =>
+            // kept in a field so Stop() can unsubscribe it: CalibratorSession is process-wide, and a service
+            // stopped and started in the same process must not leave this instance reloading on every sign-in
+            _onEmailChanged = (sender, email) =>
             {
                 try
                 {
@@ -79,6 +83,7 @@ namespace Maba.VCT.CommServer.Core
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
                 }
             };
+            Maba.VCT.Common.CalibratorSession.EmailChanged += _onEmailChanged;
             StartNetworkLoggerRefresh();
 
             // Override the per-family measurement config (scan rate / interval / channels) with what
@@ -224,6 +229,7 @@ namespace Maba.VCT.CommServer.Core
         /// </summary>
         private void StartNetworkLoggerRefresh()
         {
+            System.Threading.Volatile.Write(ref _stopped, false); // Start after a Stop
             var seconds = this.Settings4VCTServer?.RediscoverIntervalSeconds ?? 0;
             if (seconds <= 0)
             {
@@ -234,6 +240,7 @@ namespace Maba.VCT.CommServer.Core
             var period = TimeSpan.FromSeconds(seconds);
             _networkLoggerRefresh = new System.Threading.Timer(_ =>
             {
+                if (System.Threading.Volatile.Read(ref _stopped)) return;
                 if (System.Threading.Interlocked.Exchange(ref _networkLoggerRefreshRunning, 1) == 1) return;
                 try
                 {
@@ -252,8 +259,27 @@ namespace Maba.VCT.CommServer.Core
 
         public void Stop()
         {
-            _networkLoggerRefresh?.Dispose();
+            if (_onEmailChanged != null)
+            {
+                Maba.VCT.Common.CalibratorSession.EmailChanged -= _onEmailChanged;
+                _onEmailChanged = null;
+            }
+
+            // no refresh may change the tunnels or log after Stop returns: block new ones, then wait for one already
+            // running (bounded - a refresh is one query, and the SQL connect timeout is 15 s)
+            System.Threading.Volatile.Write(ref _stopped, true);
+            var refresh = _networkLoggerRefresh;
             _networkLoggerRefresh = null;
+            if (refresh != null)
+            {
+                using (var done = new System.Threading.ManualResetEvent(false))
+                {
+                    if (refresh.Dispose(done) && !done.WaitOne(TimeSpan.FromSeconds(20)))
+                    {
+                        VCT.Libs.Trace.Tracer.Info("[DB->HW] A network logger refresh was still running when the server stopped.");
+                    }
+                }
+            }
 
             if (_BlCores != null)
             {

@@ -74,6 +74,7 @@
     <Compile Include="ServerCore.cs" />
     <Compile Include="ServerCore.JournalFeed.cs" />
     <Compile Include="Settings\DatabaseTunnels.cs" />
+    <Compile Include="Settings\NetworkLoggerLoads.cs" />
     <Compile Include="Settings\DeviceSettings.cs" />
     <Compile Include="Settings\VCTSettings.cs" />
   </ItemGroup>

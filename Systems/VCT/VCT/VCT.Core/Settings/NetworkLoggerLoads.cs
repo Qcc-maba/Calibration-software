@@ -1,0 +1,143 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Maba.VCT.ComLayer;
+
+namespace Maba.VCT.Core.Settings
+{
+    /// <summary>
+    /// MBA-1071: decides what a network-logger load does to <see cref="VCTSettings.Tunnels"/>. The ComServer reads the
+    /// signed-in calibrator's network loggers at sign-in and on a refresh timer - two threads - and hands each result
+    /// (or failure) here; this class owns the "whose loggers are these" state so the decisions can be tested.
+    ///
+    /// Every result carries the e-mail it was read for. A result for anyone but the calibrator signed in now is stale
+    /// (another calibrator signed in while the query ran) and is ignored, success or failure; the sign-in load and the
+    /// next refresh are for the right calibrator.
+    /// </summary>
+    public sealed class NetworkLoggerLoads
+    {
+        private readonly object gate = new object();
+        private readonly Func<string> currentEmail;
+        private readonly Action<string> log;
+
+        private string loadedFor; // the calibrator whose loggers the DB tunnels are now; null = none loaded
+        private bool failing;     // keeps a database outage from logging on every refresh
+
+        /// <param name="currentEmail">The calibrator signed in now (or the configured fallback).</param>
+        /// <param name="log">Where the decisions are reported, one line each.</param>
+        public NetworkLoggerLoads(Func<string> currentEmail, Action<string> log)
+        {
+            this.currentEmail = currentEmail ?? throw new ArgumentNullException(nameof(currentEmail));
+            this.log = log ?? (_ => { });
+        }
+
+        /// <summary>The calibrator whose network loggers the DB tunnels belong to, or null.</summary>
+        public string LoadedFor
+        {
+            get { lock (gate) return loadedFor; }
+        }
+
+        /// <summary>
+        /// The network loggers (MABA number, address) were read for <paramref name="email"/>. Replaces the DB tunnels
+        /// unless the result is stale or nothing changed. Logs only when the list or the calibrator changed.
+        /// Returns false when the result was ignored as stale.
+        /// </summary>
+        public bool Loaded(VCTSettings settings, string email, IEnumerable<KeyValuePair<string, string>> loggers)
+        {
+            lock (gate)
+            {
+                if (IsStale(email))
+                {
+                    log(string.Format("Ignored the network loggers read for {0}: {1} signed in meanwhile.", email, currentEmail()));
+                    return false;
+                }
+
+                var sameCalibrator = string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
+                var before = Describe(settings.Tunnels);
+                var skipped = new List<string>();
+                var replaced = DatabaseTunnels.Replace(settings.Tunnels, loggers, skipped.Add);
+                var after = Describe(replaced);
+
+                var wasFailing = failing;
+                failing = false;
+                if (sameCalibrator && before.SequenceEqual(after))
+                {
+                    if (wasFailing) log(string.Format("Network loggers for {0} read again; unchanged.", email));
+                    return true; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
+                }
+
+                settings.Tunnels = replaced;
+                loadedFor = email;
+
+                foreach (var msg in skipped) log("Network " + msg + ".");
+                log(string.Format("Network loggers for {0}: {1}", email, after.Count == 0 ? "none" : string.Join(", ", after)));
+
+                var dropped = before.Select(MabaIdOf).Except(after.Select(MabaIdOf)).ToList();
+                if (dropped.Count > 0)
+                {
+                    log(string.Format(
+                        "No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
+                        string.Join(", ", dropped)));
+                }
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// The network loggers could not be read for <paramref name="email"/>. If the DB tunnels belong to another
+        /// calibrator (a sign-in whose load failed) they are dropped, so this station stops dialling a colleague's
+        /// loggers; a link already open to one stays until it drops. If they are this calibrator's own (a database
+        /// blip on a refresh) they are kept. A stale failure is ignored. Returns false when it was ignored as stale.
+        /// </summary>
+        public bool Failed(VCTSettings settings, string email, string reason)
+        {
+            lock (gate)
+            {
+                if (IsStale(email))
+                {
+                    log(string.Format("Ignored a failed network-logger read for {0} ({1}): {2} signed in meanwhile.", email, reason, currentEmail()));
+                    return false;
+                }
+
+                var current = Describe(settings.Tunnels);
+                var ownedByOther = current.Count > 0 && !string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
+                if (ownedByOther)
+                {
+                    settings.Tunnels = DatabaseTunnels.Replace(settings.Tunnels, null);
+                    log(string.Format(
+                        "Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
+                        email, reason, loadedFor, string.Join(", ", current.Select(MabaIdOf))));
+                    loadedFor = null;
+                }
+                else if (!failing)
+                {
+                    log(string.Format(
+                        "Could not read the network loggers for {0} ({1}); {2}. Retrying on the next refresh.",
+                        email, reason, current.Count == 0 ? "none dialled" : "keeping " + string.Join(", ", current.Select(MabaIdOf))));
+                }
+
+                failing = true;
+                return true;
+            }
+        }
+
+        private bool IsStale(string email)
+        {
+            return !string.Equals(email, currentEmail(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>"MABA-no host:port" for each database tunnel, in order.</summary>
+        private static List<string> Describe(Tunnel[] tunnels)
+        {
+            return (tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase)
+                .Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)
+                .ToList();
+        }
+
+        private static string MabaIdOf(string described)
+        {
+            var space = described.IndexOf(' ');
+            return space < 0 ? described : described.Substring(0, space);
+        }
+    }
+}

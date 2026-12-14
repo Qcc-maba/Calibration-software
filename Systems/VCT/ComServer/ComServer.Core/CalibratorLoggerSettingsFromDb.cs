@@ -108,18 +108,17 @@ WHERE md.IsDeleted = 0
 ORDER BY md.MabaID;";
 
         /*  MBA-1071: the network-logger list is loaded at sign-in and re-read on a timer (RefreshNetworkLoggers), from
-            two threads, so it is guarded. networkLoadedFor is the calibrator whose loggers settings.Tunnels holds now
-            (null = none loaded); networkLoadFailing keeps a database outage from logging on every refresh. */
-        private static readonly object NetworkLock = new object();
-        private static string networkLoadedFor;
-        private static bool networkLoadFailing;
+            two threads. Which result wins - and that a result read for a calibrator who is no longer signed in is
+            ignored - is decided by NetworkLoggerLoads (VCT.Core, unit-tested). */
+        private static readonly NetworkLoggerLoads NetworkLoads = new NetworkLoggerLoads(
+            GetCalibratorEmail, msg => VCT.Libs.Trace.Tracer.Info("[DB->HW] {0}", msg));
 
         /// <summary>
         /// MBA-1071: replaces the in-memory "DB ..." network tunnels with this calibrator's network loggers. The
         /// rediscovery pass dials every configured network tunnel that has no link yet, so the loggers are connected
         /// within one pass - at startup, after the calibrator signs in, or after they save a logger in the app (the
         /// refresh timer). A link already open to a logger that is no longer this calibrator's stays open until it
-        /// drops or the server restarts. Logs only when the list or the calibrator changed.
+        /// drops or the server restarts.
         /// </summary>
         private static void ApplyNetworkLoggers(SqlConnection conn, string email, VCTSettings settings)
         {
@@ -136,90 +135,13 @@ ORDER BY md.MabaID;";
                 }
             }
 
-            lock (NetworkLock)
-            {
-                var sameCalibrator = string.Equals(networkLoadedFor, email, StringComparison.OrdinalIgnoreCase);
-                var before = DescribeNetworkLoggers(settings.Tunnels);
-                var skipped = new List<string>();
-                var replaced = DatabaseTunnels.Replace(settings.Tunnels, loggers, skipped.Add);
-                var after = DescribeNetworkLoggers(replaced);
-
-                var wasFailing = networkLoadFailing;
-                networkLoadFailing = false;
-                if (sameCalibrator && before.SequenceEqual(after))
-                {
-                    if (wasFailing)
-                    {
-                        VCT.Libs.Trace.Tracer.Info("[DB->HW] Network loggers for {0} read again; unchanged.", email);
-                    }
-                    return; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
-                }
-
-                settings.Tunnels = replaced;
-                networkLoadedFor = email;
-
-                foreach (var msg in skipped)
-                {
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Network {0}.", msg);
-                }
-
-                VCT.Libs.Trace.Tracer.Info(
-                    "[DB->HW] Network loggers for {0}: {1}", email, after.Count == 0 ? "none" : string.Join(", ", after));
-
-                var dropped = before.Select(MabaIdOf).Except(after.Select(MabaIdOf)).ToList();
-                if (dropped.Count > 0)
-                {
-                    VCT.Libs.Trace.Tracer.Info(
-                        "[DB->HW] No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
-                        string.Join(", ", dropped));
-                }
-            }
+            NetworkLoads.Loaded(settings, email, loggers);
         }
 
-        /// <summary>
-        /// MBA-1071 (review of #129): the network loggers could not be read for <paramref name="email"/>. If the
-        /// tunnels belong to another calibrator (a sign-in whose load failed) they are dropped, so this station does
-        /// not keep dialling, and holding, a colleague's single-client logger; the refresh timer retries. If they are
-        /// this calibrator's own (a database blip on a refresh) they are kept.
-        /// </summary>
+        /// <summary>See <see cref="NetworkLoggerLoads.Failed"/>.</summary>
         private static void OnNetworkLoadFailed(VCTSettings settings, string email, string reason)
         {
-            lock (NetworkLock)
-            {
-                var current = DescribeNetworkLoggers(settings.Tunnels);
-                var ownedByOther = current.Count > 0
-                    && !string.Equals(networkLoadedFor, email, StringComparison.OrdinalIgnoreCase);
-                if (ownedByOther)
-                {
-                    settings.Tunnels = DatabaseTunnels.Replace(settings.Tunnels, null);
-                    VCT.Libs.Trace.Tracer.Info(
-                        "[DB->HW] Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
-                        email ?? "(nobody signed in)", reason, networkLoadedFor, string.Join(", ", current.Select(MabaIdOf)));
-                    networkLoadedFor = null;
-                }
-                else if (!networkLoadFailing)
-                {
-                    VCT.Libs.Trace.Tracer.Info(
-                        "[DB->HW] Could not read the network loggers for {0} ({1}); {2}. Retrying on the next refresh.",
-                        email ?? "(nobody signed in)", reason, current.Count == 0 ? "none dialled" : "keeping " + string.Join(", ", current.Select(MabaIdOf)));
-                }
-
-                networkLoadFailing = true;
-            }
-        }
-
-        /// <summary>"MABA-no host:port" for each database tunnel, in order.</summary>
-        private static List<string> DescribeNetworkLoggers(Tunnel[] tunnels)
-        {
-            return (tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase)
-                .Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)
-                .ToList();
-        }
-
-        private static string MabaIdOf(string described)
-        {
-            var space = described.IndexOf(' ');
-            return space < 0 ? described : described.Substring(0, space);
+            NetworkLoads.Failed(settings, email, reason);
         }
 
         /// <summary>
