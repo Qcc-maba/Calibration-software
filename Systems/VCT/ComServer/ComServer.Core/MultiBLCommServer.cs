@@ -20,8 +20,9 @@ namespace Maba.VCT.CommServer.Core
         // MBA-1071: re-reads the signed-in calibrator's network loggers, see StartNetworkLoggerRefresh
         private System.Threading.Timer _networkLoggerRefresh;
         private int _networkLoggerRefreshRunning;
-        private bool _stopped;
         private EventHandler<string> _onEmailChanged;
+        // one per Start; Stop closes it, and a load still running after that changes nothing (NetworkLoggerLoads.Close)
+        private VCT.Core.Settings.NetworkLoggerLoads _networkLoads;
 
         #endregion
 
@@ -55,8 +56,12 @@ namespace Maba.VCT.CommServer.Core
 
             #region VCT
 
+            // a second Start without a Stop: retire the previous sign-in handler, refresh timer and load state first
+            StopNetworkLoggers();
+            var loads = _networkLoads = CalibratorLoggerSettingsFromDb.CreateNetworkLoads();
+
             this.Settings4VCTServer = VCT.Core.Settings.VCTSettings.Read();
-            CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer);
+            CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
 
             /*  At this point nobody has signed in yet - the ComServer starts before the browser
                 does - so the two loads above fall back to App.config and usually find nothing.
@@ -69,10 +74,11 @@ namespace Maba.VCT.CommServer.Core
             // stopped and started in the same process must not leave this instance reloading on every sign-in
             _onEmailChanged = (sender, email) =>
             {
+                if (loads.IsClosed) return; // Stop() ran; a sign-in that raced it changes nothing
                 try
                 {
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer);
+                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
                     CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read());
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done. BL modules already running keep "
                         + "their cached channel set until the server is restarted.");
@@ -84,7 +90,7 @@ namespace Maba.VCT.CommServer.Core
                 }
             };
             Maba.VCT.Common.CalibratorSession.EmailChanged += _onEmailChanged;
-            StartNetworkLoggerRefresh();
+            StartNetworkLoggerRefresh(loads);
 
             // Override the per-family measurement config (scan rate / interval / channels) with what
             // the coordinator saved for this station's masters (dbo.AssignMeasurmentDevicesToCalibrator).
@@ -227,9 +233,8 @@ namespace Maba.VCT.CommServer.Core
         /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
         /// One small query per interval; quiet unless the list changes.
         /// </summary>
-        private void StartNetworkLoggerRefresh()
+        private void StartNetworkLoggerRefresh(VCT.Core.Settings.NetworkLoggerLoads loads)
         {
-            System.Threading.Volatile.Write(ref _stopped, false); // Start after a Stop
             var seconds = this.Settings4VCTServer?.RediscoverIntervalSeconds ?? 0;
             if (seconds <= 0)
             {
@@ -240,11 +245,11 @@ namespace Maba.VCT.CommServer.Core
             var period = TimeSpan.FromSeconds(seconds);
             _networkLoggerRefresh = new System.Threading.Timer(_ =>
             {
-                if (System.Threading.Volatile.Read(ref _stopped)) return;
+                if (loads.IsClosed) return;
                 if (System.Threading.Interlocked.Exchange(ref _networkLoggerRefreshRunning, 1) == 1) return;
                 try
                 {
-                    CalibratorLoggerSettingsFromDb.RefreshNetworkLoggers(this.Settings4VCTServer);
+                    CalibratorLoggerSettingsFromDb.RefreshNetworkLoggers(this.Settings4VCTServer, loads);
                 }
                 catch (Exception ex)
                 {
@@ -257,7 +262,13 @@ namespace Maba.VCT.CommServer.Core
             }, null, period, period);
         }
 
-        public void Stop()
+        /// <summary>
+        /// MBA-1071 (review of #129): retires this start's sign-in handler, refresh timer and network-logger state.
+        /// Nothing is waited for. A sign-in reload or refresh already running keeps its query, but its result goes
+        /// through the closed <see cref="VCT.Core.Settings.NetworkLoggerLoads"/>, which ignores it under the same lock
+        /// that guards the tunnels, so after this returns the network tunnels are no longer changed.
+        /// </summary>
+        private void StopNetworkLoggers()
         {
             if (_onEmailChanged != null)
             {
@@ -265,21 +276,16 @@ namespace Maba.VCT.CommServer.Core
                 _onEmailChanged = null;
             }
 
-            // no refresh may change the tunnels or log after Stop returns: block new ones, then wait for one already
-            // running (bounded - a refresh is one query, and the SQL connect timeout is 15 s)
-            System.Threading.Volatile.Write(ref _stopped, true);
-            var refresh = _networkLoggerRefresh;
+            _networkLoads?.Close();
+            _networkLoads = null;
+
+            _networkLoggerRefresh?.Dispose();
             _networkLoggerRefresh = null;
-            if (refresh != null)
-            {
-                using (var done = new System.Threading.ManualResetEvent(false))
-                {
-                    if (refresh.Dispose(done) && !done.WaitOne(TimeSpan.FromSeconds(20)))
-                    {
-                        VCT.Libs.Trace.Tracer.Info("[DB->HW] A network logger refresh was still running when the server stopped.");
-                    }
-                }
-            }
+        }
+
+        public void Stop()
+        {
+            StopNetworkLoggers();
 
             if (_BlCores != null)
             {

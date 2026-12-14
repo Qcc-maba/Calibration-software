@@ -132,6 +132,72 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ARefreshThatWorksAgainAfterAnOutageSaysSoOnce()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            loads.Failed(settings, A, "timeout");
+            var before = logged.Count;
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+
+            Assert.AreEqual(before + 1, logged.Count);
+            StringAssert.Contains(logged.Last(), "read again; unchanged");
+            CollectionAssert.AreEqual(new[] { "DB 31-83" }, Dialled());
+        }
+
+        [TestMethod]
+        public void AfterCloseNoResultOrFailureChangesTheTunnelsOrLogs()
+        {
+            // review of #129: a sign-in or refresh still running when the server stops
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var tunnels = settings.Tunnels;
+            var before = logged.Count;
+
+            loads.Close();
+
+            Assert.IsTrue(loads.IsClosed);
+            Assert.IsFalse(loads.Loaded(settings, A, Loggers("31-80 10.3.3.42:3490")));
+            signedIn = B;
+            Assert.IsFalse(loads.Failed(settings, B, "timeout"));
+            Assert.AreSame(tunnels, settings.Tunnels);
+            Assert.AreEqual(before, logged.Count);
+        }
+
+        [TestMethod]
+        public void ANewInstanceStartsClean()
+        {
+            // one per server start: an outage before a stop must not silence the first failure after the start
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            loads.Failed(settings, A, "timeout");
+            loads.Close();
+
+            var restarted = new NetworkLoggerLoads(() => signedIn, logged.Add);
+            var before = logged.Count;
+
+            Assert.IsFalse(restarted.IsClosed);
+            Assert.IsNull(restarted.LoadedFor);
+            restarted.Failed(new VCTSettings(), A, "timeout");
+            Assert.AreEqual(before + 1, logged.Count);
+        }
+
+        [TestMethod]
+        public void NoLogIsAllowed()
+        {
+            var quiet = new NetworkLoggerLoads(() => A, null);
+
+            Assert.IsTrue(quiet.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490")));
+            Assert.IsTrue(quiet.Failed(settings, A, "timeout"));
+        }
+
+        [TestMethod]
+        [ExpectedException(typeof(System.ArgumentNullException))]
+        public void TheSignedInCalibratorSourceIsRequired()
+        {
+            new NetworkLoggerLoads(null, logged.Add);
+        }
+
+        [TestMethod]
         public void TheSignedInEmailIsComparedWithoutCase()
         {
             signedIn = "A@MBA.CO.IL";

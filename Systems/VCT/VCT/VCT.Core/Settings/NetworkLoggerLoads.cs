@@ -22,6 +22,7 @@ namespace Maba.VCT.Core.Settings
 
         private string loadedFor; // the calibrator whose loggers the DB tunnels are now; null = none loaded
         private bool failing;     // keeps a database outage from logging on every refresh
+        private bool closed;      // the server stopped: later results change nothing
 
         /// <param name="currentEmail">The calibrator signed in now (or the configured fallback).</param>
         /// <param name="log">Where the decisions are reported, one line each.</param>
@@ -29,6 +30,22 @@ namespace Maba.VCT.Core.Settings
         {
             this.currentEmail = currentEmail ?? throw new ArgumentNullException(nameof(currentEmail));
             this.log = log ?? (_ => { });
+        }
+
+        /// <summary>
+        /// The server stopped. From now on every result and failure is ignored without a word, so a load still running
+        /// (a sign-in or a refresh that started before the stop) cannot change the tunnels or log after it. Nothing to
+        /// wait for: the decision and the write happen under the same lock as this flag.
+        /// </summary>
+        public void Close()
+        {
+            lock (gate) closed = true;
+        }
+
+        /// <summary>True once <see cref="Close"/> ran.</summary>
+        public bool IsClosed
+        {
+            get { lock (gate) return closed; }
         }
 
         /// <summary>The calibrator whose network loggers the DB tunnels belong to, or null.</summary>
@@ -40,12 +57,13 @@ namespace Maba.VCT.Core.Settings
         /// <summary>
         /// The network loggers (MABA number, address) were read for <paramref name="email"/>. Replaces the DB tunnels
         /// unless the result is stale or nothing changed. Logs only when the list or the calibrator changed.
-        /// Returns false when the result was ignored as stale.
+        /// Returns false when the result was ignored (stale, or the server stopped).
         /// </summary>
         public bool Loaded(VCTSettings settings, string email, IEnumerable<KeyValuePair<string, string>> loggers)
         {
             lock (gate)
             {
+                if (closed) return false;
                 if (IsStale(email))
                 {
                     log(string.Format("Ignored the network loggers read for {0}: {1} signed in meanwhile.", email, currentEmail()));
@@ -87,12 +105,13 @@ namespace Maba.VCT.Core.Settings
         /// The network loggers could not be read for <paramref name="email"/>. If the DB tunnels belong to another
         /// calibrator (a sign-in whose load failed) they are dropped, so this station stops dialling a colleague's
         /// loggers; a link already open to one stays until it drops. If they are this calibrator's own (a database
-        /// blip on a refresh) they are kept. A stale failure is ignored. Returns false when it was ignored as stale.
+        /// blip on a refresh) they are kept. A stale failure is ignored. Returns false when it was ignored (stale, or the server stopped).
         /// </summary>
         public bool Failed(VCTSettings settings, string email, string reason)
         {
             lock (gate)
             {
+                if (closed) return false;
                 if (IsStale(email))
                 {
                     log(string.Format("Ignored a failed network-logger read for {0} ({1}): {2} signed in meanwhile.", email, reason, currentEmail()));
