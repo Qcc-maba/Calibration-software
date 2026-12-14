@@ -9,8 +9,10 @@
     - Malformed input is refused with 51000.
     - A device's report is linked to the loggers whose samples carry one of its sensors inside its
       cycles: one range per logger, answered with the scans and channel rows the server holds in it.
-      Another sensor's samples and samples outside the cycles are not linked; with no cycle left the
-      device's set is cleared.
+      The range is the cycle's window in UTC, so scans copied after the Send fall inside it. Another
+      sensor's logger is not linked; with no cycle left the device's set is cleared.
+
+    Step 7i expects Israel time (STAGE, PROD) and is skipped elsewhere (a local Docker copy runs on UTC).
 
     Run on STAGE:
         Invoke-CalibratorStageSqlFile.ps1 -Path database\tests\Test-CalibrationSamples.sql
@@ -128,12 +130,18 @@ INSERT @Out SELECT N'7 dry run: one range answered, nothing saved', N'1 | WouldS
 DELETE #G;
 INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
      @MbaReportNumber = N'9999999\1', @Apply = 1;
-INSERT @Out SELECT N'7 linked: the sensor''s logger, its scans inside the cycle only',
-    CONCAT(@Logger, N' | 2099-01-01 08:00:00.500 - 2099-01-01 08:00:30.500 | 2 scans | 4 rows | saved 1'),
-    (SELECT CONCAT(g.LoggerKey, N' | ', CONVERT(VARCHAR(23), g.FromUtc, 121), N' - ', CONVERT(VARCHAR(23), g.ToUtc, 121), N' | ',
-                   g.ScansOnServer, N' scans | ', g.RowsOnServer, N' rows | saved ',
+/* the range is the cycle's window in UTC, by the server's zone (UTC+2 on STAGE and PROD in January) */
+DECLARE @Zone SYSNAME = CURRENT_TIMEZONE_ID();
+DECLARE @FromUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1 AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
+DECLARE @ToUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1End AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
+INSERT @Out SELECT N'7 linked: the sensor''s logger, over the cycle''s window',
+    CONCAT(@Logger, N' | ', @FromUtc, N' - ', @ToUtc, N' | saved 1'),
+    (SELECT CONCAT(g.LoggerKey, N' | ', CONVERT(VARCHAR(23), g.FromUtc, 121), N' - ', CONVERT(VARCHAR(23), g.ToUtc, 121), N' | saved ',
                    (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger))
      FROM #G AS g);
+/* the test's samples carry Israel UTC times (UTC+2 in January), so the count holds on an Israel server only */
+INSERT @Out SELECT N'7i the window holds its 2 scans and 4 channel rows (Israel time)', N'2 scans | 4 rows',
+    (SELECT CONCAT(g.ScansOnServer, N' scans | ', g.RowsOnServer, N' rows') FROM #G AS g);
 INSERT @Out SELECT N'7 another sensor''s logger is not linked', N'0',
     CONVERT(NVARCHAR(10), (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey = @Other));
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @CalibrationCycleStartDate = @T1;
@@ -186,5 +194,8 @@ INSERT @Out SELECT N'8 rolled back: nothing left', N'0 | 0',
     CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey = @Logger), N' | ',
            (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other)));
 
-SELECT Test, Expected, Actual, Result = CASE WHEN Expected = Actual THEN N'PASS' ELSE N'FAIL' END
+SELECT Test, Expected, Actual,
+       Result = CASE WHEN Expected = Actual THEN N'PASS'
+                     WHEN LEFT(Test, 2) = N'7i' AND CURRENT_TIMEZONE_ID() <> N'Israel Standard Time' THEN N'SKIP'
+                     ELSE N'FAIL' END
 FROM @Out ORDER BY Seq;

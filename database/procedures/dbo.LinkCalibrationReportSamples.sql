@@ -13,8 +13,10 @@ GO
       - the windows: the device's live cycles, start to end, in station local time as cycles are kept;
       - the sensors: the devices on the device's live measurement points, by their MABA number and by
         the old numbers of a merged device (MBA-1019: a station may still name 30-1000-1);
-      - for each logger whose samples carry one of those sensors inside a window, one range from its
-        first to its last such scan, in UTC. Ranges of one logger in touching windows stay separate.
+      - for each logger whose samples carry one of those sensors inside a window, one range: the window
+        itself, converted to UTC with the server's zone (CURRENT_TIMEZONE_ID(); STAGE and PROD run on
+        Israel time, as the stations). The window, not the scans already here: a Send made before the
+        station copied everything is still linked to the scans that arrive after it.
 
     @Apply  0 (default) writes nothing; 1 replaces the device's set.
 
@@ -41,6 +43,7 @@ BEGIN
 
     /* TOP (1): dbo.Users.Email is not unique (see dbo.SaveCalibrationCycleSettings) */
     DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY ID);
+    DECLARE @ServerZone SYSNAME = CURRENT_TIMEZONE_ID();
     IF @UserId IS NULL
         THROW 51000, 'Unknown user.', 1;
     IF @OrderDetailsItemId IS NULL
@@ -67,20 +70,21 @@ BEGIN
     WHERE NULLIF(LTRIM(RTRIM(n.MabaID)), N'') IS NOT NULL;
 
     DROP TABLE IF EXISTS #Ranges;
-    SELECT x.LoggerKey, w.WindowStart, FromUtc = MIN(x.ScanTimeUtc), ToUtc = MAX(x.ScanTimeUtc)
+    SELECT DISTINCT x.LoggerKey, w.WindowStart, w.WindowEnd
     INTO #Ranges
     FROM #Windows AS w
     JOIN dbo.CalibrationSamples AS x
       ON x.ScanTimeLocal BETWEEN w.WindowStart AND w.WindowEnd
-    WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers)
-    GROUP BY x.LoggerKey, w.WindowStart;
+    WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers);
 
-    /* two windows can start their scans at one instant only if they overlap; keep one row per start */
+    /* the window in UTC; two cycles never share a start (their key), so one row per logger and start */
     DROP TABLE IF EXISTS #Linked;
-    SELECT LoggerKey, FromUtc, ToUtc = MAX(ToUtc)
+    SELECT LoggerKey,
+           FromUtc = CAST(MIN(WindowStart) AT TIME ZONE @ServerZone AT TIME ZONE 'UTC' AS DATETIME2(3)),
+           ToUtc   = CAST(MAX(WindowEnd) AT TIME ZONE @ServerZone AT TIME ZONE 'UTC' AS DATETIME2(3))
     INTO #Linked
     FROM #Ranges
-    GROUP BY LoggerKey, FromUtc;
+    GROUP BY LoggerKey, WindowStart;
 
     IF @Apply = 1
     BEGIN
