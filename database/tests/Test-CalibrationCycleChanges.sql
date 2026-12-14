@@ -4,8 +4,8 @@
 
     - A new cycle is returned with its id, not deleted, changed just now (UTC, with a Z).
     - The server's local time is converted to UTC with daylight saving (on STAGE and PROD, Israel:
-      winter UTC+2, summer UTC+3). Steps 2-6 expect Israel and are skipped on a server in another
-      zone (a local Docker copy runs on UTC); steps 1 and 7 hold everywhere. A stamp in the hour
+      winter UTC+2, summer UTC+3). Steps 2-7 expect Israel and are skipped on a server in another
+      zone (a local Docker copy runs on UTC); steps 1 and 8 hold everywhere. A stamp in the hour
       that repeats when daylight saving ends reads as the later pass.
     - The latest change wins, whichever row holds it: the cycle, its markers, its remarks or its
       measurement points (live or soft-deleted); rows of another cycle on the line do not count.
@@ -123,7 +123,7 @@ INSERT @Out SELECT N'6 another cycle''s rows do not count', '2026-02-01T10:00:00
 UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-10-25T01:30:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'6 repeated hour (25 Oct 2026 01:30): the second pass, 23:30 UTC', '2026-10-24T23:30:00Z',
+INSERT @Out SELECT N'7 repeated hour (25 Oct 2026 01:30): the second pass, 23:30 UTC', '2026-10-24T23:30:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
 /* 7. A deleted cycle is returned, with its id, deleted */
@@ -131,13 +131,13 @@ EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
 SELECT @Got = LastChangedUtc, @Deleted = IsDeleted FROM #C WHERE CycleUid = @U2;
 SET @Skew = ABS(DATEDIFF(SECOND, SYSUTCDATETIME(), CAST(REPLACE(@Got, 'Z', '') AS DATETIME2(3))));
-INSERT @Out SELECT N'7 a deleted cycle: returned, deleted, changed now', N'1 | <= 10 s',
+INSERT @Out SELECT N'8 a deleted cycle: returned, deleted, changed now', N'1 | <= 10 s',
     CONCAT(@Deleted, N' | ', CASE WHEN @Skew <= 10 THEN N'<= 10 s' ELSE CONCAT(@Skew, N' s') END), NULL;
-INSERT @Out SELECT N'7 one row per cycle', N'1', CAST((SELECT COUNT(*) FROM #C WHERE CycleUid = @U2) AS NVARCHAR(10)), NULL;
+INSERT @Out SELECT N'8 one row per cycle', N'1', CAST((SELECT COUNT(*) FROM #C WHERE CycleUid = @U2) AS NVARCHAR(10)), NULL;
 
 ROLLBACK TRANSACTION;
 
 UPDATE @Out SET Result = CASE WHEN Expected = Actual THEN N'PASS'
-                              WHEN @IsIsrael = 0 AND LEFT(Test, 1) IN (N'2', N'3', N'4', N'5', N'6') THEN N'SKIP'
+                              WHEN @IsIsrael = 0 AND LEFT(Test, 1) IN (N'2', N'3', N'4', N'5', N'6', N'7') THEN N'SKIP'
                               ELSE N'FAIL' END;
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
