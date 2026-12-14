@@ -8,6 +8,13 @@
 -- SecondaryMeasurementValueList (checked identical to STAGE before it, 2026-11-19).
 -- MBA-984: returns BillingCycles (checked identical to STAGE before it, 2026-12-03).
 -- MBA-1038: returns ThermocoupleType.
+-- MBA-920: an empty slot returns its own line's OrderDetailId / OrderLineCnt / OrdersProductTypeId, and
+-- the OrderDetails joins are pinned to the work plan (a line id on two plans multiplied rows).
+-- PR #130 review: deleted devices no longer take slots, the two unused CalibratorsToWorkPlan joins are
+-- removed (two live assignments doubled every row), and a NULL OrderLineCnt no longer stops at one slot.
+-- Review 2/3: rn is partitioned by line, and every slot takes its line columns (categories, address,
+-- ActualCalibrationDate) from its own line, not from r. A deleted device never comes back, even when
+-- asked for by @OrderDetailsItems (decided 2026-12-14: returning it let a calibrator save onto a retired row).
 -- Regenerated from the live object; see the in-body comments for what each change does
 -- and why. Do not hand-edit without redeploying — this file is a mirror, not the source.
 -- =============================================
@@ -71,7 +78,9 @@ WHERE od.OrderWorkPlanId = @OrderWorkPlanId
 UNION ALL
 SELECT n.cnt +1, od.OrderLineCnt, od.OrderDetailId, od.OrdersProductTypeId, od.OrderWorkPlanId, n.Slots
 FROM numbers as n
-JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = n.OrderDetailId AND od.OrderLineCnt = n.OrderLineCnt
+-- MBA-920: joined on the line only. The OrderLineCnt equality was never true for a NULL count, so such a
+-- line stopped at one slot however many live devices it had; Slots already carries the bound.
+JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = n.OrderDetailId
 WHERE od.OrderWorkPlanId = @OrderWorkPlanId
 AND n.cnt < n.Slots
 )
@@ -126,11 +135,20 @@ stit.StatusDescriptionHEB as StickerType,
 cust.SignatureAmount as CustomerSignatureAmount, -- MBA-1005
 -- MBA-1002: ordered by item, not by the partition column, so a device keeps its slot (and the MABA No
 -- generated from that slot's position) between loads.
-ROW_NUMBER() OVER( PARTITION BY odi.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
+-- MBA-920 (PR #130 review 2): partitioned by the line, not by odi.OrderDetailId, which is NULL for every
+-- line with no item: they all shared one partition, so only one of them got rn = 1 and the others' first
+-- slot lost its line columns (categories, ActualCalibrationDate).
+ROW_NUMBER() OVER( PARTITION BY od.OrderDetailId ORDER BY odi.OrderDetailsItemId) as rn
  FROM [dbo].[OrderWorkPlans] as wp 
 JOIN  [dbo].[OrderDetails] as od ON od.OrderWorkPlanId = wp.OrderWorkPlanId
 LEFT JOIN [dbo].[Customers] as cust ON wp.CustomerId = cust.CustomerId
-LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId
+-- MBA-920: live devices only. Slots count only live items, but deleted ones were joined and numbered
+-- here too, so a deleted device took a slot (STAGE: 401 lines showed one) and pushed a live device past
+-- the last slot (3 dropped). The procedure does not return IsDeleted, so no screen could tell them apart.
+-- That includes a device asked for by @OrderDetailsItems: one deleted while the wizard had it open (by a
+-- user, or retired by ReconcileCancelledServiceCalls) returns nothing rather than a dead row that the
+-- calibrator could save onto and that no list would show again (PR #130 review 3, decided 2026-12-14).
+LEFT JOIN [dbo].[OrderDetailsItems] as odi ON od.OrderDetailId = odi.OrderDetailId AND ISNULL(odi.IsDeleted, 0) = 0
 LEFT JOIN [dbo].[OrdersProductTypes] as opt ON od.[OrdersProductTypeId] = opt.[OrdersProductTypeId]
 LEFT JOIN [dbo].[MainCategories] as omc ON od.[MainCategoryId] = omc.ID
 LEFT JOIN [dbo].[SecondaryCategories] as oc ON od.[SecondaryCategoryId] = oc.ID
@@ -139,7 +157,8 @@ LEFT JOIN [dbo].[SpecificationReference] as sr ON odi.[SpecificationReferenceId]
 LEFT JOIN [dbo].[MeasurementDeviceUnits] as mu ON odi.[MeasurementUnitId] = mu.MeasurementDeviceUnitId
 LEFT JOIN [dbo].[Statuses] as scs ON odi.[CalibrationStatusId] = scs.StatusId
 LEFT JOIN [dbo].[Statuses] as stit ON odi.StickerTypeId = stit.StatusId
-LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwp ON ctwp.[OrderWorkPlanId] = wp.[OrderWorkPlanId] AND ctwp.[CalibratorId] = @LoggedInUserId AND ctwp.IsDeleted = 0
+-- MBA-920: the CalibratorsToWorkPlan join that stood here is gone. It fed no column, and a calibrator with
+-- two live assignments on the plan (4 pairs on STAGE) got every row twice, which also shifted rn.
 WHERE wp.[OrderWorkPlanId] = @OrderWorkPlanId
 )
 ,
@@ -159,13 +178,21 @@ FIRST_VALUE(r.[OrderNumber]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [OrderNu
 FIRST_VALUE(r.[CustomerId]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerId],
 FIRST_VALUE(r.[CustomerName]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerName],
 FIRST_VALUE(r.[CustomerNameENG]) OVER(ORDER BY r.[OrderWorkPlanId] DESC) as [CustomerNameENG],
-FIRST_VALUE(COALESCE(r.[OrderDetailId],n.[OrderDetailId])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrderDetailId],
-FIRST_VALUE(COALESCE(r.[OrderLineCnt],n.[OrderLineCnt])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrderLineCnt],
-FIRST_VALUE(COALESCE(r.[OrdersProductTypeId],n.[OrdersProductTypeId])) OVER(PARTITION BY r.[OrderDetailId] ORDER BY r.[OrderDetailId]) as [OrdersProductTypeId],
+-- MBA-920: the line's own values, from its slot. These were FIRST_VALUE(...) OVER(PARTITION BY r.OrderDetailId),
+-- and every slot with no item has r.OrderDetailId NULL, so all the work plan's empty slots fell into one
+-- partition and took one arbitrary line's id, count and product type: STAGE LA26101808 returned its five
+-- empty slots (lines 55, 55, 56, 57 and 58's second) all as line 58. 1,287 STAGE work plans have empty
+-- slots on two or more lines. n is always this row's line (r is joined on it), so nothing else changes.
+n.[OrderDetailId],
+n.[OrderLineCnt],
+n.[OrdersProductTypeId],
 COALESCE(opt1.[OrdersProductTypeName],opt2.[OrdersProductTypeName]) AS [OrdersProductType],
 COALESCE(opt1.[OrdersProductTypeNameENG],opt2.[OrdersProductTypeNameENG]) AS [OrdersProductTypeENG],
 r.[OrderDetailsItemId],
-r.[ActualCalibrationDate],	
+-- MBA-920 (PR #130 review 3): this and the other line columns below come from the slot's own line (odp and
+-- its lookups, the plan's customer), not from r: a slot after a line's devices has no r row, so it came
+-- back with NULL categories and ActualCalibrationDate, and an address of ', '.
+GETDATE() AS [ActualCalibrationDate],
 r.[NextCalibrationDate],	
 r.[SerialNumber],
 r.[ManufacturerNumber],
@@ -188,10 +215,10 @@ CASE
 	THEN CONCAT(@MbaPrefix, '/', @MbaPrefixMaxNo + g.GenNo)
 ELSE r.[MbaReportNumber]
 END as [MbaReportNumber],
-r.[MainCategoryId] as [OrdersMainCategoryId],	
-r.[OrdersMainCategory],
-r.[OrdersSecondaryCategoryId],	
-r.[OrdersSecondaryCategory],
+odp.[MainCategoryId] as [OrdersMainCategoryId],
+omcp.[MainCategoryName] as [OrdersMainCategory],
+odp.[SecondaryCategoryId] as [OrdersSecondaryCategoryId],
+ocp.[SecondaryCategoryName] as [OrdersSecondaryCategory],
 r.[CalibrationSpecificationId],	
 r.[CalibrationSpecification],
 r.[SpecificationReferenceId],	
@@ -234,8 +261,8 @@ odi.ReportPageSettings,          -- MBA-1005: the Report screen's choices (JSON)
 odi.RequiredProbability,
 odi.ReportLanguage,
 CONCAT(u.FirstName,' ',u.LastName) as CalibratorFullName,
-COALESCE(odi.SiteAddress,cs.CustomerSiteAddress, CONCAT(r.[CustAddress], ', ', r.[CustCity])) as SiteAddress,
-COALESCE(cs.CustomerSiteAddressENG, IIF(r.[CustAddressENG] IS NOT NULL AND r.[CustCityENG] IS NOT NULL, CONCAT(r.[CustAddressENG], ', ', r.[CustCityENG]), r.[CustAddressENG])) as SiteAddressENG,
+COALESCE(odi.SiteAddress,cs.CustomerSiteAddress, CONCAT(custp.[CustomerAddress], ', ', custp.[CustomerCity])) as SiteAddress,
+COALESCE(cs.CustomerSiteAddressENG, IIF(custp.[CustomerAddressENG] IS NOT NULL AND custp.[CustomerCityENG] IS NOT NULL, CONCAT(custp.[CustomerAddressENG], ', ', custp.[CustomerCityENG]), custp.[CustomerAddressENG])) as SiteAddressENG,
 odi.ProductLocation,
 odi.[OrdersDeviceManufacturer],
 odi.[DiagramMapLink],
@@ -270,15 +297,22 @@ LEFT JOIN result as r ON  r.OrderDetailId = n.OrderDetailId and r.rn = n.cnt
 LEFT JOIN mbaGen as g ON g.OrderDetailId = n.OrderDetailId AND g.cnt = n.cnt
 LEFT JOIN [dbo].[OrdersProductTypes] as opt1 ON n.[OrdersProductTypeId] = opt1.[OrdersProductTypeId]
 LEFT JOIN [dbo].[OrdersProductTypes] as opt2 ON r.[OrdersProductTypeId] = opt2.[OrdersProductTypeId]
-LEFT JOIN [dbo].[CalibratorsToWorkPlan] as ctwp ON ctwp.[OrderWorkPlanId] = COALESCE(r.[OrderWorkPlanId],n.[OrderWorkPlanId]) AND ctwp.[CalibratorId] = @LoggedInUserId AND ctwp.IsDeleted = 0
+-- MBA-920: a CalibratorsToWorkPlan join stood here too; it fed no column and doubled rows (see result).
 LEFT JOIN [dbo].[OrderDetailsItems] as odi ON n.OrderDetailId = odi.OrderDetailId AND odi.[OrderDetailsItemId] = r.[OrderDetailsItemId]
 LEFT JOIN [dbo].[Users] as u ON odi.MainCalibratorId = u.ID
 LEFT JOIN [dbo].[MeasurementDeviceUnits] as smu ON smu.MeasurementDeviceUnitId = odi.[SecondaryMeasurementUnitId] -- MBA-800
-LEFT JOIN [dbo].[OrderDetails] as od ON od.OrderDetailId = odi.OrderDetailId
-LEFT JOIN [dbo].[CustomerSites] as cs ON od.CustomerSiteId = cs.CustomerSiteId
--- od is reached through odi here, so rows with no item would lose the part data;
--- join OrderDetails straight off the numbers CTE instead.
-LEFT JOIN [dbo].[OrderDetails]   as odp ON odp.OrderDetailId = n.OrderDetailId
+-- MBA-920: OrderDetails is joined once, off the numbers CTE and pinned to the slot's work plan.
+-- OrderDetailId is an identity but STAGE has one on two work plans (58: LA26101808 and LA26101817, test
+-- data); joined on the id alone, this join and a second one through odi (removed in review 3, its only
+-- use was the site) doubled that line's rows: LA26101808 returned its one device four times.
+LEFT JOIN [dbo].[OrderDetails]   as odp ON odp.OrderDetailId = n.OrderDetailId AND odp.OrderWorkPlanId = n.OrderWorkPlanId
+-- MBA-920 (PR #130 review 3): the line columns of every slot, from its own line and the plan's customer.
+-- The site was reached through od (only slots with a device); odp is the same line for those.
+LEFT JOIN [dbo].[CustomerSites] as cs ON odp.CustomerSiteId = cs.CustomerSiteId
+LEFT JOIN [dbo].[MainCategories] as omcp ON odp.[MainCategoryId] = omcp.ID
+LEFT JOIN [dbo].[SecondaryCategories] as ocp ON odp.[SecondaryCategoryId] = ocp.ID
+LEFT JOIN [dbo].[OrderWorkPlans] as wpp ON wpp.OrderWorkPlanId = n.OrderWorkPlanId
+LEFT JOIN [dbo].[Customers] as custp ON custp.CustomerId = wpp.CustomerId
 -- resolve by CATALOG NUMBER: OrderDetails.PART is wrong on 169 lines (it points at a different
 -- Priority product), while PartName is authoritative and PART.PARTNAME is unique.
 LEFT JOIN [dbo].[CrmPartInfo]    as cpi ON cpi.PartName = odp.PartName
