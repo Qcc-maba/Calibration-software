@@ -5,7 +5,8 @@
     - A new cycle is returned with its id, not deleted, changed just now (UTC, with a Z).
     - The server's local time is converted to UTC with daylight saving (on STAGE and PROD, Israel:
       winter UTC+2, summer UTC+3). Steps 2-6 expect Israel and are skipped on a server in another
-      zone (a local Docker copy runs on UTC); steps 1 and 7 hold everywhere.
+      zone (a local Docker copy runs on UTC); steps 1 and 7 hold everywhere. A stamp in the hour
+      that repeats when daylight saving ends reads as the later pass.
     - The latest change wins, whichever row holds it: the cycle, its markers, its remarks or its
       measurement points (live or soft-deleted); rows of another cycle on the line do not count.
     - A deleted cycle is returned with IsDeleted = 1 and its id.
@@ -116,6 +117,13 @@ UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-02-01T12:00:00', UpdatedDat
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
 INSERT @Out SELECT N'6 another cycle''s rows do not count', '2026-02-01T10:00:00Z',
+    (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
+
+/* 6. The hour that repeats when daylight saving ends reads as its second pass (UTC+2), the later one */
+UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-10-25T01:30:00', UpdatedDate = NULL
+WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
+DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
+INSERT @Out SELECT N'6 repeated hour (25 Oct 2026 01:30): the second pass, 23:30 UTC', '2026-10-24T23:30:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
 /* 7. A deleted cycle is returned, with its id, deleted */
