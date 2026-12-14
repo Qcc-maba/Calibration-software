@@ -25,8 +25,16 @@ BEGIN
         RequestedBy        INT           NULL,
         /* when its ranges were last worked out: at Send, and again whenever late samples arrived */
         LinkedUtc          DATETIME2(3)  NULL,
+        /* a relink failed (review of #131): the next dbo.SaveCalibrationSamples call tries it again */
+        NeedsRelink        BIT           NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_NeedsRelink DEFAULT (0),
 
         CONSTRAINT PK_CalibrationReportSampleLinks PRIMARY KEY CLUSTERED (OrderDetailsItemId)
     );
 END
+GO
+
+/* an earlier draft of this table had no NeedsRelink (only ever deployed on local copies) */
+IF COL_LENGTH('dbo.CalibrationReportSampleLinks', 'NeedsRelink') IS NULL
+    ALTER TABLE dbo.CalibrationReportSampleLinks
+        ADD NeedsRelink BIT NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_NeedsRelink DEFAULT (0);
 GO

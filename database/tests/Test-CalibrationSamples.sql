@@ -22,7 +22,7 @@ SET XACT_ABORT OFF;  /* a refusal must not end the script */
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(400), Actual NVARCHAR(400));
 DROP TABLE IF EXISTS #R;
-CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, Relinked INT, ConflictSamples NVARCHAR(MAX));
+CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, Relinked INT, RelinkFailed INT, ConflictSamples NVARCHAR(MAX));
 DROP TABLE IF EXISTS #G;
 CREATE TABLE #G (LoggerKey NVARCHAR(64), FromUtc DATETIME2(3), ToUtc DATETIME2(3), Outcome VARCHAR(10),
                  ScansOnServer INT, RowsOnServer INT);
@@ -145,6 +145,13 @@ INSERT @Out SELECT N'7 another sensor''s logger is not linked', N'0',
 INSERT @Out SELECT N'7 the Send is recorded for later samples', N'1 | 9999999\1',
     (SELECT CONCAT(COUNT(*), N' | ', MAX(MbaReportNumber)) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line);
 
+/* 7c. a relink that failed is tried again by the next call, whatever its chunk holds (review of #131) */
+UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 1 WHERE OrderDetailsItemId = @Line;
+DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @Two, @Apply = 1;
+INSERT @Out SELECT N'7c a device marked NeedsRelink: linked again by a chunk with nothing new', N'0 | 1 | 0 | 0',
+    CONCAT((SELECT Inserted FROM #R), N' | ', (SELECT Relinked FROM #R), N' | ', (SELECT RelinkFailed FROM #R), N' | ',
+           (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line));
+
 /* 7b. samples copied after the Send: the device is linked again (review of #131) */
 DECLARE @Late NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
 DECLARE @LateScans NVARCHAR(MAX) = REPLACE(REPLACE(N'[{"session":"T-3","seq":7,"logger":"@K","time":"2099-01-01T10:00:20","utc":"2099-01-01T08:00:20Z",
@@ -159,6 +166,17 @@ INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email
 INSERT @Out SELECT N'7 with its cycle deleted the device''s link is cleared', N'0 | 0',
     CONCAT((SELECT COUNT(*) FROM #G WHERE LoggerKey = @Logger), N' | ',
            (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger));
+/* 9. a station window in UTC: the repeated hour (Israel, 25 Oct 2026 01:00-02:00) is covered at both edges */
+INSERT @Out SELECT N'9 a window that ends in the repeated hour ends on its second pass', N'2026-10-24 22:00:00.000 - 2026-10-24 23:30:00.000',
+    (SELECT CONCAT(CONVERT(VARCHAR(23), FromUtc, 121), N' - ', CONVERT(VARCHAR(23), ToUtc, 121))
+     FROM dbo.fnStationWindowUtc('2026-10-25T01:00:00', '2026-10-25T01:30:00'));
+INSERT @Out SELECT N'9 a window that starts in it starts on its first pass', N'2026-10-24 22:30:00.000 - 2026-10-25 01:00:00.000',
+    (SELECT CONCAT(CONVERT(VARCHAR(23), FromUtc, 121), N' - ', CONVERT(VARCHAR(23), ToUtc, 121))
+     FROM dbo.fnStationWindowUtc('2026-10-25T01:30:00', '2026-10-25T03:00:00'));
+INSERT @Out SELECT N'9 an ordinary window: winter and summer', N'2026-12-14 08:00:00.000 - 2026-07-01 07:00:00.000',
+    CONCAT((SELECT CONVERT(VARCHAR(23), FromUtc, 121) FROM dbo.fnStationWindowUtc('2026-12-14T10:00:00', '2026-12-14T11:00:00')), N' - ',
+           (SELECT CONVERT(VARCHAR(23), ToUtc, 121) FROM dbo.fnStationWindowUtc('2026-07-01T09:00:00', '2026-07-01T10:00:00')));
+
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* Refusals run outside the transaction: the procedures run with XACT_ABORT ON, so a THROW inside it
@@ -180,7 +198,8 @@ FETCH NEXT FROM bad INTO @Name, @Json;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     BEGIN TRY
-        DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @Json, @Apply = 1;
+        /* a dry run: validation comes first, and a regression writes nothing (review of #131) */
+        DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @Json, @Apply = 0;
         SET @Refused += @Name + N': accepted; ';
     END TRY
     BEGIN CATCH

@@ -211,9 +211,15 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped)
         {
+            return BuildSamples(sessionId, rows, zone, out skipped, warm: true);
+        }
+
+        private IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped, bool warm)
+        {
             var scans = new List<SampleScan>(rows.Count);
             var missed = new List<long>();
             skipped = missed;
+            if (warm) WarmSampleHistory(sessionId, rows, zone);
             Dictionary<string, DateTime> lastUtc;
             lock (_lock)
             {
@@ -262,6 +268,35 @@ namespace Maba.VCT.Core.Journal
                 }
             }
             return scans;
+        }
+
+        /// <summary>
+        /// Review of #131: after a VCT restart the history is empty, so a page that starts inside the repeated hour
+        /// with a PC-timed scan would have nothing to place it after. Only then, the session's rows before the page
+        /// are built once from the journal (a page at a time, outside the lock) to fill the history.
+        /// </summary>
+        private void WarmSampleHistory(string sessionId, IList<JArray> rows, TimeZoneInfo zone)
+        {
+            if (rows.Count == 0 || rows[0] == null || rows[0].Count == 0) return;
+            long firstSeq = (long)rows[0][0];
+            if (!rows.Any(r => JournalReadingBuilder.IsAmbiguousPcTimed(r, zone))) return;
+            lock (_lock)
+            {
+                if (string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal) && _sampleUtcHistory.Values.Any(l => l.Count > 0 && l[0].Key < firstSeq))
+                {
+                    return;
+                }
+            }
+            long after = 0;
+            while (after < firstSeq - 1)
+            {
+                var earlier = _journal.ReadSamples(after, 2000, int.MaxValue, out var readSession, out var more, out var last);
+                if (!string.Equals(readSession, sessionId, StringComparison.Ordinal)) return;
+                var before = earlier.Where(r => r.Count > 0 && (long)r[0] < firstSeq).ToList();
+                if (before.Count > 0 && BuildSamples(sessionId, before, zone, out _, warm: false) == null) return;
+                if (!more || last <= after || before.Count < earlier.Count) return;
+                after = last;
+            }
         }
 
         /// <summary>Scans remembered per logger, the oldest dropped beyond this.</summary>

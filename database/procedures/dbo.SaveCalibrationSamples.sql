@@ -23,9 +23,10 @@ GO
         one row - Received (channel rows sent), Inserted (or WouldInsert with @Apply = 0),
         AlreadyThere (stored with the same raw value, value and flag), Conflicts (stored with a
         different raw value, value or flag - the stored row is kept), and ConflictSamples, a JSON
-        array of up to 20 of them, sent and stored side by side, and Relinked (devices already sent whose
-        report was linked again because these scans fell in their cycles - review of #131). One result set
-        only: Prisma's $queryRaw reads the first one.
+        array of up to 20 of them, sent and stored side by side, Relinked (devices already sent whose report was
+        linked again because these scans fell in their cycles, or whose earlier relink had failed - review of
+        #131) and RelinkFailed (marked NeedsRelink; the next call tries them again). One result set only:
+        Prisma's $queryRaw reads the first one.
         A row sent twice in one chunk counts once.
 
     Refused with THROW 51000: an unknown user, malformed JSON, a missing or malformed required field,
@@ -170,20 +171,32 @@ BEGIN
     COMMIT TRANSACTION;
 
     /* Review of #131: a report sent before these scans arrived is linked again, so it covers them. Only devices
-       already sent (dbo.CalibrationReportSampleLinks) whose cycle windows hold a scan just stored. A failed
-       relink is left for the next chunk: the samples are stored either way - unless the caller runs this inside
-       its own transaction, which then gets the error. */
-    DECLARE @Relinked INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
-    IF @Apply = 1 AND EXISTS (SELECT 1 FROM #Compared WHERE Outcome = 'New')
+       already sent (dbo.CalibrationReportSampleLinks) whose cycle windows hold a scan just stored, and devices
+       whose relink failed before. A failed relink is marked NeedsRelink and tried again by the next call: the
+       samples are stored either way - unless the caller runs this inside its own transaction, which then gets
+       the error. */
+    DECLARE @Relinked INT = 0, @RelinkFailed INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
+    DECLARE @NewFrom DATETIME2(3), @NewTo DATETIME2(3);
+    SELECT @NewFrom = MIN(ScanTimeLocal), @NewTo = MAX(ScanTimeLocal) FROM #Compared WHERE Outcome = 'New';
+    IF @Apply = 1 AND (@NewFrom IS NOT NULL OR EXISTS (SELECT 1 FROM dbo.CalibrationReportSampleLinks WHERE NeedsRelink = 1))
     BEGIN
+        /* the devices whose cycle windows hold a scan just stored, by UTC as the link matches them, and any device
+           whose relink failed before (review of #131: the next call retries it, not only a chunk in its window) */
         DECLARE @RelinkItems TABLE (OrderDetailsItemId INT PRIMARY KEY, MbaReportNumber NVARCHAR(50));
         INSERT INTO @RelinkItems (OrderDetailsItemId, MbaReportNumber)
         SELECT l.OrderDetailsItemId, MAX(l.MbaReportNumber)
         FROM dbo.CalibrationReportSampleLinks AS l
-        JOIN dbo.CalibrationCycles AS c ON c.OrderDetailsItemId = l.OrderDetailsItemId AND c.IsDeleted = 0
-        WHERE EXISTS (SELECT 1 FROM #Compared AS n
-                      WHERE n.Outcome = 'New'
-                        AND n.ScanTimeLocal BETWEEN c.CalibrationCycleStartDate AND c.CalibrationCycleEndDate)
+        WHERE l.NeedsRelink = 1
+           OR EXISTS (SELECT 1
+                      FROM dbo.CalibrationCycles AS c
+                      CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
+                                                         CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
+                      WHERE c.OrderDetailsItemId = l.OrderDetailsItemId AND c.IsDeleted = 0
+                        /* a coarse cut first (a day either side covers any zone offset), then the exact UTC test */
+                        AND c.CalibrationCycleStartDate <= DATEADD(DAY, 1, @NewTo)
+                        AND c.CalibrationCycleEndDate >= DATEADD(DAY, -1, @NewFrom)
+                        AND EXISTS (SELECT 1 FROM #Compared AS n
+                                    WHERE n.Outcome = 'New' AND n.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc))
         GROUP BY l.OrderDetailsItemId;
 
         DROP TABLE IF EXISTS #Linked;
@@ -201,11 +214,13 @@ BEGIN
                 SET @Relinked += 1;
             END TRY
             BEGIN CATCH
-                /* Review of #131. Called on its own (the app): only the relink's own transaction is rolled back and
-                   the samples, committed above, stay. Inside a caller's transaction a rollback would take the caller's
-                   work with it, so the error goes to the caller, whose transaction it decides. */
+                /* Review of #131. Called on its own (the app): only the relink's own transaction is rolled back, the
+                   samples committed above stay, and the device is marked to be relinked by the next call. Inside a
+                   caller's transaction a rollback would take the caller's work with it: the error goes to the caller. */
                 IF @TranCountAtStart > 0 THROW;
                 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+                UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 1 WHERE OrderDetailsItemId = @Item;
+                SET @RelinkFailed += 1;
             END CATCH
             FETCH NEXT FROM relink INTO @Item, @Report;
         END
@@ -219,6 +234,7 @@ BEGIN
            AlreadyThere = (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'Same'),
            Conflicts    = (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'Conflict'),
            Relinked     = @Relinked,
+           RelinkFailed = @RelinkFailed,
            ConflictSamples =
                (SELECT TOP (20) logger = LoggerKey, utc = CONVERT(VARCHAR(23), ScanTimeUtc, 126) + 'Z', ch = Channel,
                        sentRaw = RawValue, sentValue = Value, sentFlag = Flag,

@@ -425,7 +425,9 @@ namespace Maba.VCT.Core.Journal
 
                 double? value = null;
                 double? rawValue = i < raw.Count && raw[i].Type != JTokenType.Null ? (double)raw[i] : (double?)null;
-                if (rawValue.HasValue && TryCorrect(family, config, sensor, seq, rawValue.Value, out double corrected)) value = corrected;
+                // Review of #131: NaN or infinity is no reading - JSON would carry it as text and the database refuses it
+                if (rawValue.HasValue && !IsFinite(rawValue.Value)) rawValue = null;
+                if (rawValue.HasValue && TryCorrect(family, config, sensor, seq, rawValue.Value, out double corrected) && IsFinite(corrected)) value = corrected;
                 var flag = flags?[channel.ToString(CultureInfo.InvariantCulture)];
 
                 scan.Channels.Add(new SampleChannel
@@ -469,6 +471,21 @@ namespace Maba.VCT.Core.Journal
             if (string.IsNullOrWhiteSpace(text)) return null;
             text = text.Trim();
             return text.Length <= max ? text : text.Substring(0, max);
+        }
+
+        private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+        /// <summary>
+        /// MBA-1012 6a: whether a sample row is timed by the PC and falls in the hour that repeats when the clocks go
+        /// back - the only rows whose UTC depends on the scan before them.
+        /// </summary>
+        public static bool IsAmbiguousPcTimed(JArray row, TimeZoneInfo zone)
+        {
+            if (row == null || row.Count < 5) return false;
+            if (row[3] != null && row[3].Type == JTokenType.String && !string.IsNullOrEmpty((string)row[3])) return false;
+            if (row[4] == null || row[4].Type != JTokenType.String) return false;
+            return DateTime.TryParseExact((string)row[4], SessionJournal.TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pc)
+                && zone.IsAmbiguousTime(DateTime.SpecifyKind(pc, DateTimeKind.Unspecified));
         }
 
         /// <summary>The database holds a logger key of at most this many characters.</summary>

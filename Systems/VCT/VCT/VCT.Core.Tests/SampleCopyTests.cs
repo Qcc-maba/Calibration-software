@@ -136,6 +136,23 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void Sample_ANonFiniteValue_IsNoReading()
+        {
+            // Review of #131: JSON carries NaN / Infinity as text, which the database refuses for the whole chunk.
+            var b = new JournalReadingBuilder { SessionId = "S" };
+            b.ApplyEvent(3, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S"), (2, "S")) });
+            b.ApplyEvent(4, "CertificateLoaded", new JObject { ["sensor"] = "S", ["certificate"] = Table31_98 });
+
+            Assert.IsTrue(b.TryBuildSample(Row(5, 0, T0, 1, null, double.NaN, double.PositiveInfinity), Israel, null, out var scan));
+
+            Assert.IsNull(scan.Channels[0].Raw);
+            Assert.IsNull(scan.Channels[0].Value);
+            Assert.AreEqual("M", scan.Channels[0].Flag);
+            Assert.IsNull(scan.Channels[1].Raw);
+            Assert.AreEqual("M", scan.Channels[1].Flag);
+        }
+
+        [TestMethod]
         public void Sample_LongSerialWithoutMabaId_IsCutToFitTheKey()
         {
             var b = new JournalReadingBuilder { SessionId = "S", StationName = "CALIBRATION-STATION-07" };
@@ -422,6 +439,42 @@ namespace Maba.VCT.Core.Tests
                     Assert.AreEqual(utcBySeq[(long)scan["seq"]], (string)scan["utc"], "seq " + (long)scan["seq"]);
                 }
                 Assert.AreEqual("2026-10-24T23:10:00.000Z", (string)((JArray)again["scans"])[0]["utc"]);
+            }
+        }
+
+        [TestMethod]
+        public void GetSamples_AfterARestart_APageStartingOnTheSecondPassStillGetsIt()
+        {
+            // Review of #131: the history is in memory; after a restart it is rebuilt from the journal for this.
+            long secondPass;
+            string session;
+            using (var s = Start())
+            {
+                s.Journal.EnsureSession("test");
+                int loggerRef = s.Journal.BindLogger("DAQ9600,1", "Daq9600", "31-83");
+                s.Journal.RecordScanConfig(loggerRef, new JObject
+                {
+                    ["family"] = "Daq9600",
+                    ["function"] = "VoltageDc",
+                    ["channels"] = new JArray(new JObject { ["ch"] = 1, ["sensor"] = "V" }),
+                    ["intervalSec"] = 600,
+                });
+                foreach (var t in new[] { "01:30", "01:50", "01:10" })
+                {
+                    var pc = DateTime.ParseExact("2026-10-25 " + t, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    s.Journal.RecordScan(loggerRef, null, pc, new double?[] { 1.0 }, null);
+                }
+                secondPass = s.Journal.LastSeq;
+                session = s.Journal.SessionId;
+            }
+
+            using (var restarted = Start())
+            {
+                Assert.AreEqual(session, restarted.Journal.SessionId, "the unfinished session is resumed");
+                var page = restarted.Ask("{\"op\":\"GetSamples\",\"fromSeq\":" + (secondPass - 1) + ",\"session\":\"" + session + "\"}");
+                var scans = (JArray)page["scans"];
+                Assert.AreEqual(1, scans.Count);
+                Assert.AreEqual("2026-10-24T23:10:00.000Z", (string)scans[0]["utc"], "the second pass, not the first pass's 22:10");
             }
         }
 
