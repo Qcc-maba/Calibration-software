@@ -252,8 +252,9 @@ These four are the difference between "the instrument answers `*IDN?` but never 
 five-minute question and a five-hour one. All were found against hardware.
 
 **Transports are discovered, not configured.** `Settings/VCT.json` holds **one** tunnel — the TCP
-listener, which has nothing to discover because it waits for a device to dial in — plus one per
-network instrument, which nothing can discover (see "Network loggers" below). Everything else is
+listener, which has nothing to discover because it waits for a device to dial in. A network
+instrument cannot be discovered either; its address comes from the database (see "Network loggers"
+below), or from a hand-written tunnel in `VCT.json`. Everything else is
 found at startup by `ComLayer.TransportDiscovery` and turned into a tunnel by
 `ServerCore.DiscoverTransportTunnels`. USB and GPIB are enumerated through VISA (`viFindRsrc`), so a
 handle is only ever opened where something answers; serial baud cannot be enumerated, so each
@@ -359,23 +360,34 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
 - **MBA-1071 is the standing ticket for adding an instrument.** Every new device or unit goes through
   it, and stays In Progress. What a new unit needs is step 9 of the `bringing-up-an-instrument` skill;
   a new family is the whole touch-list there, and a network instrument's tunnel is its step 6.
-- **The app's logger setup overwrites the address.** `dbo.AssignMeasurmentDevicesToCalibrator` sets
-  `IP` and `Connection` from what the calibrator saves, NULL when the field is empty. A logger that
-  loses its address this way gets it back by re-running the script above.
+- **A network logger's `Connection` must be `IP`.** The app's logger setup only knows `COM` and `IP`
+  and opens anything else as COM, falls back to `COM1`, and a save writes `IP = 'COM1'` over the
+  address (`dbo.AssignMeasurmentDevicesToCalibrator` writes `IP` and `Connection` as saved). All 16
+  were set to `IP` on 2026-12-14 by `database/data/Set-NetworkLoggerConnection.sql`; a lost address
+  comes back by re-running `Set-NetworkLoggerIPs.sql`.
 - **`IP` also holds COM ports** (`COM1`, `COM7`) on some rows, although a `Connection` column exists.
   Do not assume an `IP` value is an address.
-- **The station does not read `MeasurementDevices.IP`.** A network instrument cannot be discovered
-  (see the runtime section above); the server connects out to it only through a tunnel with
-  `TcpClientAddress` / `TcpClientPort` in that station's `Settings\VCT.json`. That connection type
-  (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83 on 2026-11-26. Whether a
-  station should take its tunnels from the database instead is an open decision on MBA-1071 - do not
-  build it before it is made.
+- **The station dials the network loggers its calibrator owns, from `MeasurementDevices.IP`**
+  (MBA-1071). `CalibratorLoggerSettingsFromDb.ApplyNetworkLoggers` reads the loggers with `Connection`
+  `IP` whose sensor relations the signed-in calibrator was the last to save
+  (`SensorToLoggerRelation.UpdateUserID`, last save wins since MBA-1056) and adds one in-memory tunnel
+  per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`). It runs at startup (App.config
+  email) and again on every sign-in, replacing the previous calibrator's `DB` tunnels; the rediscovery
+  pass dials them within `RediscoverIntervalSeconds`, so that timer now always runs. They are never
+  written to `VCT.json`. **Assumption, asked of Nofar on MBA-1071 (Jira comment 38923):** one calibrator per
+  station - a calibrator signed in on two stations makes both dial the same loggers, and a colleague's
+  save moves a logger to their station. Relations with no owner (pre-MBA-902) are not dialled, so a
+  logger is dialled only after someone saves its setup in the app. A link already open to a logger that
+  is no longer this calibrator's stays open until it drops or the server restarts. A hand-written
+  `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
+  twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83
+  on 2026-11-26.
 - **The Hydra III has never run over the network.** `Hydra3BLCore` has only been used on a local
   connection; its first network run is still to be captured into its `protocol.md`.
 - **A direct cable (no office network) needs nothing.** Every calibration station has a fixed address
   on its Ethernet card, `10.3.4.x` / `255.255.0.0` (x = the laptop's number), in the same `10.3.0.0/16`
-  as the loggers' `10.3.3.x`, so a logger plugged straight into a station connects, and the station's
-  `VCT.json` tunnel is the same in the office and on the cable. Keep `10.3.4.x` for stations only. A PC
+  as the loggers' `10.3.3.x`, so a logger plugged straight into a station connects, and its address is
+  the same in the office and on the cable. Keep `10.3.4.x` for stations only. A PC
   that is not a station (DHCP) gets `169.254.x.x` on a cable and needs a temporary free `10.3.x.x/16`.
   Details: the DAQ-9600 `protocol.md`, "כבל ישיר למחשב".
 - **Never touch an instrument's Telnet port.** It locks after three wrong passwords. Check an

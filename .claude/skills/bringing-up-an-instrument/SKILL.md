@@ -114,15 +114,17 @@ The folders are organisational only: namespaces stay `...HydraDevices.BLCore` /
 |---|---|---|
 | Serial | discovered: each port probed with `*IDN?` across `SerialBaudCandidates` | nothing; Bluetooth ports are never probed |
 | GPIB, USB (VISA) | discovered: `viFindRsrc` | the driver (NI-488.2 / 32-bit VISA) on the station |
-| Network | **never discovered** | a tunnel in that station's `Settings\VCT.json` |
+| Network | **never discovered** | its `IP:port` in `MeasurementDevices.IP` with `Connection` `IP` (step 9); the station of the calibrator who saves its setup in the app dials it |
 
 Discovery is described under "VCT runtime" in `Systems/VCT/CLAUDE.md`. For a network instrument:
 
-- **A tunnel with `TcpClientAddress` and `TcpClientPort`** (optional `TcpConnectTimeoutMs`) makes the
-  server dial out through `TcpInstrumentCom` (#87). The listening tunnel (`Address`/`Ports`) only waits
-  for a device to dial in - it never reaches a LAN instrument. A tunnel is reconnected on every
-  rediscovery pass while its link is down, even with `AutoDiscoverTransports` off, so
-  `RediscoverIntervalSeconds` must stay above 0.
+- **The station dials the address from the database** (MBA-1071): every network logger its signed-in
+  calibrator owns becomes an in-memory tunnel with `TcpClientAddress` and `TcpClientPort`, dialled
+  through `TcpInstrumentCom` (#87). Who owns what, and the assumption behind it: "Network loggers" in
+  `Systems/VCT/CLAUDE.md`. A hand-written tunnel with those two fields in `Settings\VCT.json` still
+  works, for a bench test with no database. The listening tunnel (`Address`/`Ports`) only waits for a
+  device to dial in - it never reaches a LAN instrument. A tunnel is connected and reconnected on every
+  rediscovery pass while its link is down, so `RediscoverIntervalSeconds` must stay above 0.
 - **The port is the one in the instrument's own menu, not the manual's.** The DAQ-9600 ships with
   **3490** ("TCP port number"); nothing listens on the 5025 its manual gives. MABA's Hydra III 2638A
   units are listed on 3490 too, but no Hydra has been tried over the network yet. Confirm with `*IDN?`
@@ -178,8 +180,9 @@ without a capture.
 Every new unit, of a new family or a known one, also gets:
 
 - a `dbo.MeasurementDevices` row on **STAGE and PROD**: manufacturer, model, serial, the address
-  (`IP:port`) or COM port, connection - through a `database/data/` script per the `changing-a-database`
-  skill, found by `MabaID`, never by `ID`;
+  (`IP:port`) or COM port, connection (`IP` for a network instrument - anything else makes the app's
+  logger setup write `COM1` over the address) - through a `database/data/` script per the
+  `changing-a-database` skill, found by `MabaID`, never by `ID`;
 - a fixed address from IT's list or a DHCP reservation, unique per instrument - never one that merely
   looks free (10.3.3.74 was already taken);
 - a line on MBA-1071: device, address, result. The ticket stays In Progress.

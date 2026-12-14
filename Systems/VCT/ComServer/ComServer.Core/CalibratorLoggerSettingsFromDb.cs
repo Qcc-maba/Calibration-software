@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Configuration;
+using System.Linq;
 using System.Data;
 using System.Data.SqlClient;
 using System.Text.RegularExpressions;
@@ -89,11 +91,71 @@ namespace Maba.VCT.CommServer.Core
         }
 
         /// <summary>
-        /// If CalibratorUserEmail is set and DB is reachable, updates the first serial tunnel with COM port and baud from DB.
+        /// MBA-1071: the network loggers this calibrator owns - the ones they were the last to save in the app's logger
+        /// setup (SensorToLoggerRelation.UpdateUserID, last save wins since MBA-1056) with Connection 'IP' and their
+        /// address in MeasurementDevices.IP. Relations with no owner (saved before MBA-902) are left out on purpose:
+        /// the logger setup popup shows them to everyone, but every station would then dial the same logger.
+        /// </summary>
+        private const string OwnedNetworkLoggersSql = @"
+SELECT DISTINCT md.MabaID, LTRIM(RTRIM(md.IP)) AS IP
+FROM dbo.MeasurementDevices AS md
+JOIN dbo.MeasurementDevicesMainClasses AS mc ON mc.Id = md.MainClassId AND mc.NameEnglish = 'Data logger'
+JOIN dbo.SensorToLoggerRelation AS srl ON srl.LoggerMeasurementDeviceId = md.ID AND srl.IsDeleted = 0
+JOIN dbo.GetSourceFilterByEmail(@Email) AS u ON u.UserId = srl.UpdateUserID
+WHERE md.IsDeleted = 0
+  AND LTRIM(RTRIM(md.[Connection])) = 'IP'
+  AND NULLIF(LTRIM(RTRIM(md.IP)), '') IS NOT NULL
+ORDER BY md.MabaID;";
+
+        /// <summary>
+        /// MBA-1071: replaces the in-memory "DB ..." network tunnels with this calibrator's network loggers. The
+        /// rediscovery pass dials every configured network tunnel that has no link yet, so the loggers are connected
+        /// within one pass - at startup, or after the calibrator signs in. A link already open to a logger that is no
+        /// longer this calibrator's (another one signed in) stays open until it drops or the server restarts.
+        /// </summary>
+        private static void ApplyNetworkLoggers(SqlConnection conn, string email, VCTSettings settings)
+        {
+            var loggers = new List<KeyValuePair<string, string>>();
+            using (var cmd = new SqlCommand(OwnedNetworkLoggersSql, conn))
+            {
+                cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = email;
+                using (var r = cmd.ExecuteReader())
+                {
+                    while (r.Read())
+                    {
+                        loggers.Add(new KeyValuePair<string, string>(r["MabaID"] as string, r["IP"] as string));
+                    }
+                }
+            }
+
+            var before = (settings.Tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase).Select(t => t.Name).ToList();
+            settings.Tunnels = DatabaseTunnels.Replace(
+                settings.Tunnels, loggers, msg => VCT.Libs.Trace.Tracer.Info("[DB->HW] Network {0}.", msg));
+            var after = settings.Tunnels.Where(DatabaseTunnels.IsFromDatabase).ToList();
+
+            VCT.Libs.Trace.Tracer.Info(
+                "[DB->HW] Network loggers for {0}: {1}",
+                email,
+                after.Count == 0
+                    ? "none"
+                    : string.Join(", ", after.Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)));
+
+            var dropped = before.Except(after.Select(t => t.Name)).ToList();
+            if (dropped.Count > 0)
+            {
+                VCT.Libs.Trace.Tracer.Info(
+                    "[DB->HW] No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
+                    string.Join(", ", dropped.Select(n => n.Substring(DatabaseTunnels.NamePrefix.Length))));
+            }
+        }
+
+        /// <summary>
+        /// If the calibrator is known and DB is reachable: loads their network loggers (MBA-1071), and updates the first
+        /// serial tunnel with COM port and baud from DB.
         /// </summary>
         public static void TryApplyToVctSettings(VCTSettings settings)
         {
-            if (settings == null || settings.Tunnels == null || settings.Tunnels.Length == 0)
+            if (settings == null)
             {
                 return;
             }
@@ -123,6 +185,21 @@ namespace Maba.VCT.CommServer.Core
                 using (var conn = new SqlConnection(cs))
                 {
                     conn.Open();
+
+                    try
+                    {
+                        ApplyNetworkLoggers(conn, email, settings);
+                    }
+                    catch (Exception ex)
+                    {
+                        // the serial part below must still run
+                        VCT.Libs.Trace.Tracer.Info("[DB->HW] Failed to load network loggers for {0}: {1}", email, ex.Message);
+                    }
+
+                    if (settings.Tunnels == null || settings.Tunnels.Length == 0)
+                    {
+                        return;
+                    }
 
                     int? loggerDeviceId = null;
                     string comPort = null;

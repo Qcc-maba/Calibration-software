@@ -138,9 +138,10 @@ ServerCore.BroadcastToWebSockets  →  הודעת LoggerData  →  לקוחות 
 5. **מתקין** — המודול ב-`Installer/assets/Settings/ComServerSettings.json` **וגם**
    ב-`ComServerSettings.ModulesAddedOnUpgrade` (Setup מעתיק את הקובץ `onlyifdoesntexist`, כך שתחנה
    משודרגת לא רואה אותו); המשפחה ב-`Installer/assets/Settings/HydraBL_Settings.json`.
-6. **תעבורה** — סריאלי, GPIB ו-USB (VISA) מתגלים לבד. **רשת לא מתגלה**: tunnel ב-`VCT.json` של התחנה
-   עם `TcpClientAddress` + `TcpClientPort` (`TcpInstrumentCom`), על הפורט מתפריט המכשיר (DAQ-9600:
-   3490, לא 5025). לעולם לא פורט ה-Telnet.
+6. **תעבורה** — סריאלי, GPIB ו-USB (VISA) מתגלים לבד. **רשת לא מתגלה**: התחנה מתחברת לכתובת
+   (`IP:port`) שב-`MeasurementDevices.IP`, ללוגרים שהכייל המחובר שמר אחרון באפליקציה (MBA-1071), דרך
+   `TcpInstrumentCom`; tunnel ידני ב-`VCT.json` עם `TcpClientAddress` + `TcpClientPort` עדיין עובד.
+   הפורט הוא זה שמתפריט המכשיר (DAQ-9600: 3490, לא 5025). לעולם לא פורט ה-Telnet.
 7. **לוגרים** — `ChannelCertificates` / `ChannelDisconnects` לתעודה ולניתוק פר ערוץ, והמשפחה
    ב-`ChannelMasterFamilies`.
 8. **בדיקות ותיעוד** — בדיקות על תשובות שנלכדו מהמכשיר ב-`VCT.Core.Tests`; ו-`protocol.md` תחת
