@@ -119,14 +119,14 @@ DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemI
 INSERT @Out SELECT N'6 another cycle''s rows do not count', '2026-02-01T10:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
-/* 6. The hour that repeats when daylight saving ends reads as its second pass (UTC+2), the later one */
+/* 7. The hour that repeats when daylight saving ends reads as its second pass (UTC+2), the later one */
 UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-10-25T01:30:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
 INSERT @Out SELECT N'7 repeated hour (25 Oct 2026 01:30): the second pass, 23:30 UTC', '2026-10-24T23:30:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
-/* 7. A deleted cycle is returned, with its id, deleted */
+/* 8. A deleted cycle is returned, with its id, deleted */
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
 SELECT @Got = LastChangedUtc, @Deleted = IsDeleted FROM #C WHERE CycleUid = @U2;
