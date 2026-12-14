@@ -23,13 +23,22 @@
         T3  a calibrator with two live assignments on one work plan, run as that calibrator
         T4  the most recent work plan where a deleted device ranks inside its line's slots
         T5  the most recent deleted device, asked for by @OrderDetailsItems as the wizard does: nothing comes
-            back (decided 2026-12-14, PR #130 review 3: a returned dead row could be saved onto)
+            back (decided 2026-12-14, PR #130 review 3: a returned dead row could be saved onto); and, as a
+            positive control, a live device of the same plan asked for by id comes back exactly once
         T6  the most recent line with two or more live devices, its OrderLineCnt set to NULL (STAGE has no
             such line of its own): every device still comes back (the slot recursion used to stop at one)
-    Every row must also carry its own line's columns: categories and ActualCalibrationDate (they came from
-    r, which a slot after a line's devices, or on all but one item-less line, did not have).
+    Every row must also carry its own line's categories (they came from r, which a slot after a line's
+    devices, or on all but one item-less line, did not have). The ActualCalibrationDate half of that check
+    cannot fail today (the procedure returns GETDATE() on every row); it only guards a revert to r's value.
+    Refuses to run on CalibratorProd.
 */
 SET NOCOUNT ON;
+-- T6 writes inside a transaction. XACT_ABORT rolls it back on any error, a batch-aborting one included,
+-- and the TRY/CATCH below rolls back before rethrowing, so a failure never leaves a line at NULL under a lock.
+SET XACT_ABORT ON;
+
+IF DB_NAME() = N'CalibratorProd'
+    THROW 51000, 'Test-GetOrderDetailsDevicesEmptySlotLineIds writes inside a transaction (T6): not on PROD.', 1;
 
 -- Capture table shaped like the procedure's result (see Test-GetOrderDetailsDevicesCalibratorMabaNo.sql).
 DECLARE @Cols NVARCHAR(MAX) = (
@@ -105,9 +114,10 @@ FETCH NEXT FROM c INTO @Test, @Wp, @Email, @NullQtyLine;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     TRUNCATE TABLE #Out;
+    BEGIN TRY
     IF @NullQtyLine IS NOT NULL
     BEGIN
-        BEGIN TRAN;   -- T6: rolled back after its result is recorded
+        BEGIN TRAN;   -- T6: rolled back after its result is recorded, or in the CATCH below
         UPDATE dbo.OrderDetails SET OrderLineCnt = NULL WHERE OrderDetailId = @NullQtyLine AND OrderWorkPlanId = @Wp;
     END
     EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @LoggedInUserEmail = @Email',
@@ -125,7 +135,8 @@ BEGIN
     got AS (
         SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues, SUM(f.NoLineCols) AS RowsWithoutLineCols
         FROM (SELECT o.OrderDetailId,
-                     -- every slot carries its line's categories and an ActualCalibrationDate
+                     -- every slot carries its line's categories. ActualCalibrationDate is GETDATE() on every
+                     -- row, so that half only guards a revert to r.[ActualCalibrationDate].
                      NoLineCols = CASE WHEN o.ActualCalibrationDate IS NOT NULL
                                         AND EXISTS (SELECT o.OrdersMainCategoryId, o.OrdersSecondaryCategoryId
                                                     INTERSECT SELECT l.MainCategoryId, l.SecondaryCategoryId)
@@ -173,35 +184,61 @@ BEGIN
     FROM checks k;
 
     IF @@TRANCOUNT > 0 ROLLBACK;   -- T6's NULL count; @Results is a table variable and is kept
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        THROW;
+    END CATCH
 
     FETCH NEXT FROM c INTO @Test, @Wp, @Email, @NullQtyLine;
 END
 CLOSE c; DEALLOCATE c;
 
 -- T5: the wizard asks for one device by id. A device deleted meanwhile returns nothing (decided 2026-12-14).
-DECLARE @DelWp INT, @DelItem INT, @DelLine INT;
-SELECT TOP 1 @DelWp = od.OrderWorkPlanId, @DelItem = i.OrderDetailsItemId, @DelLine = i.OrderDetailId
+-- Positive control in the same case: a live device of the same plan, asked for by id, comes back exactly
+-- once, so a procedure that returned nothing for every @OrderDetailsItems call cannot pass.
+DECLARE @DelWp INT, @DelItem INT, @DelLine INT, @LiveItem INT, @LiveLine INT;
+SELECT TOP 1 @DelWp = od.OrderWorkPlanId, @DelItem = i.OrderDetailsItemId, @DelLine = i.OrderDetailId,
+             @LiveItem = lv.OrderDetailsItemId, @LiveLine = lv.OrderDetailId
 FROM dbo.OrderDetailsItems i
 JOIN dbo.OrderDetails od ON od.OrderDetailId = i.OrderDetailId
+CROSS APPLY (SELECT TOP 1 li.OrderDetailsItemId, li.OrderDetailId
+             FROM dbo.OrderDetailsItems li
+             JOIN dbo.OrderDetails lod ON lod.OrderDetailId = li.OrderDetailId
+             WHERE lod.OrderWorkPlanId = od.OrderWorkPlanId AND ISNULL(li.IsDeleted, 0) = 0
+               AND li.OrderDetailsItemId NOT IN (SELECT OrderDetailsItemId FROM dbo.OrderDetailsItems GROUP BY OrderDetailsItemId HAVING COUNT(*) > 1)
+               AND lod.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
+             ORDER BY li.OrderDetailsItemId DESC) lv
 WHERE ISNULL(i.IsDeleted, 0) = 1
   AND i.OrderDetailsItemId NOT IN (SELECT OrderDetailsItemId FROM dbo.OrderDetailsItems GROUP BY OrderDetailsItemId HAVING COUNT(*) > 1)
   AND od.OrderDetailId NOT IN (SELECT OrderDetailId FROM dbo.OrderDetails GROUP BY OrderDetailId HAVING COUNT(*) > 1)
 ORDER BY i.OrderDetailsItemId DESC;
 
 IF @DelItem IS NULL
-    INSERT @Results (Test, Result) VALUES (N'T5', N'SKIP: no deleted device');
+    INSERT @Results (Test, Result) VALUES (N'T5', N'SKIP: no deleted device on a plan that also has a live one');
 ELSE
 BEGIN
+    DECLARE @DelRows INT, @LiveRows INT, @LiveExact INT;
     TRUNCATE TABLE #Out;
     EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @OrderDetailsItems = @Item',
                        N'@Wp INT, @Item INT', @Wp = @DelWp, @Item = @DelItem;
+    SET @DelRows = (SELECT COUNT(*) FROM #Out);
+
+    TRUNCATE TABLE #Out;
+    EXEC sp_executesql N'INSERT #Out EXEC dbo.GetOrderDetailsDevices @OrderWorkPlanId = @Wp, @OrderDetailsItems = @Item',
+                       N'@Wp INT, @Item INT', @Wp = @DelWp, @Item = @LiveItem;
+    SELECT @LiveRows = COUNT(*),
+           @LiveExact = SUM(CASE WHEN OrderDetailsItemId = @LiveItem AND OrderDetailId = @LiveLine THEN 1 ELSE 0 END)
+    FROM #Out;
+
     INSERT @Results
     SELECT N'T5', @DelWp, (SELECT OrderNumber FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @DelWp), NULL,
-           (SELECT COUNT(*) FROM #Out),
-           (SELECT COUNT(*) FROM #Out),
-           CONCAT(N'deleted item ', @DelItem, N' (line ', @DelLine, N') asked for by id'),
-           CASE WHEN (SELECT COUNT(*) FROM #Out) = 0
-                THEN N'PASS' ELSE N'FAIL: a deleted device came back' END;
+           @DelRows + @LiveRows,
+           @DelRows + IIF(@LiveRows = 1 AND @LiveExact = 1, 0, 1),
+           CONCAT(N'deleted item ', @DelItem, N': ', @DelRows, N' rows; live item ', @LiveItem, N': ', @LiveRows, N' rows'),
+           CASE WHEN @DelRows <> 0 THEN N'FAIL: a deleted device came back'
+                WHEN NOT (@LiveRows = 1 AND @LiveExact = 1) THEN N'FAIL: a live device asked for by id did not come back once'
+                ELSE N'PASS' END;
 END
 
 IF NOT EXISTS (SELECT 1 FROM @Plans WHERE Test = N'T1')
