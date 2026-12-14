@@ -1,0 +1,32 @@
+/*
+    dbo.CalibrationReportSampleLinks                                              MBA-1012 6a
+    ---------------------------------------------------------------------------------------------
+    The devices whose report asked to be linked to its samples: one row per device, written at Send by
+    dbo.LinkCalibrationReportSamples. The ranges themselves are in dbo.CalibrationReportSampleRanges.
+
+    Why a row of its own (review of Calibration-software #131): a station that is offline, or slow, at
+    Send copies its samples later. When dbo.SaveCalibrationSamples stores scans inside the cycles of a
+    device listed here, it links that device again (dbo.RefreshCalibrationReportSampleRanges), so a
+    report sent before its samples arrived still ends up linked to them (criterion 14).
+
+    Keyed by OrderDetailsItemId (no foreign key: dbo.OrderDetailsItems has a composite primary key).
+*/
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
+
+IF OBJECT_ID('dbo.CalibrationReportSampleLinks', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.CalibrationReportSampleLinks
+    (
+        OrderDetailsItemId INT           NOT NULL,
+        MbaReportNumber    NVARCHAR(50)  NULL,
+        RequestedUtc       DATETIME2(3)  NOT NULL CONSTRAINT DF_CalibrationReportSampleLinks_RequestedUtc DEFAULT (SYSUTCDATETIME()),
+        RequestedBy        INT           NULL,
+        /* when its ranges were last worked out: at Send, and again whenever late samples arrived */
+        LinkedUtc          DATETIME2(3)  NULL,
+
+        CONSTRAINT PK_CalibrationReportSampleLinks PRIMARY KEY CLUSTERED (OrderDetailsItemId)
+    );
+END
+GO

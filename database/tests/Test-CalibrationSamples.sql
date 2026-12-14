@@ -9,10 +9,9 @@
     - Malformed input is refused with 51000.
     - A device's report is linked to the loggers whose samples carry one of its sensors inside its
       cycles: one range per logger, answered with the scans and channel rows the server holds in it.
-      The range is the cycle's window in UTC, so scans copied after the Send fall inside it. Another
+      The range is the cycle's window in UTC (Israel time, whatever the server's zone), so scans copied
+      after the Send fall inside it, and a logger whose scans arrive after the Send is linked then. Another
       sensor's logger is not linked; with no cycle left the device's set is cleared.
-
-    Step 7i expects Israel time (STAGE, PROD) and is skipped elsewhere (a local Docker copy runs on UTC).
 
     Run on STAGE:
         Invoke-CalibratorStageSqlFile.ps1 -Path database\tests\Test-CalibrationSamples.sql
@@ -23,7 +22,7 @@ SET XACT_ABORT OFF;  /* a refusal must not end the script */
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(400), Actual NVARCHAR(400));
 DROP TABLE IF EXISTS #R;
-CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, ConflictSamples NVARCHAR(MAX));
+CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, Relinked INT, ConflictSamples NVARCHAR(MAX));
 DROP TABLE IF EXISTS #G;
 CREATE TABLE #G (LoggerKey NVARCHAR(64), FromUtc DATETIME2(3), ToUtc DATETIME2(3), Outcome VARCHAR(10),
                  ScansOnServer INT, RowsOnServer INT);
@@ -130,8 +129,8 @@ INSERT @Out SELECT N'7 dry run: one range answered, nothing saved', N'1 | WouldS
 DELETE #G;
 INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
      @MbaReportNumber = N'9999999\1', @Apply = 1;
-/* the range is the cycle's window in UTC, by the server's zone (UTC+2 on STAGE and PROD in January) */
-DECLARE @Zone SYSNAME = CURRENT_TIMEZONE_ID();
+/* the range is the cycle's window in UTC, in the stations' zone (Israel: UTC+2 in January) */
+DECLARE @Zone SYSNAME = N'Israel Standard Time';
 DECLARE @FromUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1 AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
 DECLARE @ToUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1End AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
 INSERT @Out SELECT N'7 linked: the sensor''s logger, over the cycle''s window',
@@ -139,11 +138,21 @@ INSERT @Out SELECT N'7 linked: the sensor''s logger, over the cycle''s window',
     (SELECT CONCAT(g.LoggerKey, N' | ', CONVERT(VARCHAR(23), g.FromUtc, 121), N' - ', CONVERT(VARCHAR(23), g.ToUtc, 121), N' | saved ',
                    (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger))
      FROM #G AS g);
-/* the test's samples carry Israel UTC times (UTC+2 in January), so the count holds on an Israel server only */
-INSERT @Out SELECT N'7i the window holds its 2 scans and 4 channel rows (Israel time)', N'2 scans | 4 rows',
+INSERT @Out SELECT N'7 the window holds its 2 scans and 4 channel rows', N'2 scans | 4 rows',
     (SELECT CONCAT(g.ScansOnServer, N' scans | ', g.RowsOnServer, N' rows') FROM #G AS g);
 INSERT @Out SELECT N'7 another sensor''s logger is not linked', N'0',
     CONVERT(NVARCHAR(10), (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey = @Other));
+INSERT @Out SELECT N'7 the Send is recorded for later samples', N'1 | 9999999\1',
+    (SELECT CONCAT(COUNT(*), N' | ', MAX(MbaReportNumber)) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line);
+
+/* 7b. samples copied after the Send: the device is linked again (review of #131) */
+DECLARE @Late NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
+DECLARE @LateScans NVARCHAR(MAX) = REPLACE(REPLACE(N'[{"session":"T-3","seq":7,"logger":"@K","time":"2099-01-01T10:00:20","utc":"2099-01-01T08:00:20Z",
+  "channels":[{"ch":3,"sensor":"@S","raw":21.5}]}]', N'@K', @Late), N'@S', @SensorMaba);
+DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @LateScans, @Apply = 1;
+INSERT @Out SELECT N'7b a late logger''s scan: stored, the device linked again, the logger in its ranges', N'1 | 1 | 1',
+    CONCAT((SELECT Inserted FROM #R), N' | ', (SELECT Relinked FROM #R), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Late));
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @CalibrationCycleStartDate = @T1;
 DELETE #G;
 INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line, @Apply = 1;
@@ -191,11 +200,8 @@ END CATCH
 INSERT @Out SELECT N'6 an unknown user is refused', N'51000 Unknown user.', @Error;
 
 INSERT @Out SELECT N'8 rolled back: nothing left', N'0 | 0',
-    CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey = @Logger), N' | ',
-           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other)));
+    CONCAT((SELECT COUNT(*) FROM dbo.CalibrationSamples WHERE LoggerKey IN (@Logger, @Other, @Late)), N' | ',
+           (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE LoggerKey IN (@Logger, @Other, @Late)));
 
-SELECT Test, Expected, Actual,
-       Result = CASE WHEN Expected = Actual THEN N'PASS'
-                     WHEN LEFT(Test, 2) = N'7i' AND CURRENT_TIMEZONE_ID() <> N'Israel Standard Time' THEN N'SKIP'
-                     ELSE N'FAIL' END
+SELECT Test, Expected, Actual, Result = CASE WHEN Expected = Actual THEN N'PASS' ELSE N'FAIL' END
 FROM @Out ORDER BY Seq;

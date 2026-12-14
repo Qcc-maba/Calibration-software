@@ -113,24 +113,70 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
-        public void Sample_LoggerWithoutMabaId_IsKeyedByItsSerial_AndAChannelMissingWithoutAFlagIsM()
+        public void Sample_LoggerWithoutMabaId_IsKeyedByItsSerialAndTheStation_AndAChannelMissingWithoutAFlagIsM()
         {
-            var b = new JournalReadingBuilder { SessionId = "S" };
+            var b = new JournalReadingBuilder { SessionId = "S", StationName = "CAL-07" };
             b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = null });
             b.ApplyEvent(3, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S"), (2, "S")) });
 
             Assert.IsTrue(b.TryBuildSample(Row(4, 0, T0, 1, null, 20.0), Israel, null, out var scan));
 
-            Assert.AreEqual("FLUKE,2625A", scan.LoggerKey);
+            Assert.AreEqual("FLUKE,2625A@CAL-07", scan.LoggerKey, "review of #131: every 2625A says FLUKE,2625A");
             Assert.AreEqual(2, scan.Channels.Count);
             Assert.AreEqual("M", scan.Channels[1].Flag, "a channel beyond the row's values had no reading");
         }
 
         [TestMethod]
-        public void Sample_UnknownConfiguration_IsNotBuilt()
+        public void Sample_UnknownConfiguration_OrNoChannel_IsNotBuilt()
         {
             var b = new JournalReadingBuilder();
-            Assert.IsFalse(b.TryBuildSample(Row(4, 0, T0, 9, null, 20.0), Israel, null, out _));
+            b.ApplyEvent(1, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig() });
+            Assert.IsFalse(b.TryBuildSample(Row(4, 0, T0, 9, null, 20.0), Israel, null, out _), "no configuration 9");
+            Assert.IsFalse(b.TryBuildSample(Row(5, 0, T0, 1, null), Israel, null, out _), "review of #131: a configuration with no channel");
+        }
+
+        [TestMethod]
+        public void Sample_LongSerialWithoutMabaId_IsCutToFitTheKey()
+        {
+            var b = new JournalReadingBuilder { SessionId = "S", StationName = "CALIBRATION-STATION-07" };
+            b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = new string('X', 80), ["mabaId"] = null });
+            b.ApplyEvent(3, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S")) });
+
+            Assert.IsTrue(b.TryBuildSample(Row(4, 0, T0, 1, null, 20.0), Israel, null, out var scan));
+
+            Assert.AreEqual(64, scan.LoggerKey.Length);
+            StringAssert.EndsWith(scan.LoggerKey, "@CALIBRATION-STATION-07");
+        }
+
+        [TestMethod]
+        public void Sample_LoggerClock_GetsItsExactUtcFromTheClockEntry_AcrossTheClockChange()
+        {
+            // Review of #131. The init set the logger clock to the PC's at 00:30 summer time (+03:00) and the logger
+            // keeps counting through the change, so 02:10 on its clock is 01:10 on the second pass (+02:00).
+            var b = new JournalReadingBuilder { SessionId = "S" };
+            b.ApplyEvent(1, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S")) });
+            b.ApplyEvent(2, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = 0.0, ["newEpoch"] = true }, "2026-10-25T00:30:00.000+03:00");
+            // re-measured after the change: the PC is an hour behind the logger now
+            b.ApplyEvent(20, "ClockOffset", new JObject { ["logger"] = 0, ["offsetSec"] = -3600.0, ["newEpoch"] = false }, "2026-10-25T01:35:00.000+02:00");
+            JArray Logged(long seq, DateTime loggerTime) => new JArray(seq, 0, 2,
+                loggerTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture), JValue.CreateNull(), 1, new JArray(20.0), new JObject());
+
+            var utc = new[] { (3L, new DateTime(2026, 10, 25, 0, 50, 0)), (4L, new DateTime(2026, 10, 25, 1, 30, 0)),
+                              (5L, new DateTime(2026, 10, 25, 2, 10, 0)), (21L, new DateTime(2026, 10, 25, 2, 40, 0)) }
+                .Select(r =>
+                {
+                    // a fresh map each time: the exact UTC needs no memory of earlier scans
+                    Assert.IsTrue(b.TryBuildSample(Logged(r.Item1, r.Item2), Israel, new Dictionary<string, DateTime>(), out var scan));
+                    return scan.TimeUtc;
+                }).ToArray();
+
+            CollectionAssert.AreEqual(new[]
+            {
+                new DateTime(2026, 10, 24, 21, 50, 0, 500, DateTimeKind.Utc),
+                new DateTime(2026, 10, 24, 22, 30, 0, 500, DateTimeKind.Utc),
+                new DateTime(2026, 10, 24, 23, 10, 0, 500, DateTimeKind.Utc), // 01:10 on the second pass
+                new DateTime(2026, 10, 24, 23, 40, 0, 500, DateTimeKind.Utc), // after the re-measure: 01:40 at +02:00
+            }, utc);
         }
 
         [TestMethod]
@@ -276,6 +322,79 @@ namespace Maba.VCT.Core.Tests
 
                 Assert.IsTrue((bool)answer["restarted"]);
                 Assert.AreEqual(3, ((JArray)answer["scans"]).Count, "the open session from its start");
+            }
+        }
+
+        [TestMethod]
+        public void GetSamples_PcTimedScansInTheRepeatedHour_KeepTheirOrderAcrossPages()
+        {
+            // Review of #131: the page boundary falls inside the repeated hour; the second page still knows where
+            // the logger was.
+            using (var s = Start())
+            {
+                s.Journal.EnsureSession("test");
+                int loggerRef = s.Journal.BindLogger("DAQ9600,1", "Daq9600", "31-83");
+                s.Journal.RecordScanConfig(loggerRef, new JObject
+                {
+                    ["family"] = "Daq9600",
+                    ["function"] = "VoltageDc",
+                    ["channels"] = new JArray(new JObject { ["ch"] = 1, ["sensor"] = "V" }),
+                    ["intervalSec"] = 600,
+                });
+                foreach (var t in new[] { "01:30", "01:50", "01:10", "01:30" })
+                {
+                    var pc = DateTime.ParseExact("2026-10-25 " + t, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    s.Journal.RecordScan(loggerRef, null, pc, new double?[] { 1.0 }, null);
+                }
+
+                var first = s.Ask("{\"op\":\"GetSamples\",\"limit\":2}");
+                var second = s.Ask("{\"op\":\"GetSamples\",\"limit\":2,\"fromSeq\":" + (long)first["lastSeq"] + ",\"session\":\"" + (string)first["session"] + "\"}");
+
+                CollectionAssert.AreEqual(
+                    new[] { "2026-10-24T22:30:00.000Z", "2026-10-24T22:50:00.000Z", "2026-10-24T23:10:00.000Z", "2026-10-24T23:30:00.000Z" },
+                    ((JArray)first["scans"]).Concat((JArray)second["scans"]).Select(x => (string)x["utc"]).ToArray());
+            }
+        }
+
+        [TestMethod]
+        public void GetSamples_ARowThatCannotBeBuilt_IsCountedAsSkipped()
+        {
+            using (var s = Start())
+            {
+                RecordScans(s.Journal, 2);
+                int loggerRef = s.Journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");
+                s.Journal.RecordScanConfig(loggerRef, HydraConfig()); // a configuration with no channel
+                s.Journal.RecordScan(loggerRef, null, T0.AddMinutes(5), new double?[0], null);
+
+                var answer = s.Ask("{\"op\":\"GetSamples\"}");
+
+                Assert.AreEqual(2, ((JArray)answer["scans"]).Count);
+                Assert.AreEqual(1, (int)answer["skipped"]);
+                Assert.AreEqual(1, ((JArray)answer["skippedSeqs"]).Count);
+            }
+        }
+
+        [TestMethod]
+        public void ReadSamples_PageAfterPage_FromWhereTheLastOneStopped_AndFromTheTopAgain()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                RecordScans(journal, 25);
+                var seen = new List<long>();
+                long after = 0;
+                bool more;
+                do
+                {
+                    var page = journal.ReadSamples(after, 7, int.MaxValue, out _, out more, out var last);
+                    seen.AddRange(page.Select(r => (long)r[0]));
+                    after = last;
+                } while (more);
+
+                Assert.AreEqual(25, seen.Count);
+                CollectionAssert.AreEqual(seen.OrderBy(x => x).ToList(), seen);
+                var again = journal.ReadSamples(0, 100, int.MaxValue, out _, out var moreAgain, out _);
+                CollectionAssert.AreEqual(seen, again.Select(r => (long)r[0]).ToList(), "a page from an earlier seq reads from the top");
+                Assert.IsFalse(moreAgain);
             }
         }
 

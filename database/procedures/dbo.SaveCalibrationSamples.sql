@@ -23,8 +23,9 @@ GO
         one row - Received (channel rows sent), Inserted (or WouldInsert with @Apply = 0),
         AlreadyThere (stored with the same raw value, value and flag), Conflicts (stored with a
         different raw value, value or flag - the stored row is kept), and ConflictSamples, a JSON
-        array of up to 20 of them, sent and stored side by side. One result set only: Prisma's
-        $queryRaw reads the first one.
+        array of up to 20 of them, sent and stored side by side, and Relinked (devices already sent whose
+        report was linked again because these scans fell in their cycles - review of #131). One result set
+        only: Prisma's $queryRaw reads the first one.
         A row sent twice in one chunk counts once.
 
     Refused with THROW 51000: an unknown user, malformed JSON, a missing or malformed required field,
@@ -168,11 +169,52 @@ BEGIN
 
     COMMIT TRANSACTION;
 
+    /* Review of #131: a report sent before these scans arrived is linked again, so it covers them. Only devices
+       already sent (dbo.CalibrationReportSampleLinks) whose cycle windows hold a scan just stored. A failed
+       relink is left for the next chunk: the samples are stored either way. */
+    DECLARE @Relinked INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
+    IF @Apply = 1 AND EXISTS (SELECT 1 FROM #Compared WHERE Outcome = 'New')
+    BEGIN
+        DECLARE @RelinkItems TABLE (OrderDetailsItemId INT PRIMARY KEY, MbaReportNumber NVARCHAR(50));
+        INSERT INTO @RelinkItems (OrderDetailsItemId, MbaReportNumber)
+        SELECT l.OrderDetailsItemId, MAX(l.MbaReportNumber)
+        FROM dbo.CalibrationReportSampleLinks AS l
+        JOIN dbo.CalibrationCycles AS c ON c.OrderDetailsItemId = l.OrderDetailsItemId AND c.IsDeleted = 0
+        WHERE EXISTS (SELECT 1 FROM #Compared AS n
+                      WHERE n.Outcome = 'New'
+                        AND n.ScanTimeLocal BETWEEN c.CalibrationCycleStartDate AND c.CalibrationCycleEndDate)
+        GROUP BY l.OrderDetailsItemId;
+
+        DROP TABLE IF EXISTS #Linked;
+        CREATE TABLE #Linked (LoggerKey NVARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL, FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
+        DECLARE @Item INT, @Report NVARCHAR(50);
+        DECLARE relink CURSOR LOCAL FAST_FORWARD FOR SELECT OrderDetailsItemId, MbaReportNumber FROM @RelinkItems;
+        OPEN relink;
+        FETCH NEXT FROM relink INTO @Item, @Report;
+        WHILE @@FETCH_STATUS = 0
+        BEGIN
+            BEGIN TRY
+                TRUNCATE TABLE #Linked;
+                EXEC dbo.RefreshCalibrationReportSampleRanges @OrderDetailsItemId = @Item, @MbaReportNumber = @Report,
+                     @UserId = @UserId, @Apply = 1;
+                SET @Relinked += 1;
+            END TRY
+            BEGIN CATCH
+                /* only what the relink opened, or a transaction the error doomed: a caller's own stays open */
+                IF XACT_STATE() = -1 OR @@TRANCOUNT > @TranCountAtStart ROLLBACK TRANSACTION;
+            END CATCH
+            FETCH NEXT FROM relink INTO @Item, @Report;
+        END
+        CLOSE relink;
+        DEALLOCATE relink;
+    END
+
     SELECT Received     = @Received,
            Inserted     = CASE WHEN @Apply = 1 THEN (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'New') ELSE 0 END,
            WouldInsert  = CASE WHEN @Apply = 1 THEN 0 ELSE (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'New') END,
            AlreadyThere = (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'Same'),
            Conflicts    = (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'Conflict'),
+           Relinked     = @Relinked,
            ConflictSamples =
                (SELECT TOP (20) logger = LoggerKey, utc = CONVERT(VARCHAR(23), ScanTimeUtc, 126) + 'Z', ch = Channel,
                        sentRaw = RawValue, sentValue = Value, sentFlag = Flag,

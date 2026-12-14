@@ -41,7 +41,7 @@ namespace Maba.VCT.Core.Journal
     {
         public long Seq;
         public string SessionId;
-        /// <summary>The logger's MABA id when the session knows it, else its serial: the database's logger key.</summary>
+        /// <summary>The database's logger key: its MABA id when the session knows it, else its serial and the station (<c>FLUKE,2625A@STATION</c>).</summary>
         public string LoggerKey;
         public string Serial;
         /// <summary>The scan's time on the station clock (as the live path shows it).</summary>
@@ -90,6 +90,8 @@ namespace Maba.VCT.Core.Journal
             public long Seq;
             public bool NewEpoch;
             public double? Offset;
+            /// <summary>MBA-1012 6a: the station's UTC offset when the entry was written (its pc stamp), else null.</summary>
+            public TimeSpan? Zone;
         }
 
         private readonly Dictionary<int, JObject> _configs = new Dictionary<int, JObject>();
@@ -121,6 +123,9 @@ namespace Maba.VCT.Core.Journal
 
         public string SessionId { get; set; }
 
+        /// <summary>MBA-1012 6a: names the station in the database key of a logger without a MABA id.</summary>
+        public string StationName { get; set; } = Environment.MachineName;
+
         /// <summary>One event of the session, in seq order.</summary>
         /// <param name="pc">The event's <c>pc</c> stamp (when VCT wrote it), or null. Dates the label changes (MBA-1012 5d).</param>
         public void ApplyEvent(long seq, string type, JObject data, JToken pc = null)
@@ -150,6 +155,7 @@ namespace Maba.VCT.Core.Journal
                         Seq = seq,
                         NewEpoch = (bool?)data["newEpoch"] ?? true,
                         Offset = data["offsetSec"] == null || data["offsetSec"].Type == JTokenType.Null ? (double?)null : (double)data["offsetSec"],
+                        Zone = ZoneOf(pc),
                     });
                     break;
                 }
@@ -208,6 +214,15 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>An event's <c>pc</c> stamp (written with its offset) as station local time, or null.</summary>
+        /// <summary>The UTC offset a pc stamp was written with, else null.</summary>
+        private static TimeSpan? ZoneOf(JToken pc)
+        {
+            if (pc?.Type != JTokenType.String) return null;
+            return DateTimeOffset.TryParse((string)pc, CultureInfo.InvariantCulture, DateTimeStyles.None, out var stamp)
+                ? stamp.Offset
+                : (TimeSpan?)null;
+        }
+
         private static DateTime? StampOf(JToken pc)
         {
             if (pc?.Type != JTokenType.String) return null;
@@ -345,13 +360,15 @@ namespace Maba.VCT.Core.Journal
 
         /// <summary>
         /// MBA-1012 6a: the scan a sample row stands for, every channel of its configuration with its raw value,
-        /// corrected value (as <see cref="TryBuild"/> corrects it), flag, sensor and units. False only when the
-        /// row cannot be read at all: an unknown configuration or a time that cannot be worked out.
+        /// corrected value (as <see cref="TryBuild"/> corrects it), flag, sensor and units. False when the row
+        /// cannot be read (an unknown configuration, a time that cannot be worked out) or has no channel.
         /// <para>
-        /// UTC: the station time through <paramref name="zone"/>. A time in the hour that repeats when the clocks
-        /// go back is the first pass unless that is not later than <paramref name="lastUtcByLogger"/>'s time for
-        /// the same logger (rows come in seq order, so the second pass follows the first); the caller keeps that
-        /// map across the rows of one answer.
+        /// UTC: a scan timed by the logger's clock gets its exact UTC from the clock entry its time came from
+        /// (review of #131). A scan timed by the PC (DAQ-9600) goes through <paramref name="zone"/>; a time in the
+        /// hour that repeats when the clocks go back is the first pass unless that is not later than
+        /// <paramref name="lastUtcByLogger"/>'s time for the same logger (rows come in seq order, so the second pass
+        /// follows the first). The caller keeps that map across the rows of one answer, and seeds it from the
+        /// answer before (JournalFeed).
         /// </para>
         /// </summary>
         public bool TryBuildSample(JArray row, TimeZoneInfo zone, IDictionary<string, DateTime> lastUtcByLogger, out SampleScan scan)
@@ -371,9 +388,9 @@ namespace Maba.VCT.Core.Journal
             if (!TryTime(seq, loggerRef, epoch, row[3], row[4], out var time)) return false;
 
             _loggers.TryGetValue(loggerRef, out var logger);
-            var loggerKey = !string.IsNullOrWhiteSpace(logger?.MabaId) ? logger.MabaId
-                : !string.IsNullOrWhiteSpace(logger?.Serial) ? logger.Serial
-                : "ref-" + loggerRef.ToString(CultureInfo.InvariantCulture);
+            // Review of #131: a logger without a MABA id is known by its model's serial ("FLUKE,2625A"), the same
+            // on every 2625A, so its key also names the station; two such loggers on one station stay one key.
+            var loggerKey = !string.IsNullOrWhiteSpace(logger?.MabaId) ? logger.MabaId : UnboundKey(logger?.Serial, loggerRef);
             var flags = row[7] as JObject;
             var labels = LabelsAt(logger?.MabaId, seq, time);
 
@@ -384,8 +401,9 @@ namespace Maba.VCT.Core.Journal
                 LoggerKey = loggerKey,
                 Serial = logger?.Serial,
                 Time = time,
-                TimeUtc = ToUtc(time, zone, lastUtcByLogger, loggerKey),
+                TimeUtc = LoggerClockUtc(seq, loggerRef, epoch, row[3], time) ?? ToUtc(time, zone, lastUtcByLogger, loggerKey),
             };
+            if (lastUtcByLogger != null) lastUtcByLogger[loggerKey] = scan.TimeUtc;
 
             for (int i = 0; i < channels.Count; i++)
             {
@@ -411,7 +429,26 @@ namespace Maba.VCT.Core.Journal
                     Flag = flag?.Type == JTokenType.String ? (string)flag : (rawValue.HasValue ? null : "M"),
                 });
             }
+            // review of #131: a scan with no channel holds nothing to copy, and the database refuses an empty scan
+            if (scan.Channels.Count == 0)
+            {
+                scan = null;
+                return false;
+            }
             return true;
+        }
+
+        /// <summary>The database holds a logger key of at most this many characters.</summary>
+        internal const int MaxLoggerKeyLength = 64;
+
+        /// <summary>A logger without a MABA id: its serial (else its journal ref) and the station, cut to fit the key.</summary>
+        private string UnboundKey(string serial, int loggerRef)
+        {
+            var station = "@" + (StationName ?? string.Empty);
+            if (station.Length > MaxLoggerKeyLength / 2) station = station.Substring(0, MaxLoggerKeyLength / 2);
+            var name = !string.IsNullOrWhiteSpace(serial) ? serial.Trim() : "ref-" + loggerRef.ToString(CultureInfo.InvariantCulture);
+            if (name.Length + station.Length > MaxLoggerKeyLength) name = name.Substring(0, MaxLoggerKeyLength - station.Length);
+            return name + station;
         }
 
         /// <summary>The UTC instant of a station time; see <see cref="TryBuildSample"/> for the repeated hour.</summary>
@@ -438,8 +475,33 @@ namespace Maba.VCT.Core.Journal
             {
                 utc = TimeZoneInfo.ConvertTimeToUtc(unspecified, zone);
             }
-            if (lastUtcByLogger != null) lastUtcByLogger[loggerKey] = utc;
             return utc;
+        }
+
+        /// <summary>
+        /// Review of #131: the exact UTC of a scan timed by the logger's own clock. Its PC time is the logger time
+        /// plus the clock offset of an entry of its epoch, measured against the PC clock as it read then; that
+        /// entry's pc stamp says the station's UTC offset at that moment, so the hour that repeats when the clocks
+        /// go back needs no guess. With no offset measured, the init set the logger clock to the PC's: the epoch's
+        /// own entry says the offset. Null for a scan timed by the PC, or an entry written without a zone.
+        /// </summary>
+        private DateTime? LoggerClockUtc(long seq, int loggerRef, long epoch, JToken loggerTime, DateTime time)
+        {
+            if (loggerTime == null || loggerTime.Type != JTokenType.String || string.IsNullOrEmpty((string)loggerTime)) return null;
+            if (!_clock.TryGetValue(loggerRef, out var list)) return null;
+            ClockEntry? before = null, after = null, start = null;
+            foreach (var entry in list)
+            {
+                if (entry.Seq < epoch) continue;
+                if (entry.NewEpoch && entry.Seq > epoch) break;
+                if (entry.Seq == epoch) start = entry;
+                if (!entry.Offset.HasValue) continue;
+                if (entry.Seq < seq) before = entry;
+                else if (after == null) after = entry;
+            }
+            var used = before ?? after ?? start;
+            if (used?.Zone == null) return null;
+            return DateTime.SpecifyKind(time - used.Value.Zone.Value, DateTimeKind.Utc);
         }
 
         private bool TryCorrect(string family, JObject config, string sensor, long seq, double value, out double corrected)

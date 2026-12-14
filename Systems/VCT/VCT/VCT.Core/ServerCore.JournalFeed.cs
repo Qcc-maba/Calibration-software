@@ -410,6 +410,8 @@ namespace Maba.VCT.Core
         /// <c>{"op":"Samples","journal":true,"session","scans":[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}],"more","lastSeq","restarted"}</c>,
         /// paged as GetEvents (a page naming a session that is no longer open gets the open one from its start,
         /// with <c>restarted</c>). <c>busy</c> true: the session's files are still being read - ask again shortly.
+        /// <c>skipped</c> counts the rows of the page that could not be built (no configuration for them, a time
+        /// that cannot be read, no channel), with up to 20 of their seqs in <c>skippedSeqs</c>.
         /// </summary>
         private void SendSamples(WebSocketDeviceHost client, JObject message)
         {
@@ -437,7 +439,8 @@ namespace Maba.VCT.Core
                 rows = journal.ReadSamples(0, limit, MaxSamplesAnswerChars, out sessionId, out more, out lastSeq);
             }
 
-            var scans = sessionId == null ? new List<Journal.SampleScan>() : feed.BuildSamples(sessionId, rows, StationZone);
+            IList<long> skipped = new List<long>();
+            var scans = sessionId == null ? new List<Journal.SampleScan>() : feed.BuildSamples(sessionId, rows, StationZone, out skipped);
             if (scans == null)
             {
                 Reply(client, new JObject { ["op"] = "Samples", ["journal"] = true, ["busy"] = true, ["session"] = sessionId });
@@ -471,6 +474,9 @@ namespace Maba.VCT.Core
                 ["journal"] = true,
                 ["session"] = sessionId,
                 ["scans"] = items,
+                // review of #131: rows that could not be built are passed over, never silently
+                ["skipped"] = skipped.Count,
+                ["skippedSeqs"] = new JArray(skipped.Take(20)),
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,
                 ["restarted"] = restarted,

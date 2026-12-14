@@ -205,29 +205,58 @@ namespace Maba.VCT.Core.Journal
         /// scans copied to the database, built with this feed's builder - it holds every event of the open
         /// session, so each row gets the certificate, clock offset and labels of its own seq. Null when the
         /// builder is not that session's yet (another session is open, or its files are still being read): ask
-        /// again shortly. A row that cannot be read is left out.
+        /// again shortly. A row that cannot be built (no configuration for it, a time that cannot be read, no
+        /// channel) is left out and its seq listed in <paramref name="skipped"/>, so the page can say so
+        /// (review of #131).
         /// </summary>
-        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone)
+        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped)
         {
             var scans = new List<SampleScan>(rows.Count);
-            var lastUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            var missed = new List<long>();
+            skipped = missed;
             lock (_lock)
             {
                 if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
+                if (!string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal))
+                {
+                    _sampleUtcSession = sessionId;
+                    _lastSampleUtc.Clear();
+                }
+                // Review of #131: a PC-timed scan in the repeated hour is placed after the logger's previous scan,
+                // which may be on the answer before; that one counts only for rows after it.
+                long firstSeq = rows.Count > 0 && rows[0].Count > 0 ? (long)rows[0][0] : long.MaxValue;
+                var lastUtc = _lastSampleUtc.Where(kv => kv.Value.Key < firstSeq)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
                 foreach (var row in rows)
                 {
+                    long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
                     try
                     {
-                        if (_builder.TryBuildSample(row, zone, lastUtc, out var scan)) scans.Add(scan);
+                        if (_builder.TryBuildSample(row, zone, lastUtc, out var scan))
+                        {
+                            scans.Add(scan);
+                            _lastSampleUtc[scan.LoggerKey] = new KeyValuePair<long, DateTime>(scan.Seq, scan.TimeUtc);
+                        }
+                        else
+                        {
+                            missed.Add(seq);
+                        }
                     }
                     catch (Exception ex)
                     {
-                        Libs.Trace.Tracer.Info("[Journal feed] sample row {0} not built: {1}", row?.First, ex.Message);
+                        missed.Add(seq);
+                        Libs.Trace.Tracer.Info("[Journal feed] sample row {0} not built: {1}", seq, ex.Message);
                     }
                 }
             }
             return scans;
         }
+
+        /// <summary>The session <see cref="_lastSampleUtc"/> belongs to.</summary>
+        private string _sampleUtcSession;
+        /// <summary>Each logger's last scan built for the database: its seq and UTC.</summary>
+        private readonly Dictionary<string, KeyValuePair<long, DateTime>> _lastSampleUtc =
+            new Dictionary<string, KeyValuePair<long, DateTime>>(StringComparer.Ordinal);
 
         /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
         private JournalReadingBuilder Load(out long upTo, out string sessionId)

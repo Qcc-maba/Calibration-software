@@ -135,15 +135,22 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   `SessionState.RemovedLoggers` is held stopped instead. `LoggerRemoved` stops a connected logger, found
   by `LastKnownLoggerId` or the session's serial (`RequestStopScanning`, which reads back first).
 - **Samples for the database (6a).** `{"op":"GetSamples","fromSeq":N,"limit":N,"session":"..."}` pages the open
-  session's scans out ready to copy (`SessionJournal.ReadSamples`, samples file only; `JournalFeed.BuildSamples`
-  with the feed's builder, so each row gets the certificate, clock offset and labels of its own seq):
-  `{"op":"Samples", session, scans:[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}], more,
-  lastSeq, restarted}`. Unlike the feed it keeps **every** channel: a flagged one (raw null, flag D/M) and one with
-  no certificate (value null). `logger` is the MABA id the session bound, else the serial. `utc` comes from
-  `ServerCore.StationZone`; in the hour that repeats when the clocks go back, a logger's times are the first pass
-  until one would not be later than its previous scan, then the second (`JournalReadingBuilder.TryBuildSample`).
-  `busy:true` = the feed is still reading the session's files, ask again. The page copies them through
-  `dbo.SaveCalibrationSamples` (database side: `database/procedures/dbo.CalibrationSamples.table.sql`).
+  session's scans out ready to copy: `{"op":"Samples", session, scans:[{seq,logger,serial,time,utc,channels:[{ch,
+  sensor,raw,value,units,flag}]}], skipped, skippedSeqs, more, lastSeq, restarted}`.
+  - `SessionJournal.ReadSamples` streams the samples file from the byte offset where the last page stopped and
+    stops when the page is full: a long session is never read whole per page.
+  - `JournalFeed.BuildSamples` builds them with the feed's builder, so each row gets the certificate, clock offset
+    and labels of its own seq. Unlike the feed it keeps **every** channel: flagged (raw null, flag D/M) and
+    uncorrectable (value null). A row it cannot build (no config, no time, no channel) is counted in `skipped`.
+  - `logger` is the MABA id the session bound, else `<serial>@<station>` (every 2625A says `FLUKE,2625A`), cut to
+    the database's 64 characters.
+  - `utc`: a logger-clock scan is exact - its time comes from a ClockOffset entry, whose `pc` stamp carries the
+    station's UTC offset then. A PC-timed scan (DAQ-9600) goes through `ServerCore.StationZone`; in the hour that
+    repeats when the clocks go back it is placed after the logger's previous scan, remembered by the feed across
+    answers of the session.
+  - `busy:true` = the feed is still reading the session's files, ask again.
+  - The page copies them through `dbo.SaveCalibrationSamples` (database side:
+    `database/procedures/dbo.CalibrationSamples.table.sql`).
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to
