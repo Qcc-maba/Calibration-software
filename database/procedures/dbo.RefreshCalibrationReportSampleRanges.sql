@@ -113,9 +113,10 @@ BEGIN
         BEGIN
             DELETE FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @OrderDetailsItemId;
             UPDATE dbo.CalibrationReportSampleLinks
-            SET Windows = (SELECT fromUtc = CONVERT(VARCHAR(23), FromUtc, 126), toUtc = CONVERT(VARCHAR(23), ToUtc, 126)
-                           FROM #Windows FOR JSON PATH),
-                Sensors = (SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers)
+            /* an empty freeze is [] (review of #131): NULL means "not frozen yet" */
+            SET Windows = ISNULL((SELECT fromUtc = CONVERT(VARCHAR(23), FromUtc, 126), toUtc = CONVERT(VARCHAR(23), ToUtc, 126)
+                                  FROM #Windows FOR JSON PATH), N'[]'),
+                Sensors = ISNULL((SELECT N'[' + STRING_AGG(N'"' + STRING_ESCAPE(MabaID, 'json') + N'"', N',') + N']' FROM #SensorNumbers), N'[]')
             WHERE OrderDetailsItemId = @OrderDetailsItemId;
         END
         INSERT INTO dbo.CalibrationReportSampleRanges (OrderDetailsItemId, LoggerKey, FromUtc, ToUtc, MbaReportNumber, CreatedBy)

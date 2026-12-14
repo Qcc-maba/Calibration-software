@@ -25,8 +25,9 @@ GO
         different raw value, value or flag - the stored row is kept), and ConflictSamples, a JSON
         array of up to 20 of them, sent and stored side by side, Relinked (devices already sent whose report was
         linked again because these scans fell in their cycles, or whose earlier relink had failed - review of
-        #131) and RelinkFailed (marked NeedsRelink; the next call tries them again). One result set only:
-        Prisma's $queryRaw reads the first one.
+        #131), RelinkFailed (marked NeedsRelink; a later call tries them again) and RelinksGivenUp (links
+        that used all 8 tries, left for someone to look at). One result set only: Prisma's $queryRaw reads the
+        first one.
         A row sent twice in one chunk counts once.
 
     Refused with THROW 51000: an unknown user, malformed JSON, a missing or malformed required field,
@@ -178,7 +179,8 @@ BEGIN
     DECLARE @Relinked INT = 0, @RelinkFailed INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
     DECLARE @NewFrom DATETIME2(3), @NewTo DATETIME2(3);
     SELECT @NewFrom = MIN(ScanTimeUtc), @NewTo = MAX(ScanTimeUtc) FROM #Compared WHERE Outcome = 'New';
-    IF @Apply = 1 AND (@NewFrom IS NOT NULL OR EXISTS (SELECT 1 FROM dbo.CalibrationReportSampleLinks WHERE NeedsRelink = 1))
+    IF @Apply = 1 AND (@NewFrom IS NOT NULL
+                       OR EXISTS (SELECT 1 FROM dbo.CalibrationReportSampleLinks WHERE NeedsRelink = 1 AND RelinkAttempts < 8))
     BEGIN
         /* the devices whose frozen Send windows (UTC) hold a scan just stored, and the ones whose relink is due
            again: at most 8 tries, 2^attempts minutes apart (review of #131) */
@@ -195,7 +197,11 @@ BEGIN
                            FROM OPENJSON(l.Windows) WITH (FromUtc DATETIME2(3) N'$.fromUtc', ToUtc DATETIME2(3) N'$.toUtc') AS w
                            WHERE w.FromUtc <= @NewTo AND w.ToUtc >= @NewFrom
                              AND EXISTS (SELECT 1 FROM #Compared AS n
-                                         WHERE n.Outcome = 'New' AND n.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc)));
+                                         WHERE n.Outcome = 'New' AND n.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc
+                                           /* only scans of the sensors the Send used can add a range (review of #131) */
+                                           AND ISJSON(l.Sensors) = 1
+                                           AND n.SensorMabaId IN (SELECT LTRIM(RTRIM(j.[value])) COLLATE DATABASE_DEFAULT
+                                                                  FROM OPENJSON(l.Sensors) AS j))));
 
         DROP TABLE IF EXISTS #Linked;
         CREATE TABLE #Linked (LoggerKey NVARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL, FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
@@ -237,6 +243,8 @@ BEGIN
            Conflicts    = (SELECT COUNT(*) FROM #Compared WHERE Outcome = 'Conflict'),
            Relinked     = @Relinked,
            RelinkFailed = @RelinkFailed,
+           /* review of #131: links that used all their tries and are left unlinked - for someone to look at */
+           RelinksGivenUp = (SELECT COUNT(*) FROM dbo.CalibrationReportSampleLinks WHERE NeedsRelink = 1 AND RelinkAttempts >= 8),
            ConflictSamples =
                (SELECT TOP (20) logger = LoggerKey, utc = CONVERT(VARCHAR(23), ScanTimeUtc, 126) + 'Z', ch = Channel,
                        sentRaw = RawValue, sentValue = Value, sentFlag = Flag,

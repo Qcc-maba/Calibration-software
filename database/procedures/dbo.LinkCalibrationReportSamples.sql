@@ -51,8 +51,11 @@ BEGIN
         MERGE dbo.CalibrationReportSampleLinks WITH (HOLDLOCK) AS t
         USING (SELECT OrderDetailsItemId = @OrderDetailsItemId) AS s ON t.OrderDetailsItemId = s.OrderDetailsItemId
         /* NeedsRelink until the refresh below succeeds (review of #131): if it fails, the next upload tries it again */
+        /* a Send again freezes afresh (review of #131): until its refresh succeeds nothing is frozen, so a retry is
+           done as this Send would be, never against the previous Send's windows */
         WHEN MATCHED THEN UPDATE SET MbaReportNumber = @Report, RequestedUtc = SYSUTCDATETIME(), RequestedBy = @UserId,
-                                     NeedsRelink = 1, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL
+                                     NeedsRelink = 1, RelinkAttempts = 0, LastRelinkAttemptUtc = NULL,
+                                     Windows = NULL, Sensors = NULL
         WHEN NOT MATCHED THEN INSERT (OrderDetailsItemId, MbaReportNumber, RequestedBy, NeedsRelink)
                               VALUES (@OrderDetailsItemId, @Report, @UserId, 1);
     END

@@ -318,7 +318,14 @@ namespace Maba.VCT.Core.Journal
             var entry = new KeyValuePair<long, DateTime>(seq, utc);
             if (i >= 0 && list[i].Key == seq) list[i] = entry;
             else list.Insert(i + 1, entry);
-            if (list.Count > SampleUtcHistoryLimit) list.RemoveRange(0, list.Count - SampleUtcHistoryLimit);
+            // trimmed at the end away from the row just added (review of #131): warming early rows of a long session
+            // must not throw away the very rows it built
+            if (list.Count > SampleUtcHistoryLimit)
+            {
+                int extra = list.Count - SampleUtcHistoryLimit;
+                if (i + 1 < list.Count / 2) list.RemoveRange(list.Count - extra, extra);
+                else list.RemoveRange(0, extra);
+            }
         }
 
         /// <summary>The index of the last entry with seq below <paramref name="seq"/>, or -1.</summary>

@@ -22,7 +22,7 @@ SET XACT_ABORT OFF;  /* a refusal must not end the script */
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(400), Actual NVARCHAR(400));
 DROP TABLE IF EXISTS #R;
-CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, Relinked INT, RelinkFailed INT, ConflictSamples NVARCHAR(MAX));
+CREATE TABLE #R (Received INT, Inserted INT, WouldInsert INT, AlreadyThere INT, Conflicts INT, Relinked INT, RelinkFailed INT, RelinksGivenUp INT, ConflictSamples NVARCHAR(MAX));
 DROP TABLE IF EXISTS #G;
 CREATE TABLE #G (LoggerKey NVARCHAR(64), FromUtc DATETIME2(3), ToUtc DATETIME2(3), Outcome VARCHAR(10),
                  ScansOnServer INT, RowsOnServer INT);
@@ -155,9 +155,15 @@ INSERT @Out SELECT N'7c a device marked NeedsRelink: linked again by a chunk wit
 /* 7c'. a relink that failed 8 times is not tried again (review of #131: bounded retries) */
 UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 1, RelinkAttempts = 8 WHERE OrderDetailsItemId = @Line;
 DELETE #R; INSERT INTO #R EXEC dbo.SaveCalibrationSamples @LoggedInUserEmail = @Email, @Samples = @Two, @Apply = 1;
-INSERT @Out SELECT N'7c after 8 failed tries it is left alone', N'0 | 1',
-    CONCAT((SELECT Relinked FROM #R), N' | ', (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line));
+INSERT @Out SELECT N'7c after 8 failed tries it is left alone, and reported', N'0 | 1 | yes',
+    CONCAT((SELECT Relinked FROM #R), N' | ', (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line),
+           N' | ', CASE WHEN (SELECT RelinksGivenUp FROM #R) >= 1 THEN N'yes' ELSE N'no' END);
 UPDATE dbo.CalibrationReportSampleLinks SET NeedsRelink = 0, RelinkAttempts = 0 WHERE OrderDetailsItemId = @Line;
+
+/* 7e. an empty freeze is [], not NULL (review of #131) */
+INSERT @Out SELECT N'7e the Send froze its windows and sensors as JSON', N'yes | yes',
+    (SELECT CONCAT(CASE WHEN ISJSON(Windows) = 1 THEN N'yes' ELSE N'no' END, N' | ', CASE WHEN ISJSON(Sensors) = 1 THEN N'yes' ELSE N'no' END)
+     FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line);
 
 /* 7b. samples copied after the Send: the device is linked again (review of #131) */
 DECLARE @Late NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
@@ -185,6 +191,12 @@ INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email
 INSERT @Out SELECT N'7 sent again with its cycle deleted: the link is cleared', N'0 | 0',
     CONCAT((SELECT COUNT(*) FROM #G WHERE LoggerKey = @Logger), N' | ',
            (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger));
+/* 7f. a Send of a device with no cycle freezes [] (review of #131: NULL would mean "not frozen yet") */
+DELETE #G;
+INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = -1012, @Apply = 1;
+INSERT @Out SELECT N'7f a device with no cycle: frozen as [] | [], nothing linked', N'[] | [] | 0',
+    (SELECT CONCAT(Windows, N' | ', Sensors, N' | ', (SELECT COUNT(*) FROM #G)) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = -1012);
+
 /* 9. a station window in UTC: the repeated hour (Israel, 25 Oct 2026 01:00-02:00) is covered at both edges */
 INSERT @Out SELECT N'9 a window that ends in the repeated hour ends on its second pass', N'2026-10-24 22:00:00.000 - 2026-10-24 23:30:00.000',
     (SELECT CONCAT(CONVERT(VARCHAR(23), FromUtc, 121), N' - ', CONVERT(VARCHAR(23), ToUtc, 121))
