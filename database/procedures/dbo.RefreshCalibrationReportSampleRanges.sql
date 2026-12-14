@@ -55,15 +55,15 @@ BEGIN
                  WHERE r.MeasurementDevicesId = s.SensorMeasurementDeviceId AND r.LegacyMabaID IS NOT NULL) AS n
     WHERE NULLIF(LTRIM(RTRIM(n.MabaID)), N'') IS NOT NULL;
 
+    /* matched in UTC (review of #131): the window converted, the scans by their own instant */
     INSERT INTO #Linked (LoggerKey, FromUtc, ToUtc)
-    SELECT r.LoggerKey,
-           FromUtc = CAST(r.WindowStart AT TIME ZONE 'Israel Standard Time' AT TIME ZONE 'UTC' AS DATETIME2(3)),
-           ToUtc   = CAST(r.WindowEnd AT TIME ZONE 'Israel Standard Time' AT TIME ZONE 'UTC' AS DATETIME2(3))
-    FROM (SELECT DISTINCT x.LoggerKey, w.WindowStart, w.WindowEnd
-          FROM #Windows AS w
-          JOIN dbo.CalibrationSamples AS x
-            ON x.ScanTimeLocal BETWEEN w.WindowStart AND w.WindowEnd
-          WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers)) AS r;
+    SELECT DISTINCT x.LoggerKey, w.FromUtc, w.ToUtc
+    FROM (SELECT FromUtc = CAST(WindowStart AT TIME ZONE 'Israel Standard Time' AT TIME ZONE 'UTC' AS DATETIME2(3)),
+                 ToUtc   = CAST(WindowEnd AT TIME ZONE 'Israel Standard Time' AT TIME ZONE 'UTC' AS DATETIME2(3))
+          FROM #Windows) AS w
+    JOIN dbo.CalibrationSamples AS x
+      ON x.ScanTimeUtc BETWEEN w.FromUtc AND w.ToUtc
+    WHERE x.SensorMabaId IN (SELECT MabaID FROM #SensorNumbers);
 
     IF @Apply = 1
     BEGIN

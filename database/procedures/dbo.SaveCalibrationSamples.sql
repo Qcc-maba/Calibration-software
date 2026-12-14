@@ -171,7 +171,8 @@ BEGIN
 
     /* Review of #131: a report sent before these scans arrived is linked again, so it covers them. Only devices
        already sent (dbo.CalibrationReportSampleLinks) whose cycle windows hold a scan just stored. A failed
-       relink is left for the next chunk: the samples are stored either way. */
+       relink is left for the next chunk: the samples are stored either way - unless the caller runs this inside
+       its own transaction, which then gets the error. */
     DECLARE @Relinked INT = 0, @TranCountAtStart INT = @@TRANCOUNT;
     IF @Apply = 1 AND EXISTS (SELECT 1 FROM #Compared WHERE Outcome = 'New')
     BEGIN
@@ -200,8 +201,11 @@ BEGIN
                 SET @Relinked += 1;
             END TRY
             BEGIN CATCH
-                /* only what the relink opened, or a transaction the error doomed: a caller's own stays open */
-                IF XACT_STATE() = -1 OR @@TRANCOUNT > @TranCountAtStart ROLLBACK TRANSACTION;
+                /* Review of #131. Called on its own (the app): only the relink's own transaction is rolled back and
+                   the samples, committed above, stay. Inside a caller's transaction a rollback would take the caller's
+                   work with it, so the error goes to the caller, whose transaction it decides. */
+                IF @TranCountAtStart > 0 THROW;
+                IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
             END CATCH
             FETCH NEXT FROM relink INTO @Item, @Report;
         END

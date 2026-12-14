@@ -12,8 +12,9 @@
     than once and must never be stored twice.
 
     Key: LoggerKey + ScanTimeUtc + Channel.
-      LoggerKey    the logger's MABA id as the session bound it, else its serial (two Hydra 2625A
-                   loggers without a MABA id cannot be told apart: both say FLUKE,2625A).
+      LoggerKey    the logger's MABA id as the session bound it at that scan, else its serial and the
+                   station: 'FLUKE,2625A@CAL-07', cut to 64 characters (every 2625A says FLUKE,2625A; two
+                   unbound ones on one station still cannot be told apart).
       ScanTimeUtc  the scan's instant. The station's local time repeats for an hour when the clocks
                    go back, so local time cannot be the key; VCT resolves the repeated hour per logger
                    in scan order (the first pass, then the second).
@@ -69,11 +70,13 @@ BEGIN
 END
 GO
 
-/* dbo.LinkCalibrationReportSamples: "which loggers carried these sensors during these cycles" - cycles
-   are kept in station local time, so the search is by sensor and local time. */
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CalibrationSamples_SensorTime'
+/* dbo.RefreshCalibrationReportSampleRanges: "which loggers carried these sensors during these cycles", the
+   cycle windows converted to UTC (review of #131). An earlier draft indexed local time; it is replaced. */
+IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CalibrationSamples_SensorTime'
+                                         AND object_id = OBJECT_ID(N'dbo.CalibrationSamples'))
+    DROP INDEX IX_CalibrationSamples_SensorTime ON dbo.CalibrationSamples;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_CalibrationSamples_SensorUtc'
                                              AND object_id = OBJECT_ID(N'dbo.CalibrationSamples'))
-    CREATE NONCLUSTERED INDEX IX_CalibrationSamples_SensorTime
-        ON dbo.CalibrationSamples (SensorMabaId, ScanTimeLocal)
-        INCLUDE (ScanTimeUtc);
+    CREATE NONCLUSTERED INDEX IX_CalibrationSamples_SensorUtc
+        ON dbo.CalibrationSamples (SensorMabaId, ScanTimeUtc);
 GO

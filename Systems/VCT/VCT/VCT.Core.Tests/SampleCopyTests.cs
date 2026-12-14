@@ -146,6 +146,37 @@ namespace Maba.VCT.Core.Tests
 
             Assert.AreEqual(64, scan.LoggerKey.Length);
             StringAssert.EndsWith(scan.LoggerKey, "@CALIBRATION-STATION-07");
+            Assert.AreEqual(64, scan.Serial.Length, "review of #131: cut to LoggerSerial's width, or the whole chunk is refused");
+        }
+
+        [TestMethod]
+        public void Sample_SensorAndUnits_AreCutToTheirColumns()
+        {
+            var b = new JournalReadingBuilder { SessionId = "S" };
+            b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+            b.ApplyEvent(3, "LoggerSetup", Setup("21-337", ("S", "1", new string('u', 40))));
+            b.ApplyEvent(4, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, new string('s', 70))) });
+
+            Assert.IsTrue(b.TryBuildSample(Row(5, 0, T0, 1, null, 20.0), Israel, null, out var scan));
+
+            Assert.AreEqual(50, scan.Channels[0].Sensor.Length);
+            Assert.AreEqual(30, scan.Channels[0].Units.Length);
+        }
+
+        [TestMethod]
+        public void Sample_IsKeyedByTheBindingOfItsOwnSeq_NotTheLatest()
+        {
+            // Review of #131: the operator names the logger mid-session; scans copied before and after keep one key.
+            var b = new JournalReadingBuilder { SessionId = "S", StationName = "CAL-07" };
+            b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = null });
+            b.ApplyEvent(3, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((1, "S")) });
+            b.ApplyEvent(10, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+
+            Assert.IsTrue(b.TryBuildSample(Row(5, 0, T0, 1, null, 20.0), Israel, null, out var before));
+            Assert.IsTrue(b.TryBuildSample(Row(11, 0, T0.AddSeconds(30), 1, null, 20.0), Israel, null, out var after));
+
+            Assert.AreEqual("FLUKE,2625A@CAL-07", before.LoggerKey, "as when it was first copied");
+            Assert.AreEqual("21-337", after.LoggerKey);
         }
 
         [TestMethod]
@@ -169,6 +200,10 @@ namespace Maba.VCT.Core.Tests
                     Assert.IsTrue(b.TryBuildSample(Logged(r.Item1, r.Item2), Israel, new Dictionary<string, DateTime>(), out var scan));
                     return scan.TimeUtc;
                 }).ToArray();
+
+            // review of #131: the local time copied is the wall clock of that instant, not the logger's summer time
+            Assert.IsTrue(b.TryBuildSample(Logged(5, new DateTime(2026, 10, 25, 2, 10, 0)), Israel, null, out var secondPass));
+            Assert.AreEqual(new DateTime(2026, 10, 25, 1, 10, 0, 500), secondPass.Time);
 
             CollectionAssert.AreEqual(new[]
             {
@@ -353,6 +388,40 @@ namespace Maba.VCT.Core.Tests
                 CollectionAssert.AreEqual(
                     new[] { "2026-10-24T22:30:00.000Z", "2026-10-24T22:50:00.000Z", "2026-10-24T23:10:00.000Z", "2026-10-24T23:30:00.000Z" },
                     ((JArray)first["scans"]).Concat((JArray)second["scans"]).Select(x => (string)x["utc"]).ToArray());
+            }
+        }
+
+        [TestMethod]
+        public void GetSamples_PcTimedScansInTheRepeatedHour_AnEarlierPageAskedAgainGetsTheSameUtc()
+        {
+            // Review of #131: a retried page (or one asked by another tab) starts before what was built last.
+            using (var s = Start())
+            {
+                s.Journal.EnsureSession("test");
+                int loggerRef = s.Journal.BindLogger("DAQ9600,1", "Daq9600", "31-83");
+                s.Journal.RecordScanConfig(loggerRef, new JObject
+                {
+                    ["family"] = "Daq9600",
+                    ["function"] = "VoltageDc",
+                    ["channels"] = new JArray(new JObject { ["ch"] = 1, ["sensor"] = "V" }),
+                    ["intervalSec"] = 600,
+                });
+                foreach (var t in new[] { "01:30", "01:50", "01:10", "01:30", "01:50" })
+                {
+                    var pc = DateTime.ParseExact("2026-10-25 " + t, "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    s.Journal.RecordScan(loggerRef, null, pc, new double?[] { 1.0 }, null);
+                }
+
+                var all = s.Ask("{\"op\":\"GetSamples\"}");
+                var first = s.Ask("{\"op\":\"GetSamples\",\"limit\":2}");
+                var again = s.Ask("{\"op\":\"GetSamples\",\"limit\":2,\"fromSeq\":" + (long)first["lastSeq"] + ",\"session\":\"" + (string)first["session"] + "\"}");
+
+                var utcBySeq = ((JArray)all["scans"]).ToDictionary(x => (long)x["seq"], x => (string)x["utc"]);
+                foreach (JObject scan in (JArray)again["scans"])
+                {
+                    Assert.AreEqual(utcBySeq[(long)scan["seq"]], (string)scan["utc"], "seq " + (long)scan["seq"]);
+                }
+                Assert.AreEqual("2026-10-24T23:10:00.000Z", (string)((JArray)again["scans"])[0]["utc"]);
             }
         }
 

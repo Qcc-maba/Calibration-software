@@ -96,6 +96,8 @@ namespace Maba.VCT.Core.Journal
 
         private readonly Dictionary<int, JObject> _configs = new Dictionary<int, JObject>();
         private readonly Dictionary<int, LoggerRecord> _loggers = new Dictionary<int, LoggerRecord>();
+        /// <summary>Each logger's LoggerBound events in seq order: the binding in effect at a seq.</summary>
+        private readonly Dictionary<int, List<KeyValuePair<long, LoggerRecord>>> _bindings = new Dictionary<int, List<KeyValuePair<long, LoggerRecord>>>();
         private readonly Dictionary<int, List<ClockEntry>> _clock = new Dictionary<int, List<ClockEntry>>();
         /// <summary>One CertificateLoaded record, with its table converted once, on first use.</summary>
         private sealed class CertificateEntry
@@ -137,7 +139,11 @@ namespace Maba.VCT.Core.Journal
                 case "LoggerBound":
                 {
                     int r = (int)data["ref"];
-                    _loggers[r] = new LoggerRecord { Serial = (string)data["serial"], MabaId = (string)data["mabaId"] };
+                    var record = new LoggerRecord { Serial = (string)data["serial"], MabaId = (string)data["mabaId"] };
+                    _loggers[r] = record;
+                    // MBA-1012 6a (review of #131): a scan's database key is the binding of its own seq
+                    if (!_bindings.TryGetValue(r, out var bindings)) _bindings[r] = bindings = new List<KeyValuePair<long, LoggerRecord>>();
+                    bindings.Add(new KeyValuePair<long, LoggerRecord>(seq, record));
                     break;
                 }
                 case "ScanConfig":
@@ -213,7 +219,6 @@ namespace Maba.VCT.Core.Journal
             return token?.Type == JTokenType.String ? ((string)token).Trim() : "";
         }
 
-        /// <summary>An event's <c>pc</c> stamp (written with its offset) as station local time, or null.</summary>
         /// <summary>The UTC offset a pc stamp was written with, else null.</summary>
         private static TimeSpan? ZoneOf(JToken pc)
         {
@@ -223,6 +228,7 @@ namespace Maba.VCT.Core.Journal
                 : (TimeSpan?)null;
         }
 
+        /// <summary>An event's <c>pc</c> stamp (written with its offset) as station local time, or null.</summary>
         private static DateTime? StampOf(JToken pc)
         {
             if (pc?.Type != JTokenType.String) return null;
@@ -387,10 +393,10 @@ namespace Maba.VCT.Core.Journal
             var family = (string)config["family"];
             if (!TryTime(seq, loggerRef, epoch, row[3], row[4], out var time)) return false;
 
-            _loggers.TryGetValue(loggerRef, out var logger);
+            var logger = BindingAt(loggerRef, seq);
             // Review of #131: a logger without a MABA id is known by its model's serial ("FLUKE,2625A"), the same
             // on every 2625A, so its key also names the station; two such loggers on one station stay one key.
-            var loggerKey = !string.IsNullOrWhiteSpace(logger?.MabaId) ? logger.MabaId : UnboundKey(logger?.Serial, loggerRef);
+            var loggerKey = !string.IsNullOrWhiteSpace(logger?.MabaId) ? Cut(logger.MabaId, MaxLoggerKeyLength) : UnboundKey(logger?.Serial, loggerRef);
             var flags = row[7] as JObject;
             var labels = LabelsAt(logger?.MabaId, seq, time);
 
@@ -399,10 +405,13 @@ namespace Maba.VCT.Core.Journal
                 Seq = seq,
                 SessionId = SessionId,
                 LoggerKey = loggerKey,
-                Serial = logger?.Serial,
+                Serial = Cut(logger?.Serial, MaxLoggerKeyLength),
                 Time = time,
                 TimeUtc = LoggerClockUtc(seq, loggerRef, epoch, row[3], time) ?? ToUtc(time, zone, lastUtcByLogger, loggerKey),
             };
+            // Review of #131: the station's wall clock at that instant. A logger-clock time keeps the offset measured
+            // before the clocks went back until it is measured again; the cycles are kept in wall-clock time.
+            scan.Time = TimeZoneInfo.ConvertTimeFromUtc(scan.TimeUtc, zone);
             if (lastUtcByLogger != null) lastUtcByLogger[loggerKey] = scan.TimeUtc;
 
             for (int i = 0; i < channels.Count; i++)
@@ -422,10 +431,10 @@ namespace Maba.VCT.Core.Journal
                 scan.Channels.Add(new SampleChannel
                 {
                     Channel = channel,
-                    Sensor = !string.IsNullOrWhiteSpace(sensor) ? sensor : label?.DeviceId,
+                    Sensor = Cut(!string.IsNullOrWhiteSpace(sensor) ? sensor : label?.DeviceId, 50),
                     Raw = rawValue,
                     Value = value,
-                    Units = label?.Units,
+                    Units = Cut(label?.Units, 30),
                     Flag = flag?.Type == JTokenType.String ? (string)flag : (rawValue.HasValue ? null : "M"),
                 });
             }
@@ -436,6 +445,30 @@ namespace Maba.VCT.Core.Journal
                 return false;
             }
             return true;
+        }
+
+        /// <summary>
+        /// The binding of <paramref name="loggerRef"/> in effect at <paramref name="seq"/>: its last LoggerBound before
+        /// it, else its first (a scan held before its logger was bound). Null when it was never bound.
+        /// </summary>
+        private LoggerRecord BindingAt(int loggerRef, long seq)
+        {
+            if (!_bindings.TryGetValue(loggerRef, out var list) || list.Count == 0) return null;
+            LoggerRecord found = null;
+            foreach (var entry in list)
+            {
+                if (entry.Key > seq) break;
+                found = entry.Value;
+            }
+            return found ?? list[0].Value;
+        }
+
+        /// <summary>Text cut to the database column's width (review of #131: one over-long field refuses a whole chunk).</summary>
+        private static string Cut(string text, int max)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            text = text.Trim();
+            return text.Length <= max ? text : text.Substring(0, max);
         }
 
         /// <summary>The database holds a logger key of at most this many characters.</summary>

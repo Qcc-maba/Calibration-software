@@ -214,28 +214,40 @@ namespace Maba.VCT.Core.Journal
             var scans = new List<SampleScan>(rows.Count);
             var missed = new List<long>();
             skipped = missed;
+            Dictionary<string, DateTime> lastUtc;
             lock (_lock)
             {
                 if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
                 if (!string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal))
                 {
                     _sampleUtcSession = sessionId;
-                    _lastSampleUtc.Clear();
+                    _sampleUtcHistory.Clear();
                 }
-                // Review of #131: a PC-timed scan in the repeated hour is placed after the logger's previous scan,
-                // which may be on the answer before; that one counts only for rows after it.
-                long firstSeq = rows.Count > 0 && rows[0].Count > 0 ? (long)rows[0][0] : long.MaxValue;
-                var lastUtc = _lastSampleUtc.Where(kv => kv.Value.Key < firstSeq)
-                    .ToDictionary(kv => kv.Key, kv => kv.Value.Value, StringComparer.Ordinal);
-                foreach (var row in rows)
+                // Review of #131: a PC-timed scan in the repeated hour is placed after the logger's scan just before
+                // this page, whichever page built it and in whatever order pages were asked for.
+                long firstSeq = rows.Count > 0 && rows[0] != null && rows[0].Count > 0 ? (long)rows[0][0] : long.MaxValue;
+                lastUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+                foreach (var logger in _sampleUtcHistory)
                 {
-                    long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
+                    int i = LastBefore(logger.Value, firstSeq);
+                    if (i >= 0) lastUtc[logger.Key] = logger.Value[i].Value;
+                }
+            }
+
+            foreach (var row in rows)
+            {
+                long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
+                // Review of #131: one row at a time, as the subscriptions do, so a page never holds up the writer
+                // (OnAppended takes this lock inside the journal's).
+                lock (_lock)
+                {
+                    if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
                     try
                     {
                         if (_builder.TryBuildSample(row, zone, lastUtc, out var scan))
                         {
                             scans.Add(scan);
-                            _lastSampleUtc[scan.LoggerKey] = new KeyValuePair<long, DateTime>(scan.Seq, scan.TimeUtc);
+                            Remember(scan.LoggerKey, scan.Seq, scan.TimeUtc);
                         }
                         else
                         {
@@ -252,11 +264,40 @@ namespace Maba.VCT.Core.Journal
             return scans;
         }
 
-        /// <summary>The session <see cref="_lastSampleUtc"/> belongs to.</summary>
+        /// <summary>Scans remembered per logger, the oldest dropped beyond this.</summary>
+        internal const int SampleUtcHistoryLimit = 20000;
+
+        /// <summary>The session <see cref="_sampleUtcHistory"/> belongs to.</summary>
         private string _sampleUtcSession;
-        /// <summary>Each logger's last scan built for the database: its seq and UTC.</summary>
-        private readonly Dictionary<string, KeyValuePair<long, DateTime>> _lastSampleUtc =
-            new Dictionary<string, KeyValuePair<long, DateTime>>(StringComparer.Ordinal);
+        /// <summary>Each logger's scans built for the database, by seq: their UTC. Under <see cref="_lock"/>.</summary>
+        private readonly Dictionary<string, List<KeyValuePair<long, DateTime>>> _sampleUtcHistory =
+            new Dictionary<string, List<KeyValuePair<long, DateTime>>>(StringComparer.Ordinal);
+
+        private void Remember(string loggerKey, long seq, DateTime utc)
+        {
+            if (!_sampleUtcHistory.TryGetValue(loggerKey, out var list))
+            {
+                _sampleUtcHistory[loggerKey] = list = new List<KeyValuePair<long, DateTime>>();
+            }
+            int i = LastBefore(list, seq + 1);
+            var entry = new KeyValuePair<long, DateTime>(seq, utc);
+            if (i >= 0 && list[i].Key == seq) list[i] = entry;
+            else list.Insert(i + 1, entry);
+            if (list.Count > SampleUtcHistoryLimit) list.RemoveRange(0, list.Count - SampleUtcHistoryLimit);
+        }
+
+        /// <summary>The index of the last entry with seq below <paramref name="seq"/>, or -1.</summary>
+        private static int LastBefore(List<KeyValuePair<long, DateTime>> list, long seq)
+        {
+            int lo = 0, hi = list.Count - 1, found = -1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (list[mid].Key < seq) { found = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            return found;
+        }
 
         /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
         private JournalReadingBuilder Load(out long upTo, out string sessionId)
