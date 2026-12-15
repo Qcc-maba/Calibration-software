@@ -100,13 +100,14 @@ if (-not (Test-Path $server)) {
 }
 
 # MBA-1012 6c-2 (review of #135): the target is resolved, trimmed and exported whatever happens below, so env.js
-# follows it also when the machine presets REMOTE_DATABASE_URL (then that preset is used, and said so)
+# follows it also when the machine presets REMOTE_DATABASE_URL. env.js takes REMOTE_DATABASE_URL_<target> from the
+# .env first and the preset only when that line is missing, so the preset is normally overridden - and said so
 $target = 'PROD'
 if ($env:MABA_DB_TARGET -and $env:MABA_DB_TARGET.Trim()) { $target = $env:MABA_DB_TARGET.Trim().ToUpper() }
 $env:MABA_DB_TARGET = $target
 
 if ($env:REMOTE_DATABASE_URL) {
-    Write-Log "WARNING: REMOTE_DATABASE_URL is preset in the environment; it is used as it is (MABA_DB_TARGET=$target)."
+    Write-Log "WARNING: REMOTE_DATABASE_URL is preset in the environment; the .env REMOTE_DATABASE_URL_$target line takes precedence when present (MABA_DB_TARGET=$target)."
 }
 
 if (-not $env:REMOTE_DATABASE_URL) {
