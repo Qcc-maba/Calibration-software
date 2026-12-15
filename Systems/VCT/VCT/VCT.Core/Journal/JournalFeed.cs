@@ -200,6 +200,172 @@ namespace Maba.VCT.Core.Journal
             return false;
         }
 
+        /// <summary>
+        /// MBA-1012 6a: <paramref name="rows"/> (sample rows of <paramref name="sessionId"/>, in seq order) as the
+        /// scans copied to the database, built with this feed's builder - it holds every event of the open
+        /// session, so each row gets the certificate, clock offset and labels of its own seq. Null when the
+        /// builder is not that session's yet (another session is open, or its files are still being read): ask
+        /// again shortly. A row that cannot be built (no configuration for it, a time that cannot be read, no
+        /// channel) is left out and its seq listed in <paramref name="skipped"/>, so the page can say so
+        /// (review of #131).
+        /// </summary>
+        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped)
+        {
+            return BuildSamples(sessionId, rows, zone, out skipped, out _, DateTimeOffset.Now, warm: true);
+        }
+
+        /// <inheritdoc cref="BuildSamples(string, IList{JArray}, TimeZoneInfo, out IList{long})"/>
+        /// <param name="notReadySeq">The seq the page stopped before because its time is not final yet
+        /// (<see cref="JournalReadingBuilder.IsTimeFinal"/>), else 0: the rows after it are left for a later page.</param>
+        /// <param name="now">The time now, for the clock-read grace.</param>
+        public IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped,
+            out long notReadySeq, DateTimeOffset now)
+        {
+            return BuildSamples(sessionId, rows, zone, out skipped, out notReadySeq, now, warm: true);
+        }
+
+        private IList<SampleScan> BuildSamples(string sessionId, IList<JArray> rows, TimeZoneInfo zone, out IList<long> skipped,
+            out long notReadySeq, DateTimeOffset now, bool warm)
+        {
+            notReadySeq = 0;
+            var scans = new List<SampleScan>(rows.Count);
+            var missed = new List<long>();
+            skipped = missed;
+            if (warm) WarmSampleHistory(sessionId, rows, zone);
+            Dictionary<string, DateTime> lastUtc;
+            lock (_lock)
+            {
+                if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
+                if (!string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal))
+                {
+                    _sampleUtcSession = sessionId;
+                    _sampleUtcHistory.Clear();
+                }
+                // Review of #131: a PC-timed scan in the repeated hour is placed after the logger's scan just before
+                // this page, whichever page built it and in whatever order pages were asked for.
+                long firstSeq = rows.Count > 0 && rows[0] != null && rows[0].Count > 0 ? (long)rows[0][0] : long.MaxValue;
+                lastUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+                foreach (var logger in _sampleUtcHistory)
+                {
+                    int i = LastBefore(logger.Value, firstSeq);
+                    if (i >= 0) lastUtc[logger.Key] = logger.Value[i].Value;
+                }
+            }
+
+            foreach (var row in rows)
+            {
+                long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
+                // Review of #131: one row at a time, as the subscriptions do, so a page never holds up the writer
+                // (OnAppended takes this lock inside the journal's).
+                lock (_lock)
+                {
+                    if (_reloadPending || !string.Equals(sessionId, _sessionId, StringComparison.Ordinal)) return null;
+                    if (warm && !_builder.IsTimeFinal(row, now))
+                    {
+                        notReadySeq = seq;
+                        break;
+                    }
+                    try
+                    {
+                        if (_builder.TryBuildSample(row, zone, lastUtc, out var scan))
+                        {
+                            scans.Add(scan);
+                            Remember(scan.LoggerKey, scan.Seq, scan.TimeUtc);
+                        }
+                        else
+                        {
+                            missed.Add(seq);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        missed.Add(seq);
+                        Libs.Trace.Tracer.Info("[Journal feed] sample row {0} not built: {1}", seq, ex.Message);
+                    }
+                }
+            }
+            return scans;
+        }
+
+        /// <summary>
+        /// Review of #131: after a VCT restart, or when pages are asked out of order, the history may stop well before a
+        /// page that has a PC-timed scan inside the repeated hour. For such a page only, the session's rows between
+        /// where the history stops and the page are built from the journal (a page at a time, outside the lock).
+        /// </summary>
+        private void WarmSampleHistory(string sessionId, IList<JArray> rows, TimeZoneInfo zone)
+        {
+            if (rows.Count == 0 || rows[0] == null || rows[0].Count == 0) return;
+            long firstSeq = (long)rows[0][0];
+            if (!rows.Any(r => JournalReadingBuilder.IsAmbiguousPcTimed(r, zone))) return;
+            // Review of #131: from where each logger's remembered scans stop before the page - the earliest of those, or
+            // the top when a logger has none before it - so a gap between what was built and the page is filled too.
+            long after = 0;
+            lock (_lock)
+            {
+                if (string.Equals(_sampleUtcSession, sessionId, StringComparison.Ordinal) && _sampleUtcHistory.Count > 0)
+                {
+                    long earliest = long.MaxValue;
+                    foreach (var logger in _sampleUtcHistory.Values)
+                    {
+                        int i = LastBefore(logger, firstSeq);
+                        earliest = Math.Min(earliest, i >= 0 ? logger[i].Key : 0);
+                    }
+                    after = earliest == long.MaxValue ? 0 : earliest;
+                }
+            }
+            while (after < firstSeq - 1)
+            {
+                var earlier = _journal.ReadSamples(after, 2000, int.MaxValue, out var readSession, out var more, out var last);
+                if (!string.Equals(readSession, sessionId, StringComparison.Ordinal)) return;
+                var before = earlier.Where(r => r.Count > 0 && (long)r[0] < firstSeq).ToList();
+                if (before.Count > 0 && BuildSamples(sessionId, before, zone, out _, out _, DateTimeOffset.Now, warm: false) == null) return;
+                if (!more || last <= after || before.Count < earlier.Count) return;
+                after = last;
+            }
+        }
+
+        /// <summary>Scans remembered per logger, the oldest dropped beyond this.</summary>
+        internal const int SampleUtcHistoryLimit = 20000;
+
+        /// <summary>The session <see cref="_sampleUtcHistory"/> belongs to.</summary>
+        private string _sampleUtcSession;
+        /// <summary>Each logger's scans built for the database, by seq: their UTC. Under <see cref="_lock"/>.</summary>
+        private readonly Dictionary<string, List<KeyValuePair<long, DateTime>>> _sampleUtcHistory =
+            new Dictionary<string, List<KeyValuePair<long, DateTime>>>(StringComparer.Ordinal);
+
+        private void Remember(string loggerKey, long seq, DateTime utc)
+        {
+            if (!_sampleUtcHistory.TryGetValue(loggerKey, out var list))
+            {
+                _sampleUtcHistory[loggerKey] = list = new List<KeyValuePair<long, DateTime>>();
+            }
+            int i = LastBefore(list, seq + 1);
+            var entry = new KeyValuePair<long, DateTime>(seq, utc);
+            if (i >= 0 && list[i].Key == seq) list[i] = entry;
+            else list.Insert(i + 1, entry);
+            // trimmed at the end away from the row just added (review of #131): warming early rows of a long session
+            // must not throw away the very rows it built
+            if (list.Count > SampleUtcHistoryLimit)
+            {
+                int extra = list.Count - SampleUtcHistoryLimit;
+                if (i + 1 < list.Count / 2) list.RemoveRange(list.Count - extra, extra);
+                else list.RemoveRange(0, extra);
+            }
+        }
+
+        /// <summary>The index of the last entry with seq below <paramref name="seq"/>, or -1.</summary>
+        private static int LastBefore(List<KeyValuePair<long, DateTime>> list, long seq)
+        {
+            int lo = 0, hi = list.Count - 1, found = -1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (list[mid].Key < seq) { found = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            return found;
+        }
+
         /// <summary>The open session's events read from its files, into a new builder. Never under the feed's lock.</summary>
         private JournalReadingBuilder Load(out long upTo, out string sessionId)
         {

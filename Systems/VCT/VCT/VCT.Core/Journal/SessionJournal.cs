@@ -789,6 +789,165 @@ namespace Maba.VCT.Core.Journal
             return result;
         }
 
+        /// <summary>
+        /// MBA-1012 6a: the open session's sample rows with seq greater than <paramref name="afterSeq"/>, oldest
+        /// first, read from the samples file only (checksum removed, as <see cref="ParseLine"/> gives them). At
+        /// most <paramref name="limit"/> rows and about <paramref name="maxChars"/> characters of them (always at
+        /// least one); <paramref name="more"/> says whether more follow, from <paramref name="lastSeq"/> (the last
+        /// seq returned, or <paramref name="afterSeq"/> when none were). Capped at the last seq written when the
+        /// call began, as <see cref="ReadSince(long)"/>.
+        /// <para>
+        /// Review of #131: a long session is copied a page at a time, so the file is never read whole. Reading
+        /// stops as soon as the page is full, and the byte offset after the last row served is kept, so the
+        /// next page (afterSeq at or past it) starts there instead of at the top of the file.
+        /// </para>
+        /// </summary>
+        public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
+            out string sessionId, out bool more, out long lastSeq)
+        {
+            return ReadSamples(afterSeq, limit, maxChars, out sessionId, out more, out lastSeq, out _);
+        }
+
+        /// <inheritdoc cref="ReadSamples(long, int, int, out string, out bool, out long)"/>
+        /// <param name="damaged">Lines read that failed their checksum or did not parse - passed over, counted so the
+        /// copy can say so (review of #131).</param>
+        public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
+            out string sessionId, out bool more, out long lastSeq, out int damaged)
+        {
+            damaged = 0;
+            string dir;
+            long cap;
+            lock (_lock)
+            {
+                dir = _sessionDir;
+                cap = _state?.LastSeq ?? 0;
+                sessionId = _state?.SessionId;
+            }
+            more = false;
+            lastSeq = afterSeq;
+            var result = new List<JArray>();
+            if (dir == null) return result;
+            var path = Path.Combine(dir, SamplesFile);
+            if (!File.Exists(path)) return result;
+
+            long offset = 0;
+            lock (_samplesCursorLock)
+            {
+                // the furthest resume point at or before afterSeq (review of #131: several readers, several points)
+                long best = -1;
+                foreach (var cursor in _samplesCursors)
+                {
+                    if (string.Equals(cursor.Dir, dir, StringComparison.OrdinalIgnoreCase) && cursor.Seq <= afterSeq && cursor.Seq > best)
+                    {
+                        best = cursor.Seq;
+                        offset = cursor.Offset;
+                    }
+                }
+            }
+
+            long cursorSeq = -1, cursorOffset = 0;
+            int chars = 0, pendingDamaged = 0;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (offset > fs.Length) offset = 0; // the file was replaced or cut: read it from the top
+                fs.Seek(offset, SeekOrigin.Begin);
+                var pending = new List<byte>(64 * 1024);
+                var chunk = new byte[64 * 1024];
+                long pendingStart = offset; // file offset of pending[0]
+                bool done = false;
+                while (!done)
+                {
+                    int n = fs.Read(chunk, 0, chunk.Length);
+                    if (n == 0) break; // an unterminated tail is a write still under way: left for the next page
+                    pending.AddRange(new ArraySegment<byte>(chunk, 0, n));
+                    int start = 0;
+                    while (true)
+                    {
+                        int nl = pending.IndexOf((byte)'\n', start);
+                        if (nl < 0) break;
+                        var line = Encoding.UTF8.GetString(pending.GetRange(start, nl - start).ToArray()).TrimEnd('\r');
+                        long after = pendingStart + nl + 1;
+                        start = nl + 1;
+                        var verified = JournalLine.Verify(line);
+                        if (verified == null)
+                        {
+                            if (line.Length > 0)
+                            {
+                                // counted once the read is past afterSeq (review of #131): one before it was counted by
+                                // an earlier page; held until the next good line says which side it is on
+                                pendingDamaged++;
+                                Libs.Trace.Tracer.Info("[Journal] Skipping a damaged line in {0} at byte {1}", path, after - Encoding.UTF8.GetByteCount(line) - 1);
+                            }
+                            continue;
+                        }
+                        long seq = SeqOf(verified);
+                        if (seq <= afterSeq)
+                        {
+                            pendingDamaged = 0;
+                            cursorSeq = seq;
+                            cursorOffset = after;
+                            continue;
+                        }
+                        damaged += pendingDamaged;
+                        pendingDamaged = 0;
+                        if (seq > cap)
+                        {
+                            // rows written after the call began follow (review of #131): more to read
+                            more = result.Count > 0;
+                            done = true;
+                            break;
+                        }
+                        if (result.Count >= limit || (result.Count > 0 && chars + verified.Length > maxChars))
+                        {
+                            more = true;
+                            done = true;
+                            break;
+                        }
+                        if (ParseLine(verified) is JArray row)
+                        {
+                            result.Add(row);
+                            chars += verified.Length;
+                        }
+                        else
+                        {
+                            damaged++;
+                        }
+                        lastSeq = seq;
+                        cursorSeq = seq;
+                        cursorOffset = after;
+                    }
+                    pending.RemoveRange(0, start);
+                    pendingStart += start;
+                }
+            }
+            // damaged lines after the last good one: past afterSeq unless the page ended before them
+            if (!more) damaged += pendingDamaged;
+
+            if (cursorSeq >= 0)
+            {
+                lock (_samplesCursorLock)
+                {
+                    _samplesCursors.RemoveAll(c => !string.Equals(c.Dir, dir, StringComparison.OrdinalIgnoreCase) || c.Seq == cursorSeq);
+                    _samplesCursors.Add(new SamplesCursor { Dir = dir, Seq = cursorSeq, Offset = cursorOffset });
+                    if (_samplesCursors.Count > MaxSamplesCursors) _samplesCursors.RemoveAt(0);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Where a ReadSamples stopped: the byte offset just after the row with seq <c>Seq</c>.</summary>
+        private sealed class SamplesCursor
+        {
+            public string Dir;
+            public long Seq;
+            public long Offset;
+        }
+
+        /// <summary>Resume points kept: the readers paging at once (tabs, the feed warming its history).</summary>
+        private const int MaxSamplesCursors = 4;
+        private readonly object _samplesCursorLock = new object();
+        private readonly List<SamplesCursor> _samplesCursors = new List<SamplesCursor>();
+
         #endregion
 
         #region Writing
