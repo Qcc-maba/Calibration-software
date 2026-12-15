@@ -121,12 +121,14 @@ BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          |
 
 # ---- MBA-1046 no-car rows have no date, emptied car-days are kept: STAGE ahead of PROD ----------
 # CS PRs #90-#92 (MBA-1046) and #103 (MBA-1081) are on PROD since 2026-12-09; their entries are gone.
-# Branch MBA-1046-no-car-no-date (decision 2026-12-15, Jira 39001) changes the four bodies below and
+# Branch MBA-1046-no-car-no-date (decision 2026-12-15, Jira 39001) changes the six bodies below and
 # adds data/Clear-NoCarAssignmentDates.sql. Delete this block in the change that deploys them to PROD.
 BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 fills only a car-day it creates; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 a row put back on no car loses its date; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 no-car rows dateless, emptied car-day kept; not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetOrderApprovalDetails                         | MBA-1046 placement date from the first car-day; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetOrderApprovalDetails                         | MBA-1046 placement date from the first car-day, one entry per calibrator; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 diary lists a car-day only for the people on it; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignEquipmentToOrder                          | MBA-1046 a device on no car gets no date; not deployed to PROD yet
 # ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
 # PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
 # (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.

@@ -153,13 +153,17 @@ BEGIN
         @ContactPhone                               AS ContactPhone,
         @RecipientCount                             AS RecipientCount,
 
+        /* One entry per calibrator (MBA-1046, PR #136 review): the order has one row per person
+           per car-day, so a calibrator on two days was listed twice. */
         ISNULL((SELECT LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))) AS [Name],
                        u.Phone                                            AS Phone
-                FROM dbo.CalibratorsToWorkPlan AS ctwp
-                JOIN dbo.Users AS u ON u.ID = ctwp.CalibratorId
-                WHERE ctwp.OrderWorkPlanId = wp.OrderWorkPlanId
-                  AND ctwp.IsDeleted = 0
-                ORDER BY ctwp.CalibratorsToWorkPlanId
+                FROM (SELECT ctwp.CalibratorId, MIN(ctwp.CalibratorsToWorkPlanId) AS FirstRowId
+                      FROM dbo.CalibratorsToWorkPlan AS ctwp
+                      WHERE ctwp.OrderWorkPlanId = wp.OrderWorkPlanId
+                        AND ctwp.IsDeleted = 0
+                      GROUP BY ctwp.CalibratorId) AS cal
+                JOIN dbo.Users AS u ON u.ID = cal.CalibratorId
+                ORDER BY cal.FirstRowId
                 FOR JSON PATH), N'[]')              AS CalibratorsJson,
 
         /*

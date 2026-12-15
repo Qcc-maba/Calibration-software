@@ -10,6 +10,8 @@
         2  ...and the busy lookup for that day no longer finds the calibrator on this order
         3  dbo.AssignCalibratorsToOrder with no car adds the calibrator with no date
         4  dbo.AssignCarToOrder on a new car-day takes the dateless row and gives it the car-day's date
+        5  a move onto a car-day the order already has (empty) keeps the crew (PR #136 review)
+        6  dbo.AssignEquipmentToOrder with no car saves the device with no date
 
     An active order with no live calibrator rows, an active user, a car and a device, on 2030 dates,
     inside a transaction that is rolled back. Not for PROD.
@@ -23,14 +25,14 @@ IF DB_NAME() = N'CalibratorProd'
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(120), Expected NVARCHAR(80), Actual NVARCHAR(400), Result NVARCHAR(20));
 
 DECLARE @Wp INT, @Order NCHAR(12), @Car INT, @Cal INT, @Cal2 INT, @Dev INT, @Email NVARCHAR(100);
-DECLARE @D1 DATE = '2030-08-05', @D2 DATE = '2030-08-06';
+DECLARE @D1 DATE = '2030-08-05', @D2 DATE = '2030-08-06', @D3 DATE = '2030-08-07';
 
 SELECT TOP 1 @Wp = wp.OrderWorkPlanId, @Order = wp.OrderNumber
 FROM dbo.OrderWorkPlans AS wp
 WHERE wp.IsCancelled = 0
   AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.OrderWorkPlanId = wp.OrderWorkPlanId AND ca.IsDeleted = 0)
   AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS md WHERE md.OrderWorkPlanId = wp.OrderWorkPlanId AND md.IsDeleted = 0)
-  AND NOT EXISTS (SELECT 1 FROM dbo.CarsToOrder AS c WHERE c.OrderWorkPlanId = wp.OrderWorkPlanId AND c.AssignDate IN (@D1, @D2) AND c.IsDeleted = 0)
+  AND NOT EXISTS (SELECT 1 FROM dbo.CarsToOrder AS c WHERE c.OrderWorkPlanId = wp.OrderWorkPlanId AND c.AssignDate IN (@D1, @D2, @D3) AND c.IsDeleted = 0)
 ORDER BY wp.OrderWorkPlanId DESC;
 
 SELECT TOP 1 @Car = c.CarId FROM dbo.Cars AS c
@@ -46,9 +48,12 @@ WHERE u.IsActive = 1 AND u.ID > @Cal
   AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID AND ca.AssigmentDate IN (@D1, @D2) AND ca.IsDeleted = 0)
 ORDER BY u.ID;
 
+/* An Available device (by name: status ids differ between STAGE and PROD), since
+   dbo.AssignEquipmentToOrder refuses any other. */
 SELECT TOP 1 @Dev = md.ID FROM dbo.MeasurementDevices AS md
+JOIN dbo.Statuses AS s ON s.StatusId = md.MeasurementDeviceStatusId AND s.StatusDescriptionENG = N'Available'
 WHERE md.IsDeleted = 0
-  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS x WHERE x.MeasurementDeviceId = md.ID AND x.AssigmentDate IN (@D1, @D2) AND x.IsDeleted = 0)
+  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS x WHERE x.MeasurementDeviceId = md.ID AND x.AssigmentDate IN (@D1, @D2, @D3) AND x.IsDeleted = 0)
 ORDER BY md.ID;
 
 SELECT TOP 1 @Email = u.Email FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
@@ -100,6 +105,22 @@ BEGIN TRY
     SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId = @Car AND AssigmentDate = @D2;
     INSERT @Out VALUES (N'4 a new car-day takes the dateless rows and gives them its date', N'2 calibrators, 1 device',
         CONCAT(@N, N' calibrators, ', @NDev, N' device'), IIF(@N = 2 AND @NDev = 1, N'PASS', N'FAIL'));
+
+    /* 5: the app's move D2 -> D3 when the order already has an (empty) car-day on D3:
+          AssignCarToOrder on the target, then RemoveCarAssignment on the source. */
+    INSERT dbo.CarsToOrder (CarId, OrderWorkPlanId, AssignDate, AssignQuater0, UpdateUserID) VALUES (@Car, @Wp, @D3, 1, 0);
+    EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'2', @LoggedInUserEmail = @Email;
+    EXEC dbo.RemoveCarAssignment @OrderWorkPlanId = @Wp, @AssigmentDate = @D2, @CarId = @Car, @LoggedInUserEmail = @Email;
+    SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CalibratorId IN (@Cal, @Cal2) AND IsDeleted = 0 AND CarId = @Car AND AssigmentDate = @D3;
+    SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId = @Car AND AssigmentDate = @D3;
+    INSERT @Out VALUES (N'5 a move onto an existing empty car-day keeps the crew', N'2 calibrators, 1 device on D3',
+        CONCAT(@N, N' calibrators, ', @NDev, N' device on D3'), IIF(@N = 2 AND @NDev = 1, N'PASS', N'FAIL'));
+
+    /* 6: the equipment dialog with no car. (It replaces the order's whole equipment set.) */
+    DECLARE @DevIds NVARCHAR(20) = CAST(@Dev AS NVARCHAR(20));
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @DevIds, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
+    SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId IS NULL AND AssigmentDate IS NULL;
+    INSERT @Out VALUES (N'6 a device saved with no car has no date', N'1', CAST(@NDev AS NVARCHAR(10)), IIF(@NDev = 1, N'PASS', N'FAIL'));
 END TRY
 BEGIN CATCH
     SET @Err = LEFT(CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE(), N' (line ', ERROR_LINE(), N')'), 400);

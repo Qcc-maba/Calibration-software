@@ -28,8 +28,8 @@
 --      orders of every active customer with that code, not of one picked by TOP (1). See the
 --      customer filter block at the top of the body.
 --   5. MBA-1046: the work diary (@Page = 'external-orders' with a date range) lists an order
---      when it has a live car day in the week and a live calibrator on that car-day, or on
---      the order with no car yet. It used to require the calibrator's date to equal the car's
+--      when it has a live car day in the week and a live calibrator on that car-day (since
+--      2026-12-15 no longer one on no car: emptied car-days are kept). It used to require the calibrator's date to equal the car's
 --      date and counted deleted calibrator rows, so LA26104798 (calibrator 08.11, car 11.11)
 --      never showed. Its PlacementDate is the first car day inside the week. See the filter
 --      block and #CarsAndPlacement.
@@ -288,7 +288,7 @@ BEGIN
 			/* MBA-1046: the work diary (external calibrations -> work diary) is driven by the CAR day.
 			   An order is in the week when it has a live car day in the range and a live
 			   calibrator row (the logged-in calibrator's, or anyone's for staff) that rides that
-			   car on that day, or is on the order with no car yet and rides no other car that day.
+			   car on that day (no longer a calibrator on no car: MBA-1046, 2026-12-15).
 			   dbo.AssignCalibratorsToOrder writes a
 			   calibrator with the order's start date and no car, and dbo.AssignCarToOrder did
 			   not adopt such a row, so the old rule "calibrator date = car date" dropped the
@@ -304,12 +304,10 @@ BEGIN
 				WHERE cal.OrderWorkPlanId = c.OrderWorkPlanId
 				AND cal.IsDeleted = 0
 				AND (cal.CalibratorId = @LoggedInUserId OR @SourceId IS NULL)
-				AND ((cal.CarId = c.CarId AND cal.AssigmentDate = c.AssignDate)
-				     /* on the order with no car yet, and not riding another car that day */
-				     OR (cal.CarId IS NULL
-				         AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as busy
-				                         WHERE busy.CalibratorId = cal.CalibratorId AND busy.AssigmentDate = c.AssignDate
-				                           AND busy.CarId IS NOT NULL AND busy.CarId <> c.CarId AND busy.IsDeleted = 0))))
+				/* Only the people on that car-day (MBA-1046, 2026-12-15, PR #136): a no-car row no
+				   longer qualifies, because a car-day emptied on purpose is now kept and the people
+				   taken off it stay on the order with no car. */
+				AND cal.CarId = c.CarId AND cal.AssigmentDate = c.AssignDate)
 			GROUP BY c.OrderWorkPlanId
 		END
 

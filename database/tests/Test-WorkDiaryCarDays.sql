@@ -212,6 +212,17 @@ BEGIN TRY
     INSERT @Out VALUES (N'12 busy on another order''s car: not taken, not in their diary for this order', N'0 rows on D3; this 0, other 1',
         CONCAT(@N, N' rows on D3; this ', @ThisListed, N', other ', @OtherListed),
         IIF(@N = 0 AND @ThisListed = 0 AND @OtherListed = 1, N'PASS', N'FAIL'));
+
+    /* 13. (MBA-1046, PR #136) taken off a car-day that is then kept empty: the calibrator stays
+           on the order with no car, and their diary no longer lists that car-day. */
+    EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D1, @CalibratorIDs = N'', @Note = NULL, @CarId = @CarA, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
+    DECLARE @KeptA INT = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND CarId = @CarA AND AssignDate = @D1 AND IsDeleted = 0);
+    DELETE #WP;
+    INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = '2030-03-03', @DateTo = '2030-03-08',
+        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail;
+    DECLARE @Listed13 BIT = IIF(EXISTS (SELECT 1 FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp), 1, 0);
+    INSERT @Out VALUES (N'13 taken off a car-day that is kept: not in their diary for that week', N'car-day kept 1, listed 0',
+        CONCAT(N'car-day kept ', @KeptA, N', listed ', @Listed13), IIF(@KeptA = 1 AND @Listed13 = 0, N'PASS', N'FAIL'));
 END TRY
 BEGIN CATCH
     SET @Err = LEFT(CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE(), N' (line ', ERROR_LINE(), N')'), 400);

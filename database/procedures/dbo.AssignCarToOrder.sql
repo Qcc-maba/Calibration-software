@@ -49,12 +49,14 @@
 --      RemoveCarAssignment's job. Optional and last, so existing callers keep the merge.
 --      A slot change is silent in both modes: nobody on the car-day is notified (adding
 --      slots never notified either). Announcing changed hours would be a new notification.
---   5. MBA-1046 (2026-12-15): the back-fill below runs only when this call creates the car-day.
---      An existing car-day is left with exactly who is on it (an emptied car-day is now kept).
 --   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
---      adopted whatever their date (they carry the order's start date, never NULL), and a
---      car-day with nobody on it copies from the order's earliest day on any car when this car
---      has none. Only live rows are read or moved. See the comment above the back-fill.
+--      adopted (they have no date since 2026-12-15; older ones carried one), and a car-day with
+--      nobody on it copies from the order's earliest day on any car when this car has none.
+--      Only live rows are read or moved. See the comment above the back-fill.
+--   5. MBA-1046 (2026-12-15, PR #136): the back-fill is skipped for an hours edit of an existing
+--      car-day (@ReplaceQuarters = 1), so a car-day emptied on purpose stays empty. A new car-day,
+--      or a plain assign onto an existing one (the app's move: this call on the target, then
+--      dbo.RemoveCarAssignment on the source), still takes the crew in.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @CarID INT,
@@ -156,11 +158,12 @@ BEGIN TRY
 		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
 				AND cto.AssignDate = @Date AND cto.IsDeleted = 0
 
-		/* MBA-1046 (2026-12-15): only a car-day created by this call takes in the order's equipment
-		   and calibrators below. An existing car-day keeps exactly who is on it, including nobody:
-		   a coordinator who emptied it (dbo.AssignCalibratorsToOrder rule 5 keeps the car-day now)
-		   must not see the removed people come back on the next change to its hours. */
-		DECLARE @IsNewCarDay BIT = IIF(@exists IS NULL, 1, 0)
+		/* MBA-1046 (2026-12-15, note 5): an hours edit of an existing car-day (@ReplaceQuarters = 1)
+		   leaves exactly who is on it, including nobody - a coordinator who emptied it
+		   (dbo.AssignCalibratorsToOrder rule 5 keeps the car-day now) must not see the removed
+		   people come back. Any other call back-fills: a new car-day, and a move onto a car-day
+		   the order already has (PR #136 review: skipping it there dropped the moved crew). */
+		DECLARE @ShouldBackFill BIT = IIF(@exists IS NULL OR @ReplaceQuarters = 0, 1, 0)
 
 		IF @exists IS NULL
 
@@ -187,13 +190,12 @@ BEGIN TRY
 		WHERE CarId = @CarID AND OrderWorkPlanId = @OrderWorkPlanId
 				AND AssignDate = @Date AND IsDeleted = 0
 
-		IF @IsNewCarDay = 1
+		IF @ShouldBackFill = 1
 		BEGIN
 		/* MBA-1046: bring the order's equipment and calibrators onto this car-day.
-		   1. Adopt the rows that are on no car yet. dbo.AssignCalibratorsToOrder writes a
-		      calibrator with the order's start date and no car, so the old test "CarId and
-		      AssigmentDate both NULL" never matched one (STAGE 2026-12-03: 0 such rows, but
-		      17 calibrator and 8 equipment rows with a date and no car). A no-car row means "on the
+		   1. Adopt the rows that are on no car yet, whatever their date: since 2026-12-15 a no-car
+		      row has none, but older ones carried the order's start date, so the old test "CarId
+		      and AssigmentDate both NULL" never matched them. A no-car row means "on the
 		      order, not on a car yet" (MBA-1046 decision, CS PR #91). One row per person or device
 		      is adopted; their other no-car rows are dropped once they are on this car-day.
 		   2. If nothing is on this car-day after that, copy the set of the order's earliest
