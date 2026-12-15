@@ -31,9 +31,11 @@ GO
 -- Output columns (camelCase, matching the app's Raw* -> mapper convention):
 --   id                 -> OrderDetailsItemId (row key AND part of the AWS report path)
 --   orderNumber        -> OrderWorkPlans.OrderNumber (part of the AWS report path)
---   reportPath         -> convenience S3 key the FE otherwise builds via getOrderReportPath():
---                         'orders/{orderNumber}/reports/{id}/report.pdf'
---   mbaReportNumber    -> itm.MbaReportNumber (מספר דוח מבא)
+--   reportPath         -> the S3 key of the report: the latest updated version the app issued
+--                         (MBA-1030, dbo.CalibrationReportFile, 'orders/{n}/reports/{id}/report-u2.pdf'),
+--                         otherwise 'orders/{orderNumber}/reports/{id}/report.pdf'
+--   mbaReportNumber    -> itm.MbaReportNumber (מספר דוח מבא), with the update suffix of that version
+--                         (2611011/72u2) when there is one
 --   serialNumber       -> itm.SerialNumber
 --   deviceDescription  -> OrdersProductTypes.OrdersProductTypeName
 --   deviceManufacturer -> itm.OrdersDeviceManufacturer
@@ -50,6 +52,12 @@ GO
 -- 2026-11-15 - MBA-996: customerDeviceId added. The device is matched by SERN under the report's own
 --              customer, the rule dbo.vwCustomerDevices uses for visits, so the column can only name a
 --              device of a customer this caller already sees. Rows and the download check are unchanged.
+--
+-- 2026-12-15 - MBA-1030: the customer sees the latest updated version of a report. An update issued
+--              from the app (dbo.IssueReportRevision) is its own file, registered in
+--              dbo.CalibrationReportFile with SourceKind 1 and its UpdateLevel; the original
+--              report.pdf is never overwritten. Only app-issued versions are picked: the archive's
+--              rows point at its own keys and keep the row the customer sees today.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCustomerCalibrationReports]
     @LoggedInUserEmail NVARCHAR(100)
@@ -60,9 +68,11 @@ BEGIN
     SELECT
          itm.OrderDetailsItemId                                              AS id
         ,wp.OrderNumber                                                      AS orderNumber
-        ,CONCAT(N'orders/', wp.OrderNumber, N'/reports/',
-                itm.OrderDetailsItemId, N'/report.pdf')                      AS reportPath
-        ,itm.MbaReportNumber                                                 AS mbaReportNumber
+        ,COALESCE(upd.StorageKey,
+                  CONCAT(N'orders/', wp.OrderNumber, N'/reports/',
+                         itm.OrderDetailsItemId, N'/report.pdf'))            AS reportPath
+        ,IIF(upd.UpdateLevel IS NULL, itm.MbaReportNumber,
+             dbo.fnReportNumberWithUpdate(itm.MbaReportNumber, upd.UpdateLevel)) AS mbaReportNumber
         ,itm.SerialNumber                                                    AS serialNumber
         ,pt.OrdersProductTypeName                                            AS deviceDescription
         ,itm.OrdersDeviceManufacturer                                        AS deviceManufacturer
@@ -83,6 +93,16 @@ BEGIN
     LEFT JOIN [dbo].[CustomerDevices]    AS cd ON cd.SERN = itm.SERN AND cd.CustomerId = wp.CustomerId
     LEFT JOIN [dbo].[Statuses]           AS st ON st.StatusId            = itm.CalibrationReportStatusId
     LEFT JOIN [dbo].[OrdersProductTypes] AS pt ON pt.OrdersProductTypeId = od.OrdersProductTypeId
+    /* MBA-1030: the latest updated version the app issued, if any */
+    OUTER APPLY (SELECT TOP (1) f.StorageKey, CAST(f.UpdateLevel AS INT) AS UpdateLevel
+                 FROM [dbo].[CalibrationReportFile] AS f
+                 WHERE f.OrderDetailsItemId = itm.OrderDetailsItemId
+                   AND f.SourceKind = 1 AND f.Variant = N'' AND f.UpdateLevel > 0 AND f.IsDeleted = 0
+                   /* the file under THIS row's order: an item id can repeat across order lines, and a
+                      customer must never be handed another line's file (review of PR #137) */
+                   AND f.StorageKey = CONCAT(N'orders/', wp.OrderNumber, N'/reports/', itm.OrderDetailsItemId,
+                                             N'/report-u', f.UpdateLevel, N'.pdf')
+                 ORDER BY f.UpdateLevel DESC) AS upd
     WHERE wp.IsCancelled       = 0
       AND ISNULL(od.IsDeleted, 0)   = 0
       AND ISNULL(od.IsCancelled, 0) = 0

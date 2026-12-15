@@ -52,6 +52,7 @@ GO
         52043  a report in the request no longer exists (its row is gone or deleted)
         52044  the request names no report
         52045  a report in the request has no calibration date (the correction keeps the original one)
+        52051  a report's approver was chosen as the calibrator of its update (they sign after the calibrator)
 
     Review of PR #132 (2026-12-15):
       - A request with no reports is refused (52044) instead of "decided" with nobody notified.
@@ -246,6 +247,15 @@ BEGIN
             LEFT(CONCAT(N'These reports have no active calibrator; choose one: ', @Missing), 2000);
         THROW 52034, @MissingMsg, 1;
     END
+
+    /* MBA-1030 part 3 (review of PR #137): the report's approver signs the update after its calibrator, so
+       the same person cannot be both - a self-approved report (approver = main calibrator) excepted */
+    IF EXISTS (SELECT 1 FROM @Items AS i
+               INNER JOIN dbo.OrderDetailsItems AS x
+                   ON x.OrderDetailId = i.OrderDetailId AND x.OrderDetailsItemId = i.OrderDetailsItemId
+               WHERE NULLIF(x.ReportApproverId, 0) = i.CalibratorId
+                 AND x.ReportApproverId <> ISNULL(x.MainCalibratorId, -1))
+        THROW 52051, 'The report''s approver cannot also be the calibrator of its update; choose another calibrator.', 1;
 
     /* every report must still exist, and none may already be under correction */
     IF EXISTS (SELECT 1 FROM @Items AS i

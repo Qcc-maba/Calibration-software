@@ -597,11 +597,20 @@ BEGIN TRY
     TRUNCATE TABLE #Rep;
     INSERT #Rep EXEC dbo.GetCustomerCalibrationReports @LoggedInUserEmail = @Me;
     SELECT @N = COUNT(*),
-           @Bad = SUM(CASE WHEN m.ItemId IS NULL
-                             OR r.reportPath COLLATE DATABASE_DEFAULT
-                                <> CONCAT(N'orders/', m.OrderNumber, N'/reports/', m.ItemId, N'/report.pdf')
-                             OR r.mbaReportNumber COLLATE DATABASE_DEFAULT <> m.MbaReportNumber
-                           THEN 1 ELSE 0 END)
+           /* MBA-1030: a report with an issued update serves that version - its own report-u<N>.pdf under its
+              own order, with the matching uN number; otherwise report.pdf and the base number */
+           @Bad = SUM(CASE WHEN m.ItemId IS NULL THEN 1
+                           WHEN r.reportPath COLLATE DATABASE_DEFAULT
+                                = CONCAT(N'orders/', m.OrderNumber, N'/reports/', m.ItemId, N'/report.pdf')
+                                AND r.mbaReportNumber COLLATE DATABASE_DEFAULT = m.MbaReportNumber THEN 0
+                           WHEN r.reportPath COLLATE DATABASE_DEFAULT
+                                LIKE CONCAT(N'orders/', m.OrderNumber, N'/reports/', m.ItemId, N'/report-u%.pdf')
+                                AND r.mbaReportNumber COLLATE DATABASE_DEFAULT
+                                    = CONCAT(m.MbaReportNumber, N'u',
+                                             REPLACE(REPLACE(r.reportPath COLLATE DATABASE_DEFAULT,
+                                                             CONCAT(N'orders/', m.OrderNumber, N'/reports/', m.ItemId, N'/report-u'), N''),
+                                                     N'.pdf', N'')) THEN 0
+                           ELSE 1 END)
     FROM #Rep AS r
     LEFT JOIN #MineItems AS m ON m.ItemId = r.id;
     SELECT @M = COUNT(*) FROM #Rep WHERE id = @ForeignReportItem;
