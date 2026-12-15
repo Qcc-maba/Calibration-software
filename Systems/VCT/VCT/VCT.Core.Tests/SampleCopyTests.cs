@@ -327,6 +327,44 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ClosedSession_IsListed_ServedByName_AndConfirmed_ThroughTheOps()
+        {
+            // MBA-1012 6c: the samples of a session that closed before they were all copied are still copied
+            using (var station = Start())
+            {
+                RecordScans(station.Journal, 4);
+                var old = station.Journal.SessionId;
+                station.Journal.CloseSession("test", carryLoggers: true);
+                station.Journal.EnsureSession("scan");
+
+                station.Send("{\"op\":\"ListSessions\"}");
+                var sessions = station.LastReply("Sessions");
+                Assert.AreEqual(station.Journal.SessionId, (string)sessions["open"]);
+                var listed = sessions["sessions"].Single();
+                Assert.AreEqual(old, (string)listed["session"]);
+                Assert.AreEqual(0, (long)listed["confirmedUpTo"]);
+                long last = (long)listed["lastSampleSeq"];
+
+                var page = station.Ask("{\"op\":\"GetSamples\",\"fromSeq\":0,\"session\":\"" + old + "\"}");
+                Assert.AreEqual(old, (string)page["session"], "the closed session, not the open one");
+                Assert.IsTrue((bool)page["closed"]);
+                Assert.IsFalse((bool)page["restarted"]);
+                Assert.AreEqual(4, ((JArray)page["scans"]).Count);
+                Assert.AreEqual(last, (long)page["lastSeq"]);
+                Assert.IsNotNull(page["scans"][1]["channels"][1]["value"], "corrected with the certificate the closed session recorded");
+
+                station.Send("{\"op\":\"ConfirmSamples\",\"session\":\"" + old + "\",\"upToSeq\":" + last + "}");
+                Assert.IsTrue((bool)station.LastReply("SamplesConfirmed")["ok"]);
+                station.Send("{\"op\":\"ListSessions\"}");
+                Assert.AreEqual(last, (long)station.LastReply("Sessions")["sessions"].Single()["confirmedUpTo"]);
+
+                station.Send("{\"op\":\"GetSamples\",\"fromSeq\":5,\"session\":\"2020-01-01T00-00-00\"}");
+                var other = station.Ask("{\"op\":\"GetSamples\",\"fromSeq\":5,\"session\":\"2020-01-01T00-00-00\"}", acceptBusy: true);
+                Assert.IsTrue((bool)other["restarted"], "an unknown session still starts the open one over");
+            }
+        }
+
+        [TestMethod]
         public void GetSamples_PagesTheSessionsScans_ReadyForTheDatabase()
         {
             using (var s = Start())

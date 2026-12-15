@@ -155,6 +155,27 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   - `busy:true` = the feed is still reading the session's files, ask again.
   - The page copies them through `dbo.SaveCalibrationSamples` (database side:
     `database/procedures/dbo.CalibrationSamples.table.sql`).
+- **Session end and retention (6c-1, Jira 38973).**
+  - **A session closes:**
+    - once every device with a cycle in it (browser `CycleState` minus `CycleDeleted`) has a browser `ReportSent`
+      (`SessionState.AllCycleDevicesSent`, checked in `RecordBrowserEvent`), or
+    - when no scan has been written for `IdleClose` (24 h; `CloseIfIdle`, run each minute by
+      `ServerCore.JournalHousekeeping`).
+    A device only opened in the wizard doesn't count, and a session with no cycle ends only when idle.
+  - **The loggers carry over:** a rule-based close keeps the state, and the next session starts with its loggers
+    (`WriteCarryLocked`): `LoggerBound`, `ScanConfig` renumbered from 1, `ClockOffset` as a new epoch, `CertificateLoaded`,
+    `LoggerSetup`, `LoggerRemoved` and `ScanStopped`, each `carried:true`. Without this, the scans of a logger that keeps
+    going would have no config in the new session. This happens within one run only; a restart re-inits every logger.
+  - **Closed sessions stay on disk.**
+    - `{"op":"ListSessions"}` answers `{"op":"Sessions", open, sessions:[{session, closedAt, closeReason,
+      lastSampleSeq, confirmedUpTo}]}`.
+    - `GetSamples` naming a closed session serves it with `closed:true` (its own builder, loaded once; every time
+      is final).
+    - `{"op":"ConfirmSamples", session, upToSeq}` stores how far it is copied in `confirmed.json`, which never goes
+      down. A `SamplesConfirmed` event naming a session that has closed since goes there too.
+  - **Deletion:** `DeleteRetiredSessions` (hourly, and at start) deletes a closed session once
+    `confirmedUpTo >= lastSampleSeq` and it closed at least `ClosedSessionKeep` (7 days) ago. Read `session.json` and
+    `confirmed.json` with `DateParseHandling.None`: `JObject.Parse` turns `closedAt` into a Date.
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to

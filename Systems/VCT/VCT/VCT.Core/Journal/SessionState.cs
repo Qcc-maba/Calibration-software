@@ -60,6 +60,32 @@ namespace Maba.VCT.Core.Journal
         public bool HasSetup;
         /// <summary>Loggers (MABA id) removed from the session and not set up again since: held stopped whenever they are identified.</summary>
         public readonly HashSet<string> RemovedLoggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>MBA-1012 6c: the newest logger→ClockOffset data, to carry a logger's clock into the next session.</summary>
+        public readonly Dictionary<int, JObject> LastClockOffset = new Dictionary<int, JObject>();
+        /// <summary>MBA-1012 6c: cycle uid → its device (order details item), from the browser's CycleState / CycleDeleted.</summary>
+        public readonly Dictionary<string, long> CycleDevices = new Dictionary<string, long>(StringComparer.Ordinal);
+        /// <summary>MBA-1012 6c: devices (order details items) whose report the browser sent in this session (ReportSent).</summary>
+        public readonly HashSet<long> SentDevices = new HashSet<long>();
+        /// <summary>MBA-1012 6c: the highest sample seq the browsers confirmed copied to the database (SamplesConfirmed of this session).</summary>
+        public long ConfirmedUpTo;
+        /// <summary>MBA-1012 6c: seq of the last sample row (scan) written; 0 when there is none.</summary>
+        public long LastSampleSeq;
+        /// <summary>MBA-1012 6c: when and why it closed (the SessionClosed event), else null.</summary>
+        public string ClosedAt;
+        public string CloseReason;
+
+        /// <summary>
+        /// MBA-1012 6c (Jira 38973): every device that has a cycle in this session has had its report sent. A device
+        /// only opened in the wizard, with no cycle, does not count; a session with no cycle never ends this way.
+        /// </summary>
+        public bool AllCycleDevicesSent
+        {
+            get
+            {
+                var devices = new HashSet<long>(CycleDevices.Values);
+                return devices.Count > 0 && devices.IsSubsetOf(SentDevices);
+            }
+        }
 
         public void Apply(long seq, string type, JObject data)
         {
@@ -72,6 +98,35 @@ namespace Maba.VCT.Core.Journal
             {
                 case "SessionClosed":
                     Closed = true;
+                    CloseReason = (string)data?["reason"];
+                    break;
+
+                case "CycleState":
+                {
+                    var uid = data?["cycleUid"]?.Type == JTokenType.String ? (string)data["cycleUid"] : null;
+                    var device = data?["orderDetailsItemId"]?.Type == JTokenType.Integer ? (long?)data["orderDetailsItemId"] : null;
+                    if (!string.IsNullOrEmpty(uid) && device.HasValue) CycleDevices[uid] = device.Value;
+                    break;
+                }
+
+                case "CycleDeleted":
+                {
+                    var uid = data?["cycleUid"]?.Type == JTokenType.String ? (string)data["cycleUid"] : null;
+                    if (!string.IsNullOrEmpty(uid)) CycleDevices.Remove(uid);
+                    break;
+                }
+
+                case "ReportSent":
+                    if (data?["orderDetailsItemId"]?.Type == JTokenType.Integer) SentDevices.Add((long)data["orderDetailsItemId"]);
+                    break;
+
+                case "SamplesConfirmed":
+                    // only this session's: a confirmation for a closed session is kept in that session's folder
+                    if (data?["session"]?.Type == JTokenType.String && string.Equals((string)data["session"], SessionId, StringComparison.Ordinal)
+                        && data["upToSeq"]?.Type == JTokenType.Integer)
+                    {
+                        ConfirmedUpTo = Math.Max(ConfirmedUpTo, (long)data["upToSeq"]);
+                    }
                     break;
 
                 case "LoggerBound":
@@ -100,6 +155,7 @@ namespace Maba.VCT.Core.Journal
                 case "ClockOffset":
                 {
                     int r = (int)data["logger"];
+                    LastClockOffset[r] = data;
                     var offset = (double?)data["offsetSec"];
                     if (offset.HasValue) CurrentOffset[r] = offset.Value;
                     else CurrentOffset.Remove(r);
@@ -217,6 +273,13 @@ namespace Maba.VCT.Core.Journal
                     .Select(c => new JProperty(c.Key, c.Value))),
                 ["setup"] = new JArray(Setup.OrderBy(s => s.Key, StringComparer.OrdinalIgnoreCase).Select(s => s.Value.DeepClone())),
                 ["hasSetup"] = HasSetup,
+                // MBA-1012 6c: what retention and the copy of a closed session read without replaying its events
+                ["lastSampleSeq"] = LastSampleSeq,
+                ["confirmedUpTo"] = ConfirmedUpTo,
+                ["closedAt"] = ClosedAt,
+                ["closeReason"] = CloseReason,
+                ["cycleDevices"] = new JArray(CycleDevices.Values.Distinct().OrderBy(d => d)),
+                ["sentDevices"] = new JArray(SentDevices.OrderBy(d => d)),
             };
         }
     }

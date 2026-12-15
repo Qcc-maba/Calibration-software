@@ -95,6 +95,25 @@ namespace Maba.VCT.Core.Journal
 
         private DateTimeOffset _lastSpaceCheck = DateTimeOffset.MinValue;
 
+        /// <summary>
+        /// MBA-1012 6c: the state of a session a rule just closed (all reports sent, idle), whose loggers go on:
+        /// the next session starts with their binding, configuration, clock, certificates and setup, so its
+        /// scans can be built without a logger init. Only within one run; a restart re-inits every logger.
+        /// </summary>
+        private SessionState _carry;
+
+        /// <summary>MBA-1012 6c: when the open session last had a scan (or opened, or was resumed): the idle rule's clock.</summary>
+        private DateTimeOffset _lastScanAt;
+
+        /// <summary>MBA-1012 6c: no scan for this long closes the open session (Jira 38973).</summary>
+        public TimeSpan IdleClose { get; set; } = TimeSpan.FromHours(24);
+
+        /// <summary>MBA-1012 6c: a closed session whose samples are all confirmed is deleted this long after it closed (Jira 38973).</summary>
+        public TimeSpan ClosedSessionKeep { get; set; } = TimeSpan.FromDays(7);
+
+        /// <summary>MBA-1012 6c: in a closed session's folder, how far its samples were confirmed after it closed.</summary>
+        internal const string ConfirmedFile = "confirmed.json";
+
         /// <summary>After the session files could not be opened, no new attempt before this.</summary>
         private DateTimeOffset _openRetryAt = DateTimeOffset.MinValue;
         private static readonly TimeSpan OpenRetryEvery = TimeSpan.FromSeconds(30);
@@ -252,6 +271,10 @@ namespace Maba.VCT.Core.Journal
                     return null;
                 }
                 AppendEventLocked("SessionStarted", new JObject { ["schema"] = SchemaVersion, ["reason"] = reason });
+                _lastScanAt = _clock.Now;
+                var carry = _carry;
+                _carry = null;
+                if (carry != null) WriteCarryLocked(carry);
                 return _state.SessionId;
             }
         }
@@ -315,23 +338,129 @@ namespace Maba.VCT.Core.Journal
             }
             _resumeDir = null;
             _resumeFailures = 0;
+            _lastScanAt = LastScanTime(dir);
             WriteSnapshot();
             return state.SessionId;
         }
 
-        /// <summary>Closes the open session. Its files stay until the server confirms it has them.</summary>
-        public void CloseSession(string reason)
+        /// <summary>
+        /// Closes the open session. Its files stay until every sample is confirmed and
+        /// <see cref="ClosedSessionKeep"/> has passed (<see cref="DeleteRetiredSessions"/>).
+        /// <paramref name="carryLoggers"/>: the loggers go on scanning, so the next session starts with their
+        /// state (MBA-1012 6c).
+        /// </summary>
+        public void CloseSession(string reason, bool carryLoggers = false)
         {
             lock (_lock)
             {
-                if (_state == null) return;
-                AppendEventLocked("SessionClosed", new JObject { ["reason"] = reason });
-                _state.Closed = true;
-                WriteSnapshot();
-                CloseFiles();
-                _state = null;
-                _sessionDir = null;
+                CloseSessionLocked(reason, carryLoggers);
             }
+        }
+
+        private void CloseSessionLocked(string reason, bool carryLoggers)
+        {
+            if (_state == null) return;
+            var closedAt = _clock.Now;
+            AppendEventLocked("SessionClosed", new JObject { ["reason"] = reason });
+            _state.Closed = true;
+            _state.ClosedAt = closedAt.ToString("o", CultureInfo.InvariantCulture);
+            WriteSnapshot();
+            CloseFiles();
+            Libs.Trace.Tracer.Info("[Journal] session {0} closed ({1}) at seq {2}; samples to seq {3}, confirmed to {4}",
+                _state.SessionId, reason, _state.LastSeq, _state.LastSampleSeq, _state.ConfirmedUpTo);
+            _carry = carryLoggers ? _state : null;
+            _state = null;
+            _sessionDir = null;
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: the loggers of the session just closed, written at the start of the next one in the order
+        /// a logger init writes them - binding, configuration (renumbered from 1), clock (a new epoch with the
+        /// offset last measured), certificates - then the browsers' setup, removals and stopped loggers. Each
+        /// carries <c>"carried":true</c>. Under _lock, with the new session open.
+        /// </summary>
+        private void WriteCarryLocked(SessionState from)
+        {
+            foreach (var logger in from.Loggers.OrderBy(l => l.Ref))
+            {
+                var bound = logger.ToJson();
+                bound["carried"] = true;
+                AppendEventLocked("LoggerBound", bound);
+            }
+            int ver = 0;
+            foreach (var current in from.CurrentConfig.OrderBy(c => c.Key))
+            {
+                if (!from.Configs.TryGetValue(current.Value, out var config)) continue;
+                AppendEventLocked("ScanConfig", new JObject
+                {
+                    ["ver"] = ++ver,
+                    ["logger"] = current.Key,
+                    ["config"] = config["config"]?.DeepClone(),
+                    ["carried"] = true,
+                });
+            }
+            foreach (var clock in from.LastClockOffset.OrderBy(c => c.Key))
+            {
+                var data = (JObject)clock.Value.DeepClone();
+                data["newEpoch"] = true;
+                data["carried"] = true;
+                AppendEventLocked("ClockOffset", data);
+            }
+            foreach (var certificate in from.Certificates.OrderBy(c => c.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                AppendEventLocked("CertificateLoaded", new JObject
+                {
+                    ["sensor"] = certificate.Key,
+                    ["certificate"] = certificate.Value?.DeepClone(),
+                    ["carried"] = true,
+                });
+            }
+            foreach (var setup in from.Setup.OrderBy(e => e.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var data = (JObject)setup.Value.DeepClone();
+                data["carried"] = true;
+                AppendEventLocked("LoggerSetup", data);
+            }
+            foreach (var removed in from.RemovedLoggers.OrderBy(r => r, StringComparer.OrdinalIgnoreCase))
+            {
+                AppendEventLocked("LoggerRemoved", new JObject { ["loggerId"] = removed, ["carried"] = true });
+            }
+            foreach (var stopped in from.Stopped.OrderBy(r => r))
+            {
+                AppendEventLocked("ScanStopped", new JObject { ["logger"] = stopped, ["carried"] = true });
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: closes the open session when no logger has scanned for <see cref="IdleClose"/> (counted
+        /// from its last scan, or from when it opened or was resumed). True when it closed it.
+        /// </summary>
+        public bool CloseIfIdle()
+        {
+            lock (_lock)
+            {
+                if (_state == null || _state.Closed) return false;
+                if (_clock.Now - _lastScanAt < IdleClose) return false;
+                CloseSessionLocked("idle", carryLoggers: true);
+                return true;
+            }
+        }
+
+        /// <summary>The last write of a session's samples file, else when its events file was made, else now.</summary>
+        private DateTimeOffset LastScanTime(string dir)
+        {
+            try
+            {
+                var samples = Path.Combine(dir, SamplesFile);
+                if (File.Exists(samples)) return new DateTimeOffset(File.GetLastWriteTimeUtc(samples), TimeSpan.Zero);
+                var events = Path.Combine(dir, EventsFile);
+                if (File.Exists(events)) return new DateTimeOffset(File.GetCreationTimeUtc(events), TimeSpan.Zero);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] last scan time of {0} not read: {1}", dir, ex.Message);
+            }
+            return _clock.Now;
         }
 
         #endregion
@@ -416,7 +545,21 @@ namespace Maba.VCT.Core.Journal
                 var copy = (JObject)(data ?? new JObject()).DeepClone();
                 copy["eventId"] = eventId;
                 seq = AppendEventLocked(type, copy);
-                return seq > 0 ? BrowserEventResult.Saved : BrowserEventResult.NotWritten;
+                if (seq <= 0) return BrowserEventResult.NotWritten;
+
+                // MBA-1012 6c: a confirmation naming a session that has closed since is kept in that session's folder
+                if (string.Equals(type, "SamplesConfirmed", StringComparison.Ordinal)
+                    && copy["session"]?.Type == JTokenType.String && copy["upToSeq"]?.Type == JTokenType.Integer
+                    && !string.Equals((string)copy["session"], _state.SessionId, StringComparison.Ordinal))
+                {
+                    ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"]);
+                }
+                // MBA-1012 6c (Jira 38973): the last report of the session's devices ends it; the loggers go on
+                if (string.Equals(type, "ReportSent", StringComparison.Ordinal) && _state.AllCycleDevicesSent)
+                {
+                    CloseSessionLocked("reports sent", carryLoggers: true);
+                }
+                return BrowserEventResult.Saved;
             }
         }
 
@@ -686,6 +829,8 @@ namespace Maba.VCT.Core.Journal
                 }
 
                 _state.LastSeq = seq;
+                _state.LastSampleSeq = seq;
+                _lastScanAt = _clock.Now;
                 if (loggerTime.HasValue)
                 {
                     _state.LastLoggerTime[loggerRef] = loggerTime.Value;
@@ -814,7 +959,6 @@ namespace Maba.VCT.Core.Journal
         public IList<JArray> ReadSamples(long afterSeq, int limit, int maxChars,
             out string sessionId, out bool more, out long lastSeq, out int damaged)
         {
-            damaged = 0;
             string dir;
             long cap;
             lock (_lock)
@@ -823,6 +967,31 @@ namespace Maba.VCT.Core.Journal
                 cap = _state?.LastSeq ?? 0;
                 sessionId = _state?.SessionId;
             }
+            return ReadSamplesIn(dir, cap, afterSeq, limit, maxChars, out more, out lastSeq, out damaged);
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: <see cref="ReadSamples(long, int, int, out string, out bool, out long, out int)"/> for a closed
+        /// session still on disk. Empty when <paramref name="sessionId"/> is not one.
+        /// </summary>
+        public IList<JArray> ReadClosedSessionSamples(string sessionId, long afterSeq, int limit, int maxChars,
+            out bool more, out long lastSeq, out int damaged)
+        {
+            var dir = ClosedSessionDir(sessionId);
+            if (dir == null)
+            {
+                more = false;
+                lastSeq = afterSeq;
+                damaged = 0;
+                return new List<JArray>();
+            }
+            return ReadSamplesIn(dir, long.MaxValue, afterSeq, limit, maxChars, out more, out lastSeq, out damaged);
+        }
+
+        private IList<JArray> ReadSamplesIn(string dir, long cap, long afterSeq, int limit, int maxChars,
+            out bool more, out long lastSeq, out int damaged)
+        {
+            damaged = 0;
             more = false;
             lastSeq = afterSeq;
             var result = new List<JArray>();
@@ -1137,6 +1306,165 @@ namespace Maba.VCT.Core.Journal
 
         #endregion
 
+        #region Closed sessions (MBA-1012 6c)
+
+        /// <summary>The folder of <paramref name="sessionId"/> when it is a closed session on disk, else null.</summary>
+        private string ClosedSessionDir(string sessionId)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) || sessionId.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || sessionId.Contains("..")) return null;
+            var dir = Path.Combine(Root, sessionId);
+            lock (_lock)
+            {
+                if (_sessionDir != null && string.Equals(Path.GetFullPath(_sessionDir), Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase)) return null;
+            }
+            var snapshot = ReadJson(Path.Combine(dir, SnapshotFile));
+            return snapshot != null && string.Equals((string)snapshot["state"], "closed", StringComparison.Ordinal) ? dir : null;
+        }
+
+        private static JObject ReadJson(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                // times stay text (closedAt is compared as written, never turned into a local Date)
+                using (var reader = new JsonTextReader(new StringReader(File.ReadAllText(path, Encoding.UTF8))) { DateParseHandling = DateParseHandling.None })
+                {
+                    return JObject.Load(reader);
+                }
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] {0} not read: {1}", path, ex.Message);
+                return null;
+            }
+        }
+
+        private static long ConfirmedIn(string dir, JObject snapshot)
+        {
+            long confirmed = (long?)snapshot?["confirmedUpTo"] ?? 0;
+            var after = ReadJson(Path.Combine(dir, ConfirmedFile));
+            return Math.Max(confirmed, (long?)after?["upToSeq"] ?? 0);
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: the closed sessions still on disk, oldest first: <c>{session, closedAt, closeReason,
+        /// lastSampleSeq, confirmedUpTo}</c>. A session closed before 6c has no lastSampleSeq; its lastSeq stands in.
+        /// </summary>
+        public IList<JObject> ListClosedSessions()
+        {
+            var result = new List<JObject>();
+            string open;
+            lock (_lock) { open = _sessionDir == null ? null : Path.GetFullPath(_sessionDir); }
+            if (!Directory.Exists(Root)) return result;
+            foreach (var dir in Directory.GetDirectories(Root).OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal))
+            {
+                if (open != null && string.Equals(Path.GetFullPath(dir), open, StringComparison.OrdinalIgnoreCase)) continue;
+                var snapshot = ReadJson(Path.Combine(dir, SnapshotFile));
+                if (snapshot == null || !string.Equals((string)snapshot["state"], "closed", StringComparison.Ordinal)) continue;
+                result.Add(new JObject
+                {
+                    ["session"] = Path.GetFileName(dir),
+                    ["closedAt"] = snapshot["closedAt"],
+                    ["closeReason"] = snapshot["closeReason"],
+                    ["lastSampleSeq"] = (long?)snapshot["lastSampleSeq"] ?? (long?)snapshot["lastSeq"] ?? 0,
+                    ["confirmedUpTo"] = ConfirmedIn(dir, snapshot),
+                });
+            }
+            return result;
+        }
+
+        /// <summary>MBA-1012 6c: every verified event line of a closed session, for a builder of its samples. Null when it is not one.</summary>
+        public IList<string> ReadClosedSessionEvents(string sessionId)
+        {
+            var dir = ClosedSessionDir(sessionId);
+            if (dir == null) return null;
+            return ReadVerifiedLines(Path.Combine(dir, EventsFile), out _).Select(l => l.Key).ToList();
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: the browsers copied <paramref name="sessionId"/>'s samples up to <paramref name="upToSeq"/>.
+        /// The open session keeps it in its state (and snapshot); a closed one in <see cref="ConfirmedFile"/>, never
+        /// lowered. False when the session is neither.
+        /// </summary>
+        public bool ConfirmSamples(string sessionId, long upToSeq)
+        {
+            lock (_lock)
+            {
+                if (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal))
+                {
+                    if (upToSeq > _state.ConfirmedUpTo)
+                    {
+                        _state.ConfirmedUpTo = upToSeq;
+                        WriteSnapshot();
+                    }
+                    return true;
+                }
+                return ConfirmClosedLocked(sessionId, upToSeq);
+            }
+        }
+
+        private bool ConfirmClosedLocked(string sessionId, long upToSeq)
+        {
+            var dir = ClosedSessionDir(sessionId);
+            if (dir == null) return false;
+            var path = Path.Combine(dir, ConfirmedFile);
+            var current = ReadJson(path);
+            if (((long?)current?["upToSeq"] ?? 0) >= upToSeq) return true;
+            var temp = path + ".tmp";
+            try
+            {
+                File.WriteAllText(temp, new JObject { ["upToSeq"] = upToSeq, ["at"] = _clock.Now.ToString("o", CultureInfo.InvariantCulture) }.ToString(), Encoding.UTF8);
+                if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Report("write", "Cannot record the copy of session " + sessionId + ": " + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1012 6c (Jira 38973, criterion 9): deletes each closed session whose samples are all confirmed and which
+        /// closed at least <see cref="ClosedSessionKeep"/> ago. A session whose snapshot cannot be read, or that has no
+        /// close time, is kept. Returns the sessions deleted.
+        /// </summary>
+        public IList<string> DeleteRetiredSessions()
+        {
+            var deleted = new List<string>();
+            foreach (var session in ListClosedSessions())
+            {
+                if (session["closedAt"]?.Type != JTokenType.String
+                    || !DateTimeOffset.TryParse((string)session["closedAt"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var closedAt))
+                {
+                    continue;
+                }
+                if ((long)session["confirmedUpTo"] < (long)session["lastSampleSeq"]) continue;
+                if (_clock.Now - closedAt < ClosedSessionKeep) continue;
+                var id = (string)session["session"];
+                var dir = ClosedSessionDir(id);
+                if (dir == null) continue;
+                try
+                {
+                    Directory.Delete(dir, true);
+                    lock (_samplesCursorLock)
+                    {
+                        _samplesCursors.RemoveAll(c => string.Equals(c.Dir, dir, StringComparison.OrdinalIgnoreCase));
+                    }
+                    deleted.Add(id);
+                    Libs.Trace.Tracer.Info("[Journal] session {0} deleted: closed {1}, every sample confirmed", id, closedAt);
+                }
+                catch (Exception ex)
+                {
+                    Report("delete", "Cannot delete the copied session " + id + ": " + ex.Message);
+                }
+            }
+            return deleted;
+        }
+
+        #endregion
+
         #region Recovery
 
         /// <summary>Rebuilds a session's state from its files, cutting off a torn last line. Null when the folder is no session.</summary>
@@ -1156,6 +1484,10 @@ namespace Maba.VCT.Core.Journal
                 long seq = (long)obj["seq"];
                 state.Apply(seq, (string)obj["type"], (JObject)obj["data"]);
                 state.LastSeq = Math.Max(state.LastSeq, seq);
+                if (string.Equals((string)obj["type"], "SessionClosed", StringComparison.Ordinal) && obj["pc"]?.Type == JTokenType.String)
+                {
+                    state.ClosedAt = (string)obj["pc"];
+                }
             }
 
             foreach (var line in ReadVerifiedLines(Path.Combine(dir, SamplesFile), out var samplesGoodLength, truncate: true))
@@ -1165,6 +1497,7 @@ namespace Maba.VCT.Core.Journal
                 int loggerRef = (int)arr[1];
                 long epoch = (long)arr[2];
                 state.LastSeq = Math.Max(state.LastSeq, seq);
+                state.LastSampleSeq = Math.Max(state.LastSampleSeq, seq);
                 // Epoch 0 = scans written before any ClockOffset for that logger.
                 state.CurrentEpoch.TryGetValue(loggerRef, out long currentEpoch);
                 if (arr[3].Type == JTokenType.String && currentEpoch == epoch)

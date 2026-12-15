@@ -90,6 +90,16 @@ namespace Maba.VCT.Core
                     SendSamples(client, message);
                     return;
                 }
+                if (string.Equals(op, "ListSessions", StringComparison.OrdinalIgnoreCase))
+                {
+                    SendSessions(client);
+                    return;
+                }
+                if (string.Equals(op, "ConfirmSamples", StringComparison.OrdinalIgnoreCase))
+                {
+                    ConfirmSamples(client, message);
+                    return;
+                }
                 Libs.Trace.Tracer.Info("[WS RX] #{0} unknown envelope op '{1}'", client.SN, op);
                 Reply(client, new JObject { ["op"] = "Error", ["error"] = "unknown op", ["for"] = op });
             }
@@ -246,6 +256,13 @@ namespace Maba.VCT.Core
                     return null;
                 case "LoggerRemoved":
                     return data["loggerId"]?.Type == JTokenType.String && !string.IsNullOrWhiteSpace((string)data["loggerId"]) ? null : "LoggerRemoved needs loggerId";
+                case "ReportSent":
+                    // MBA-1012 6c: the device whose report went out; the session ends once every device with a cycle has one
+                    if (data["orderDetailsItemId"]?.Type != JTokenType.Integer || (long)data["orderDetailsItemId"] <= 0)
+                        return "ReportSent needs orderDetailsItemId";
+                    if (data["reportNumber"] != null && data["reportNumber"].Type != JTokenType.Null && data["reportNumber"].Type != JTokenType.String)
+                        return "ReportSent reportNumber must be text";
+                    return null;
                 case "SensorRemoved":
                     if (data["loggerId"] != null && data["loggerId"].Type != JTokenType.Null && data["loggerId"].Type != JTokenType.String)
                         return "SensorRemoved loggerId must be text";
@@ -431,6 +448,14 @@ namespace Maba.VCT.Core
             if (limitToken != null && limitToken.Type == JTokenType.Integer) limit = (int)Math.Max(1, Math.Min(MaxSamplesPerAnswer, (long)limitToken));
             var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
 
+            // MBA-1012 6c: a page naming a closed session still on disk gets that session (its last samples are copied
+            // after it closed); any other session that is not the open one starts the open one over, as before
+            if (askedSession != null && !string.Equals(askedSession, journal.SessionId, StringComparison.Ordinal)
+                && SendClosedSessionSamples(client, journal, askedSession, fromSeq, limit))
+            {
+                return;
+            }
+
             var rows = journal.ReadSamples(fromSeq, limit, MaxSamplesAnswerChars, out var sessionId, out var more, out var lastSeq, out var damaged);
             bool restarted = false;
             if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
@@ -460,6 +485,12 @@ namespace Maba.VCT.Core
                 return;
             }
 
+            Reply(client, SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted));
+        }
+
+        private static JObject SamplesAnswer(string sessionId, IList<Journal.SampleScan> scans, IList<long> skipped, int damaged,
+            bool more, long lastSeq, bool restarted, bool closed = false)
+        {
             var items = new JArray();
             foreach (var scan in scans)
             {
@@ -481,7 +512,7 @@ namespace Maba.VCT.Core
                     })),
                 });
             }
-            Reply(client, new JObject
+            var answer = new JObject
             {
                 ["op"] = "Samples",
                 ["journal"] = true,
@@ -494,7 +525,118 @@ namespace Maba.VCT.Core
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,
                 ["restarted"] = restarted,
+            };
+            if (closed) answer["closed"] = true;
+            return answer;
+        }
+
+        /*  MBA-1012 6c: the builder of the closed session a browser is copying, loaded once from that session's
+            events. A closed session gets nothing more, so every row's time is final. The per-logger UTC history
+            (PC-timed scans in the hour that repeats) follows the pages in order; a page asked out of order starts it
+            again. */
+        private sealed class ClosedSamplesBuilder
+        {
+            public string Session;
+            public Journal.JournalReadingBuilder Builder;
+            public Dictionary<string, DateTime> LastUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            public long NextSeq;
+        }
+
+        private readonly object _closedSamplesLock = new object();
+        private ClosedSamplesBuilder _closedSamples;
+
+        /// <summary>
+        /// MBA-1012 6c: answers GetSamples for <paramref name="sessionId"/> when it is a closed session on disk, with
+        /// <c>"closed":true</c>. False (nothing sent) when it is not one.
+        /// </summary>
+        private bool SendClosedSessionSamples(WebSocketDeviceHost client, Journal.SessionJournal journal, string sessionId, long fromSeq, int limit)
+        {
+            ClosedSamplesBuilder cache;
+            lock (_closedSamplesLock)
+            {
+                cache = _closedSamples;
+                if (cache == null || !string.Equals(cache.Session, sessionId, StringComparison.Ordinal))
+                {
+                    var lines = journal.ReadClosedSessionEvents(sessionId);
+                    if (lines == null) return false;
+                    var builder = new Journal.JournalReadingBuilder { SessionId = sessionId };
+                    foreach (var text in lines)
+                    {
+                        if (Journal.SessionJournal.ParseLine(Journal.JournalLine.Verify(text)) is JObject evt)
+                        {
+                            builder.ApplyEvent((long)evt["seq"], (string)evt["type"], evt["data"] as JObject, evt["pc"]);
+                        }
+                    }
+                    cache = new ClosedSamplesBuilder { Session = sessionId, Builder = builder };
+                    _closedSamples = cache;
+                }
+                if (fromSeq != cache.NextSeq) cache.LastUtc.Clear();
+            }
+
+            var rows = journal.ReadClosedSessionSamples(sessionId, fromSeq, limit, MaxSamplesAnswerChars, out var more, out var lastSeq, out var damaged);
+            var scans = new List<Journal.SampleScan>(rows.Count);
+            var skipped = new List<long>();
+            lock (_closedSamplesLock)
+            {
+                foreach (var row in rows)
+                {
+                    long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
+                    try
+                    {
+                        if (cache.Builder.TryBuildSample(row, StationZone, cache.LastUtc, out var scan)) scans.Add(scan);
+                        else skipped.Add(seq);
+                    }
+                    catch (Exception ex)
+                    {
+                        skipped.Add(seq);
+                        Libs.Trace.Tracer.Info("[Journal] closed session {0}: sample row {1} not built: {2}", sessionId, seq, ex.Message);
+                    }
+                }
+                cache.NextSeq = lastSeq;
+            }
+            Reply(client, SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted: false, closed: true));
+            return true;
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: <c>{"op":"ListSessions"}</c> - the open session and the closed ones still on disk, oldest
+        /// first. Answered <c>{"op":"Sessions","journal":true,"open","sessions":[{session,closedAt,closeReason,lastSampleSeq,confirmedUpTo}]}</c>;
+        /// a session whose confirmedUpTo is below its lastSampleSeq still has samples to copy (GetSamples naming it).
+        /// </summary>
+        private void SendSessions(WebSocketDeviceHost client)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null)
+            {
+                Reply(client, new JObject { ["op"] = "Sessions", ["journal"] = false });
+                return;
+            }
+            Reply(client, new JObject
+            {
+                ["op"] = "Sessions",
+                ["journal"] = true,
+                ["open"] = journal.SessionId,
+                ["sessions"] = new JArray(journal.ListClosedSessions()),
             });
+        }
+
+        /// <summary>
+        /// MBA-1012 6c: <c>{"op":"ConfirmSamples","session","upToSeq"}</c> - a closed session's samples are in the
+        /// database up to that seq (the open session's are confirmed by the SamplesConfirmed event). Answered
+        /// <c>{"op":"SamplesConfirmed","session","upToSeq","ok"}</c>; ok false when the session is not on this station.
+        /// </summary>
+        private void ConfirmSamples(WebSocketDeviceHost client, JObject message)
+        {
+            var journal = MainEventsBus?.Journal;
+            var session = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
+            var upTo = message["upToSeq"]?.Type == JTokenType.Integer ? (long?)message["upToSeq"] : null;
+            if (journal == null || session == null || !upTo.HasValue || upTo.Value < 0)
+            {
+                Reply(client, new JObject { ["op"] = "Error", ["error"] = journal == null ? "no journal on this station" : "ConfirmSamples needs session and upToSeq", ["for"] = "ConfirmSamples" });
+                return;
+            }
+            bool ok = journal.ConfirmSamples(session, upTo.Value);
+            Reply(client, new JObject { ["op"] = "SamplesConfirmed", ["session"] = session, ["upToSeq"] = upTo.Value, ["ok"] = ok });
         }
 
         /// <summary>
