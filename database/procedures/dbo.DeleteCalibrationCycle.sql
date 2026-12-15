@@ -20,6 +20,9 @@ GO
     the same (OrderDetailsItemId, CalibrationCycleStartDate) - it revives the deleted one. Remarks
     left live on a deleted cycle would therefore reappear, and be printed, on a new cycle added at
     the same start time.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) deleting a cycle while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE [dbo].[DeleteCalibrationCycle]
     @LoggedInUserEmail NVARCHAR(200),
@@ -29,6 +32,8 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    /* MBA-1030: the results of a report under correction are locked */
+    EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
     DECLARE @LoggedInUserId INT 
     SELECT @LoggedInUserId = d.UserId FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d

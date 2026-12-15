@@ -203,3 +203,22 @@ ROUTINES    | STAGE only | dbo.SetUserEnglishName                              |
 ROUTINES    | STAGE only | dbo.fnCustomerDevices                               | MBA-1086 the device view for one customer, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetCustomerDeviceList                           | MBA-1086 reads dbo.fnCustomerDevices, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.CreateCustomerPortalRequest                     | MBA-1086 selected devices through dbo.fnCustomerDevices, not deployed to PROD yet
+
+# ---- MBA-1030 report update requests, part 1 (decision, history, calibrator task): on STAGE 2026-12-15, PROD not yet ----
+# PROD order: dbo.CustomerPortalRequest.table.sql, dbo.CustomerPortalRequestEvent.table.sql,
+# data/Seed-ReportUpdateNotificationType.sql (@Apply = 1), dbo.ResolveCustomerPortalRequest, dbo.DecideReportUpdateRequest,
+# the three readers, then tests/Test-ReportUpdateDecision.sql. Before app PR #294 reaches main.
+# Rollback: _rollback/BOTH.dbo.ResolveCustomerPortalRequest.before-MBA-1030.sql. Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.UpdateCause               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.IsBillable                | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.DecidedByUserId           | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.DecidedDate               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequestItem.AssignedCalibratorId  | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequestEvent.*                    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.DecideReportUpdateRequest                       | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetStaffPortalRequestList                       | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetStaffPortalRequestItems                      | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetPortalRequestHistory                         | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ResolveCustomerPortalRequest                    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.CustomerPortalRequest (?updatecause?=*    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CustomerPortalRequestEvent[ .]*               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet

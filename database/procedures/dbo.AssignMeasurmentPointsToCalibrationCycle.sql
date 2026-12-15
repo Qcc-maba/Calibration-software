@@ -45,6 +45,9 @@
     (review of PR #62: the payload comes from the app, not from the order line): an RH point without
     a PairId, or a PairId without exactly one temperature and one RH point of one sensor on two
     different channels in its line and cycle. Refused rather than skipped, like everything here.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) any write of a cycle's points while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToCalibrationCycle]
     @LoggedInUserEmail NVARCHAR(200),
@@ -253,6 +256,12 @@ BEGIN
 
         IF @Clash IS NOT NULL
             THROW 51000, @Clash, 1;
+
+        /* MBA-1030: a cycle's points are part of the locked results of a report being updated */
+        DECLARE @PayloadItems NVARCHAR(MAX) =
+            (SELECT STRING_AGG(CAST(x.OrderDetailsItemId AS NVARCHAR(MAX)), N',')
+             FROM (SELECT DISTINCT OrderDetailsItemId FROM #parsedData WHERE OrderDetailsItemId IS NOT NULL) AS x);
+        EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemIds = @PayloadItems;
 
         BEGIN TRANSACTION;
 

@@ -23,6 +23,10 @@
       raw one - and cleared otherwise: a value the calibrator types over a sent one is a raw reading
       (Jira 38657), and a value moved to another master was not compensated by it.
     - A row with no MasterValue is never flagged.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a new point, or a change to a point's readings,
+    master, channel, units, nominal value, pair or compensation flag - tolerance, serial and report number may change - while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 @LoggedInUserEmail NVARCHAR(255),
@@ -120,6 +124,46 @@ BEGIN
         HAVING COUNT(*) > 2
     )
         THROW 51000, 'More than two rows of one device would share a Temperature/RH pair.', 1;
+
+    /* 0b. MBA-1030: a report being updated keeps its results. The sensors table sends every row of
+       the device on each save, so the lock looks at what would actually change: a new point, or a
+       stored point whose readings, master, channel, units, nominal value or pair differ. Tolerance,
+       serial number and report number may change (tolerance is what a correction is for). Values are
+       compared at the precision this procedure reads them with (the OPENJSON types above). */
+    DECLARE @LockedItems NVARCHAR(MAX) =
+        (SELECT STRING_AGG(CAST(x.OrderDetailsItemId AS NVARCHAR(MAX)), N',')
+         FROM (SELECT DISTINCT src.OrderDetailsItemId
+               FROM #parsedData AS src
+               LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
+                   ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
+                  AND dest.IsDeleted = 0
+               WHERE EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision] AS rv
+                             WHERE rv.OrderDetailsItemId = src.OrderDetailsItemId AND rv.Status = N'Open')
+                 AND (   (dest.MeasurmentPointsToOrderDetailsItemId IS NULL AND src.ChannelNumber IS NOT NULL)
+                      OR (dest.MeasurmentPointsToOrderDetailsItemId IS NOT NULL
+                          AND NOT EXISTS (
+                              SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
+                                     CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
+                                     CAST(dest.AdditionalValue AS DECIMAL(10,4)), dest.AdditionalValueUnitId,
+                                     CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
+                                     CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
+                                     CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId,
+                                     ISNULL(dest.MasterValueIsCompensated, 0)
+                              INTERSECT
+                              SELECT src.ChannelNumber, src.SensorMeasurementDeviceId,
+                                     src.MasterValue, src.MasterValueUnitId,
+                                     src.AdditionalValue, src.AdditionalValueUnitId,
+                                     src.StabilityValue, src.UncertancyValue,
+                                     src.MeasuredValue, src.MeasuredValueUnitId,
+                                     src.NominalValue, COALESCE(src.PairId, dest.PairId),
+                                     /* the flag the UPDATE below would store (MBA-895): it decides
+                                        whether the master's correction is applied again - review of PR #134 */
+                                     CASE WHEN src.MasterValue IS NULL THEN 0
+                                          WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated
+                                          ELSE ISNULL(dest.MasterValueIsCompensated, 0) END)))) AS x);
+
+    IF @LockedItems IS NOT NULL
+        EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemIds = @LockedItems;
 
     /* 1. UPDATE existing measurement points */
     UPDATE dest

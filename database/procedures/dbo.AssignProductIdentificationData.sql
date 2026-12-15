@@ -92,6 +92,12 @@
     clears it; anything but an active type in dbo.ThermocoupleTypes is refused (51000) before
     anything is written, and so is any change of type once the report is signed (RemarksLockedDate),
     because the type decides which table the signed readings were converted with.
+
+    MBA-1030: while the report is being reissued (an Open dbo.CalibrationReportRevision) a change to the
+    thermocouple type, resolution, measurement unit, set points or calibration date - and the second
+    measured value's resolution, unit or set points - is refused (55001,
+    dbo.ThrowIfReportResultsLocked): the correction clears RemarksLockedDate, which would otherwise
+    switch the MBA-1038 check off. Tolerance, serial number and expiry date may change.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -202,6 +208,48 @@ BEGIN
 		THROW 51000, 'SecondaryMeasurementValueList needs a second measured value (SecondaryMeasurementUnitId).', 1;
 	IF @SecondaryUnitText = N''
 		SET @SecondaryMeasurementValueList = N'';
+
+	/* MBA-1030 (review of PR #134): opening a correction clears RemarksLockedDate, which also switched
+	   the check above off. While the report is being reissued, what its results were calculated with -
+	   thermocouple type, resolution, measurement unit, set points, the second measured value's
+	   resolution, unit and set points - and its calibration date stay as issued (55001). Tolerance
+	   (both), serial number and expiry date may change; re-sending a stored value is never refused.
+	   NULL leaves a column (see the UPDATE below), so only a sent value is compared; the second value's
+	   columns are compared with what the UPDATE would store ('' clears them). Placed after the second
+	   value's checks, which set @SecondaryUnitText / @SecondaryUnitId. */
+	IF EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision]
+	           WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId AND Status = N'Open')
+	   AND EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems] AS x
+	               WHERE x.OrderDetailId = @OrderDetailId AND x.OrderDetailsItemId = @OrderDetailsItemId
+	                 AND (   (@ThermocoupleText IS NOT NULL
+	                          AND ISNULL(x.ThermocoupleType, '') <> ISNULL(NULLIF(@ThermocoupleText, N''), ''))
+	                      OR (@Resolution IS NOT NULL AND ISNULL(x.Resolution, 0) <> @Resolution)
+	                      OR (NULLIF(@MeasurementUnitId, 0) IS NOT NULL AND ISNULL(x.MeasurementUnitId, 0) <> @MeasurementUnitId)
+	                      OR (@MeasurementValueList IS NOT NULL
+	                          AND ISNULL(x.MeasurementValueList, N'') COLLATE Latin1_General_100_BIN2
+	                              <> @MeasurementValueList COLLATE Latin1_General_100_BIN2)
+	                      OR (@ActualCalibrationDate IS NOT NULL
+	                          AND (x.ActualCalibrationDate IS NULL
+	                               OR CAST(x.ActualCalibrationDate AS DATE) <> CAST(@ActualCalibrationDate AS DATE)))
+	                      /* review of PR #134, round 2: the second measured value (RH) */
+	                      OR (@HumidityResolution IS NOT NULL
+	                          AND NOT EXISTS (SELECT x.HumidityResolution
+	                                          INTERSECT
+	                                          SELECT IIF(LTRIM(RTRIM(@HumidityResolution)) = N'', NULL,
+	                                                     COALESCE(TRY_CONVERT(DECIMAL(18,6), @HumidityResolution),
+	                                                              x.HumidityResolution))))
+	                      OR (@SecondaryUnitText IS NOT NULL
+	                          AND NOT EXISTS (SELECT x.SecondaryMeasurementUnitId
+	                                          INTERSECT
+	                                          SELECT IIF(@SecondaryUnitText = N'', NULL,
+	                                                     COALESCE(@SecondaryUnitId, x.SecondaryMeasurementUnitId))))
+	                      OR (@SecondaryMeasurementValueList IS NOT NULL
+	                          AND NOT EXISTS (SELECT x.SecondaryMeasurementValueList COLLATE Latin1_General_100_BIN2
+	                                          INTERSECT
+	                                          SELECT IIF(LTRIM(RTRIM(@SecondaryMeasurementValueList)) = N'', NULL,
+	                                                     LTRIM(RTRIM(@SecondaryMeasurementValueList)))
+	                                                 COLLATE Latin1_General_100_BIN2))))
+		EXEC [dbo].[ThrowIfReportResultsLocked] @OrderDetailsItemId = @OrderDetailsItemId;
 
 	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings, OBJECT) <> 1
 		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
