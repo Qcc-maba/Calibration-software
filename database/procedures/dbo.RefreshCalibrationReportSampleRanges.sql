@@ -57,8 +57,16 @@ BEGIN
 
     /* the request this refresh works for (review of #131): a re-Send committed meanwhile replaces it, and then
        this refresh must neither clear its NeedsRelink nor freeze over it */
-    DECLARE @RequestedUtc DATETIME2(3) = (SELECT RequestedUtc FROM dbo.CalibrationReportSampleLinks
-                                          WHERE OrderDetailsItemId = @OrderDetailsItemId);
+    DECLARE @RequestedUtc DATETIME2(3), @RowFrozen BIT, @RowReport NVARCHAR(50), @RowExists BIT = 0;
+    SELECT @RequestedUtc = RequestedUtc, @RowFrozen = CASE WHEN Windows IS NULL THEN 0 ELSE 1 END,
+           @RowReport = MbaReportNumber, @RowExists = 1
+    FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @OrderDetailsItemId;
+
+    /* review of #131 (round 8): a relink's @Replace = 0 was decided before this lock. If a re-Send committed in
+       between, nothing is frozen any more, and relinking against no windows would clear the re-Send's NeedsRelink
+       with nothing linked. Do it as the Send would, for the report now on the row. */
+    IF @Apply = 1 AND @Replace = 0 AND @RowExists = 1 AND @RowFrozen = 0
+        SELECT @Replace = 1, @MbaReportNumber = @RowReport;
 
     DROP TABLE IF EXISTS #Windows;
     CREATE TABLE #Windows (FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);

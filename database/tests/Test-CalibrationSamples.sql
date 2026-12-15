@@ -167,6 +167,24 @@ INSERT @Out SELECT N'7e the Send froze its windows and sensors as JSON, and thei
                                 THEN N'yes' ELSE N'no' END)
      FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line);
 
+/* 7g. a relink decided before a re-Send committed (review of #131, round 8): it finds nothing frozen, so it links
+   as the Send would, for the re-sent report, instead of clearing NeedsRelink with nothing linked */
+UPDATE dbo.CalibrationReportSampleLinks
+SET MbaReportNumber = N'9999999\2', RequestedUtc = SYSUTCDATETIME(), NeedsRelink = 1, RelinkAttempts = 0,
+    Windows = NULL, Sensors = NULL, WindowsFromUtc = NULL, WindowsToUtc = NULL
+WHERE OrderDetailsItemId = @Line;
+DROP TABLE IF EXISTS #Linked;
+CREATE TABLE #Linked (LoggerKey NVARCHAR(64) COLLATE DATABASE_DEFAULT NOT NULL, FromUtc DATETIME2(3) NOT NULL, ToUtc DATETIME2(3) NOT NULL);
+DECLARE @StaleUser INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @Email ORDER BY ID);
+EXEC dbo.RefreshCalibrationReportSampleRanges @OrderDetailsItemId = @Line, @MbaReportNumber = N'9999999\1',
+     @UserId = @StaleUser, @Apply = 1, @Replace = 0;
+INSERT @Out SELECT N'7g stale relink after a re-Send: refrozen, cleared, re-sent report', N'yes | 0 | 1 | 9999999\2',
+    CONCAT((SELECT CASE WHEN ISJSON(Windows) = 1 THEN N'yes' ELSE N'no' END FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line),
+           N' | ', (SELECT CONVERT(INT, NeedsRelink) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = @Line),
+           N' | ', (SELECT COUNT(*) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line AND LoggerKey = @Logger),
+           N' | ', (SELECT MAX(MbaReportNumber) FROM dbo.CalibrationReportSampleRanges WHERE OrderDetailsItemId = @Line));
+DROP TABLE #Linked;
+
 /* 7b. samples copied after the Send: the device is linked again (review of #131) */
 DECLARE @Late NVARCHAR(64) = N'TEST-' + LEFT(CONVERT(NVARCHAR(36), NEWID()), 8);
 DECLARE @LateScans NVARCHAR(MAX) = REPLACE(REPLACE(N'[{"session":"T-3","seq":7,"logger":"@K","time":"2099-01-01T10:00:20","utc":"2099-01-01T08:00:20Z",
