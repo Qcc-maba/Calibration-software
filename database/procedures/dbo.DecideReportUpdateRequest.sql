@@ -82,8 +82,9 @@ GO
         OrderDetailsItemId): the item id alone is not unique (database/CLAUDE.md).
       - A report without a calibration date is refused (52045): the correction keeps the original
         date, and without one the wizard would save today's.
-      - The snapshot also holds each live cycle's tolerances (BeforeCycleTolerances), so a rejected
-        or cancelled request can put them back (dbo.ResolveCustomerPortalRequest).
+      - The snapshot also holds each live cycle's tolerances (BeforeCycleTolerances) and each
+        sensor-table row's tolerance, serial and report number (BeforePointValues, round 2), so a
+        rejected or cancelled request can put them back (dbo.ResolveCustomerPortalRequest).
       - A cancelled correction gives its level back (the level index leaves Cancelled rows out), so
         a report can be decided again after a rejection.
 */
@@ -299,7 +300,7 @@ BEGIN
          Reason, UpdateCause, CalibratorId, Status,
          BaseMbaReportNumber, BeforeSerialNumber, BeforeNextCalibrationDate, BeforeActualCalibrationDate,
          BeforeTolerance, BeforeHumidityTolerance, BeforeCalibrationStatusId, BeforeRemarksLockedDate,
-         BeforeCycleTolerances, OpenedByUserId)
+         BeforeCycleTolerances, BeforePointValues, OpenedByUserId)
     SELECT x.OrderDetailId, x.OrderDetailsItemId,
            1 + (SELECT ISNULL(MAX(lv), 0)
                 FROM (SELECT MAX(CAST(rv.UpdateLevel AS INT)) AS lv
@@ -323,6 +324,13 @@ BEGIN
                    c.SecondaryToleranceEnd AS secondaryToleranceEnd
             FROM dbo.CalibrationCycles AS c
             WHERE c.OrderDetailsItemId = x.OrderDetailsItemId AND c.IsDeleted = 0
+            FOR JSON PATH, INCLUDE_NULL_VALUES),
+           /* and each sensor-table row's: a new serial on the device is copied to them (MBA-855), and the
+              table saves tolerance, serial and report number per row (review of PR #134, round 2) */
+           (SELECT p.MeasurmentPointsToOrderDetailsItemId AS pointId, p.Tolerance AS tolerance,
+                   p.SerialNumber AS serialNumber, p.MbaReportNumber AS mbaReportNumber
+            FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
+            WHERE p.OrderDetailsItemId = x.OrderDetailsItemId AND p.IsDeleted = 0
             FOR JSON PATH, INCLUDE_NULL_VALUES),
            @UserId
     FROM @Items AS i

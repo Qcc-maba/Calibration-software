@@ -27,8 +27,9 @@ GO
 
     The Before* columns are the report as it was when the revision opened: what the calibrator
     changed is "Before* vs the row now", and a cancelled revision puts all of it back - serial
-    number, dates, tolerances, status, the remarks lock, and each cycle's tolerances
-    (BeforeCycleTolerances, JSON by CycleUid) - so a closed request leaves the issued report as it was
+    number, dates, tolerances, status, the remarks lock, each cycle's tolerances (BeforeCycleTolerances,
+    JSON by CycleUid) and each sensor-table row's tolerance, serial and report number
+    (BeforePointValues, JSON by point id) - so a closed request leaves the issued report as it was
     (dbo.ResolveCustomerPortalRequest).
     BeforeActualCalibrationDate is also what the correction keeps as the calibration date - a reissue
     corrects the report, it does not recalibrate (dbo.GetOrderDetailsDevices returns GETDATE() for
@@ -70,6 +71,8 @@ BEGIN
         BeforeRemarksLockedDate      DATETIME2(0)  NULL,
         /* [{cycleUid, toleranceValue, toleranceStart, toleranceEnd, secondaryToleranceValue, ...}] */
         BeforeCycleTolerances        NVARCHAR(MAX) NULL,
+        /* [{pointId, tolerance, serialNumber, mbaReportNumber}] - the sensor table's rows */
+        BeforePointValues            NVARCHAR(MAX) NULL,
 
         /* lifecycle (UTC) */
         OpenedByUserId       INT           NOT NULL,
@@ -92,6 +95,9 @@ GO
    table an earlier run left half-built (review of PR #134). */
 IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforeCycleTolerances') IS NULL
     ALTER TABLE dbo.CalibrationReportRevision ADD BeforeCycleTolerances NVARCHAR(MAX) NULL;
+GO
+IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforePointValues') IS NULL
+    ALTER TABLE dbo.CalibrationReportRevision ADD BeforePointValues NVARCHAR(MAX) NULL;
 GO
 
 /* A level is taken by an Open or Issued revision; a Cancelled one gives it back

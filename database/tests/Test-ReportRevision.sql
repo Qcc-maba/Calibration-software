@@ -617,6 +617,107 @@ BEGIN CATCH
     INSERT @Out SELECT N'5 review', N'5f lastIssuedLevel', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
 END CATCH;
 
+/* 5g round 2: a serial corrected on the identification page reaches the sensor table (MBA-855);
+      rejecting puts the report's and the table's serial back */
+IF @PointItem IS NULL
+    INSERT @Out SELECT N'5 review', N'5g reject restores the sensor table', N'-', N'-', N'SKIP - no live measuring points';
+ELSE
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @PointItem, N'MBA1030T wrong serial');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CustomerPortalRequestId, CalibratorId,
+                                          OpenedByUserId, BeforeSerialNumber, BeforeNextCalibrationDate,
+                                          BeforeActualCalibrationDate, BeforeTolerance, BeforeHumidityTolerance,
+                                          BeforeCalibrationStatusId, BeforeRemarksLockedDate, BeforePointValues)
+    SELECT x.OrderDetailId, x.OrderDetailsItemId, 1, @Req, @DeciderId, @DeciderId, x.SerialNumber, x.NextCalibrationDate,
+           x.ActualCalibrationDate, x.Tolerance, x.HumidityTolerance, x.CalibrationStatusId, x.RemarksLockedDate,
+           (SELECT p.MeasurmentPointsToOrderDetailsItemId AS pointId, p.Tolerance AS tolerance,
+                   p.SerialNumber AS serialNumber, p.MbaReportNumber AS mbaReportNumber
+            FROM dbo.MeasurmentPointsToOrderDetailsItems AS p WHERE p.OrderDetailsItemId = x.OrderDetailsItemId AND p.IsDeleted = 0
+            FOR JSON PATH, INCLUDE_NULL_VALUES)
+    FROM dbo.OrderDetailsItems AS x WHERE x.OrderDetailId = @PointOd AND x.OrderDetailsItemId = @PointItem;
+
+    DECLARE @PointsBefore NVARCHAR(MAX) =
+        (SELECT p.MeasurmentPointsToOrderDetailsItemId, p.SerialNumber FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
+         WHERE p.OrderDetailsItemId = @PointItem AND p.IsDeleted = 0 ORDER BY 1 FOR JSON PATH, INCLUDE_NULL_VALUES);
+    DECLARE @PointSerialBefore NVARCHAR(100) = (SELECT SerialNumber FROM dbo.OrderDetailsItems
+                                                WHERE OrderDetailId = @PointOd AND OrderDetailsItemId = @PointItem);
+
+    EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @PointOd,
+        @OrderDetailsItemId = @PointItem, @SerialNumber = N'MBA1030T-SN2';
+    SELECT @N = COUNT(*) FROM dbo.MeasurmentPointsToOrderDetailsItems
+    WHERE OrderDetailsItemId = @PointItem AND IsDeleted = 0 AND SerialNumber = N'MBA1030T-SN2';
+
+    TRUNCATE TABLE #Res;
+    INSERT #Res EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+        @Status = N'Rejected', @ResolutionNotes = N'MBA1030T not our mistake';
+
+    DECLARE @PointsAfter NVARCHAR(MAX) =
+        (SELECT p.MeasurmentPointsToOrderDetailsItemId, p.SerialNumber FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
+         WHERE p.OrderDetailsItemId = @PointItem AND p.IsDeleted = 0 ORDER BY 1 FOR JSON PATH, INCLUDE_NULL_VALUES);
+    SELECT @S = CONCAT(IIF(@N > 0, N'copied', N'not copied'), N'/',
+                       IIF(@PointsAfter = @PointsBefore, N'table', N'?'), N'/',
+                       IIF(EXISTS (SELECT 1 FROM dbo.OrderDetailsItems
+                                   WHERE OrderDetailId = @PointOd AND OrderDetailsItemId = @PointItem
+                                     AND ISNULL(SerialNumber, N'') = ISNULL(@PointSerialBefore, N'')), N'report', N'?'));
+    INSERT @Out SELECT N'5 review', N'5g serial via identification, reject: report and table restored', N'copied/table/report', @S,
+           IIF(@S = N'copied/table/report', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'5 review', N'5g reject restores the sensor table', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
+
+/* 5h round 2: the second measured value (RH) stays too - clearing its unit is refused */
+DECLARE @RhUnit INT = (SELECT TOP (1) MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits
+                       WHERE ShortNameEn = N'%RH' AND IsDeleted = 0 ORDER BY MeasurementDeviceUnitId);
+IF @RhUnit IS NULL
+    INSERT @Out SELECT N'5 review', N'5h RH unit', N'-', N'-', N'SKIP - no %RH unit';
+ELSE
+BEGIN
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRAN;
+        UPDATE dbo.OrderDetailsItems SET SecondaryMeasurementUnitId = @RhUnit
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+        VALUES (@Od, @Item, 1, @DeciderId, @DeciderId);
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+            @SecondaryMeasurementUnitId = N'';
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'5 review', N'5h clearing the RH unit is refused', N'55001', CAST(@Err AS NVARCHAR(10)),
+           IIF(@Err = 55001, N'PASS', N'FAIL');
+
+    /* and re-sending the stored RH unit passes */
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRAN;
+        UPDATE dbo.OrderDetailsItems SET SecondaryMeasurementUnitId = @RhUnit
+        WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+        VALUES (@Od, @Item, 1, @DeciderId, @DeciderId);
+        DECLARE @RhUnitText NVARCHAR(50) = CAST(@RhUnit AS NVARCHAR(50));
+        EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+            @SecondaryMeasurementUnitId = @RhUnitText;
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+        SET @S = LEFT(ERROR_MESSAGE(), 150);
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'5 review', N'5h the stored RH unit re-sent: saved', N'no error',
+           IIF(@Err IS NULL, N'no error', CONCAT(@Err, N' ', @S)), IIF(@Err IS NULL, N'PASS', N'FAIL');
+END;
+
 /* =============================================================================================
    Nothing left behind
    ============================================================================================= */

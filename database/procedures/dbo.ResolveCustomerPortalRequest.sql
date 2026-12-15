@@ -46,7 +46,8 @@ GO
       - Part 2: rejecting or cancelling a decided report update cancels the corrections it opened
         (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report back as it was before
         the decision: serial number, calibration and expiry dates, tolerances (the report's and each
-        cycle's), status and the remarks lock (review of PR #134).
+        cycle's), status and the remarks lock (review of PR #134), and each sensor-table row's
+        tolerance, serial and report number (round 2).
 
     Review of PR #132 (2026-12-15):
       - Rejecting or cancelling a ReportUpdate request takes the same roles as deciding one
@@ -184,6 +185,27 @@ BEGIN
         WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
           AND rv.Status = N'Open'
           AND rv.BeforeCycleTolerances IS NOT NULL;
+
+        /* and the sensor table's rows: their serial follows the device's (MBA-855) and the table saves
+           tolerance, serial and report number per row - left corrected, the next save of the table would
+           write the new serial back to the report (review of PR #134, round 2) */
+        UPDATE p
+        SET Tolerance       = t.tolerance,
+            SerialNumber    = t.serialNumber,
+            MbaReportNumber = t.mbaReportNumber,
+            UpdatedDate     = GETDATE(),
+            UpdateUserID    = @MbaUserId
+        FROM dbo.CalibrationReportRevision AS rv
+        CROSS APPLY OPENJSON(rv.BeforePointValues)
+            WITH (pointId         INT           '$.pointId',
+                  tolerance       DECIMAL(18,6) '$.tolerance',
+                  serialNumber    NVARCHAR(100) '$.serialNumber',
+                  mbaReportNumber NVARCHAR(100) '$.mbaReportNumber') AS t
+        INNER JOIN dbo.MeasurmentPointsToOrderDetailsItems AS p
+            ON p.MeasurmentPointsToOrderDetailsItemId = t.pointId AND p.OrderDetailsItemId = rv.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open'
+          AND rv.BeforePointValues IS NOT NULL;
 
         UPDATE dbo.CalibrationReportRevision
         SET Status = N'Cancelled', ClosedDate = SYSUTCDATETIME()
