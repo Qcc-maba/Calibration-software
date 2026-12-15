@@ -1,13 +1,16 @@
 ﻿# Resolves the database connection for this station, then starts the Next.js standalone server.
 #
 # app\src\env.js declares REMOTE_DATABASE_URL as required (z.string().min(1)) and reads it straight
-# from the process environment, with no fallback. The .env shipped by the installer carries only
-# REMOTE_DATABASE_URL_PROD and REMOTE_DATABASE_URL_STAGE - the plain name lives in .env.local, a
-# development file the installer does not ship - so a fresh install started a server that threw on
-# startup before it could listen.
+# from the process environment, with no fallback. The .env shipped by the installer carries
+# REMOTE_DATABASE_URL_PROD, and REMOTE_DATABASE_URL_STAGE only in a test build (MBA-1012 6c-2,
+# Build-Station-Installer.ps1 -IncludeStage) - the plain name lives in .env.local, a development file
+# the installer does not ship - so a fresh install started a server that threw on startup before it
+# could listen.
 #
 # A calibration station targets production. Set MABA_DB_TARGET=STAGE in the machine environment to
-# point a test bench at staging instead.
+# point a test bench (a test build) at staging instead; the ComServer reads the same variable
+# (StationDatabase.Apply), so both use the same database. The chosen target is exported as
+# MABA_DB_TARGET for the web app, whose env.js then keeps it.
 #
 # Console output is ASCII: Windows Server consoles render Hebrew as mojibake.
 
@@ -121,6 +124,9 @@ if (-not $env:REMOTE_DATABASE_URL) {
     }
 
     $env:REMOTE_DATABASE_URL = $value
+    # MBA-1012 6c-2: env.js picks REMOTE_DATABASE_URL_<MABA_DB_TARGET> (else the plain one); without it, a
+    # test build's .env with both lines made it prefer STAGE whatever this script chose
+    $env:MABA_DB_TARGET = $target
     Write-Log "Resolved REMOTE_DATABASE_URL from REMOTE_DATABASE_URL_$target."
 }
 

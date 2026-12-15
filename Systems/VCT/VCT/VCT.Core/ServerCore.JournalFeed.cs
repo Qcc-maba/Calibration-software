@@ -485,7 +485,10 @@ namespace Maba.VCT.Core
                 return;
             }
 
-            Reply(client, SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted));
+            var answer = SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted);
+            // MBA-1012 6c-2: the database the session belongs to; the page copies it only to that one
+            answer["db"] = journal.DatabaseOf(sessionId);
+            Reply(client, answer);
         }
 
         private static JObject SamplesAnswer(string sessionId, IList<Journal.SampleScan> scans, IList<long> skipped, int damaged,
@@ -604,7 +607,9 @@ namespace Maba.VCT.Core
                 cache.LastUtc = lastUtc;
                 cache.NextSeq = lastSeq;
             }
-            Reply(client, SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted: false, closed: true));
+            var answer = SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted: false, closed: true);
+            answer["db"] = journal.DatabaseOf(sessionId);
+            Reply(client, answer);
             return true;
         }
 

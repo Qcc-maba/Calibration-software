@@ -194,6 +194,11 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
         {
             InstallCrashHandlers();
 
+            // MBA-1012 6c-2: MABA_DB_TARGET=STAGE on a test build re-points REMOTE_DATABASE_URL before anything reads it
+            var databaseLine = Maba.VCT.Core.Journal.StationDatabase.Apply();
+            Console.WriteLine(databaseLine);
+            Libs.Trace.Tracer.Info(databaseLine);
+
             if (args.Length > 0 && args[0].Equals("--test-db", StringComparison.OrdinalIgnoreCase))
             {
                 TestDatabaseConnection();

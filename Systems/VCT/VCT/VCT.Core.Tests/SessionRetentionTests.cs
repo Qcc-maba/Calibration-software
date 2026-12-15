@@ -241,6 +241,75 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ASession_RecordsItsDatabase_AndOneResumedOnTheOtherDatabaseIsClosed()
+        {
+            // MBA-1012 6c-2: a session's samples are copied only to the database it began on
+            string first;
+            using (var j = NewJournal())
+            {
+                j.DatabaseTarget = StationDatabase.Prod;
+                int r = StartWithLogger(j);
+                Assert.IsTrue(j.RecordScan(r, T0.AddSeconds(30), null, new double?[] { 1, 2 }, null));
+                first = j.SessionId;
+                Assert.AreEqual(StationDatabase.Prod, j.DatabaseOf(first));
+            }
+
+            // the station is switched to STAGE and restarts
+            using (var j = NewJournal())
+            {
+                j.DatabaseTarget = StationDatabase.Stage;
+                Assert.IsNull(j.OpenLatest(), "the PROD session is not continued on STAGE");
+                var listed = j.ListClosedSessions().Single();
+                Assert.AreEqual(first, (string)listed["session"]);
+                Assert.AreEqual(StationDatabase.Prod, (string)listed["db"]);
+                Assert.AreEqual("database changed to STAGE", (string)listed["closeReason"]);
+                Assert.AreEqual(StationDatabase.Prod, j.DatabaseOf(first));
+
+                _clock.Now = _clock.Now.AddSeconds(5);
+                var next = j.EnsureSession("scan");
+                Assert.AreEqual(StationDatabase.Stage, j.DatabaseOf(next));
+            }
+
+            // the same database again: the open session goes on
+            using (var j = NewJournal())
+            {
+                j.DatabaseTarget = StationDatabase.Stage;
+                Assert.IsNotNull(j.OpenLatest());
+            }
+        }
+
+        [TestMethod]
+        public void StationDatabase_NamesTheTarget_AndSwitchesOnlyATestBuildToStage()
+        {
+            Assert.AreEqual(StationDatabase.Prod, StationDatabase.TargetOf("Server=x;Database=CalibratorProd;User Id=u;Password=p;"));
+            Assert.AreEqual(StationDatabase.Stage, StationDatabase.TargetOf("Server=x;Initial Catalog=Calibrator;User Id=u;Password=p;"));
+            Assert.IsNull(StationDatabase.TargetOf(null));
+            Assert.IsNull(StationDatabase.TargetOf("Server=x;"));
+
+            const string prod = "Server=x;Database=CalibratorProd;";
+            const string stage = "Server=x;Database=Calibrator;";
+            Func<string, string> asksStage = name => name == StationDatabase.TargetVariable ? "stage" : null;
+
+            var production = new System.Configuration.ConnectionStringSettingsCollection
+            {
+                new System.Configuration.ConnectionStringSettings(StationDatabase.MainName, prod),
+            };
+            StringAssert.Contains(StationDatabase.Apply(production, asksStage), "ERROR");
+            Assert.AreEqual(prod, production[StationDatabase.MainName].ConnectionString, "a production build stays on PROD");
+
+            var test = new System.Configuration.ConnectionStringSettingsCollection
+            {
+                new System.Configuration.ConnectionStringSettings(StationDatabase.MainName, prod),
+                new System.Configuration.ConnectionStringSettings(StationDatabase.StageName, stage),
+            };
+            StringAssert.Contains(StationDatabase.Apply(test, _ => null), "PROD (as built)");
+            Assert.AreEqual(prod, test[StationDatabase.MainName].ConnectionString, "no target asked: as built");
+            StringAssert.Contains(StationDatabase.Apply(test, asksStage), "STAGE");
+            Assert.AreEqual(stage, test[StationDatabase.MainName].ConnectionString);
+            Assert.IsFalse(StationDatabase.Apply(test, asksStage).Contains("Server="), "never logs a connection string");
+        }
+
+        [TestMethod]
         public void AClosedSession_IsListed_ServedAndConfirmed_NeverLowered()
         {
             using (var j = NewJournal())

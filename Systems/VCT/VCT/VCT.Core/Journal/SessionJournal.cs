@@ -112,6 +112,13 @@ namespace Maba.VCT.Core.Journal
         /// <summary>MBA-1012 6c: when the open session last had a scan (or opened, or was resumed): the idle rule's clock.</summary>
         private DateTimeOffset _lastScanAt;
 
+        /// <summary>
+        /// MBA-1012 6c-2 (Jira 38973): the database this station works against now (PROD / STAGE,
+        /// <see cref="StationDatabase.TargetOf"/>), written into each new session so its samples are never copied to the
+        /// other one; null when not known (sessions then carry none, as before). Set before <see cref="OpenLatest"/>.
+        /// </summary>
+        public string DatabaseTarget { get; set; }
+
         /// <summary>MBA-1012 6c: no scan for this long closes the open session (Jira 38973).</summary>
         public TimeSpan IdleClose { get; set; } = TimeSpan.FromHours(24);
 
@@ -203,7 +210,16 @@ namespace Maba.VCT.Core.Journal
                     }
                     if (state != null && !state.Closed)
                     {
-                        return Resume(dir, state);
+                        var resumed = Resume(dir, state);
+                        // MBA-1012 6c-2: the station was switched to the other database since; that session's scans
+                        // belong to the database it began on - it is closed, and the next scan starts one for this one
+                        if (resumed != null && state.Db != null && DatabaseTarget != null
+                            && !string.Equals(state.Db, DatabaseTarget, StringComparison.Ordinal))
+                        {
+                            CloseSessionLocked("database changed to " + DatabaseTarget, carryLoggers: false);
+                            return null;
+                        }
+                        return resumed;
                     }
                 }
                 return null;
@@ -277,7 +293,9 @@ namespace Maba.VCT.Core.Journal
                     try { Directory.Delete(dir, true); } catch { }
                     return null;
                 }
-                AppendEventLocked("SessionStarted", new JObject { ["schema"] = SchemaVersion, ["reason"] = reason });
+                var started = new JObject { ["schema"] = SchemaVersion, ["reason"] = reason };
+                if (DatabaseTarget != null) started["db"] = DatabaseTarget;
+                AppendEventLocked("SessionStarted", started);
                 _lastScanAt = _clock.Now;
                 var carry = _carry;
                 _carry = null;
@@ -1457,11 +1475,25 @@ namespace Maba.VCT.Core.Journal
                     ["session"] = Path.GetFileName(dir),
                     ["closedAt"] = snapshot["closedAt"],
                     ["closeReason"] = snapshot["closeReason"],
+                    ["db"] = snapshot["db"],
                     ["lastSampleSeq"] = (long?)snapshot["lastSampleSeq"] ?? (long?)snapshot["lastSeq"] ?? 0,
                     ["confirmedUpTo"] = ConfirmedIn(dir, snapshot),
                 });
             }
             return result;
+        }
+
+        /// <summary>MBA-1012 6c-2: the database a session (open, or closed on disk) began on, else null.</summary>
+        public string DatabaseOf(string sessionId)
+        {
+            lock (_lock)
+            {
+                if (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal)) return _state.Db;
+            }
+            var dir = ClosedSessionDir(sessionId);
+            if (dir == null) return null;
+            var snapshot = ClosedSnapshot(dir);
+            return snapshot?["db"]?.Type == JTokenType.String ? (string)snapshot["db"] : null;
         }
 
         /// <summary>MBA-1012 6c: every verified event line of a closed session, for a builder of its samples. Null when it is not one.</summary>

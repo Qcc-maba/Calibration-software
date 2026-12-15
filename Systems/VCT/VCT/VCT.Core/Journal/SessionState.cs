@@ -73,6 +73,8 @@ namespace Maba.VCT.Core.Journal
         /// <summary>MBA-1012 6c: when and why it closed (the SessionClosed event), else null.</summary>
         public string ClosedAt;
         public string CloseReason;
+        /// <summary>MBA-1012 6c-2: the database (PROD / STAGE) the station worked against when the session began, else null.</summary>
+        public string Db;
 
         /// <summary>
         /// MBA-1012 6c (Jira 38973): every device that has a cycle in this session has had its report sent. A device
@@ -96,6 +98,10 @@ namespace Maba.VCT.Core.Journal
 
             switch (type)
             {
+                case "SessionStarted":
+                    Db = data?["db"]?.Type == JTokenType.String ? (string)data["db"] : null;
+                    break;
+
                 case "SessionClosed":
                     Closed = true;
                     CloseReason = (string)data?["reason"];
@@ -291,6 +297,7 @@ namespace Maba.VCT.Core.Journal
                 ["confirmedUpTo"] = ConfirmedUpTo,
                 ["closedAt"] = ClosedAt,
                 ["closeReason"] = CloseReason,
+                ["db"] = Db,
                 ["cycleDevices"] = new JArray(CycleDevices.Values.Distinct().OrderBy(d => d)),
                 ["sentDevices"] = new JArray(SentDevices.OrderBy(d => d)),
             };

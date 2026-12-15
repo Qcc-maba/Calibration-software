@@ -39,7 +39,12 @@ param(
     [string]$WebAppRoot = 'C:\tmp\maba-app',
     # Build from checkouts with uncommitted changes anyway. The build is marked dirty, and
     # Tag-StationRelease.ps1 refuses to tag it: for trying something out, never for shipping.
-    [switch]$AllowDirty
+    [switch]$AllowDirty,
+    # MBA-1012 6c-2 (Jira 38973): a TEST build that can be switched to STAGE with MABA_DB_TARGET=STAGE.
+    # The ComServer gets REMOTE_DATABASE_URL_STAGE (the committed App.config's STAGE string) next to the
+    # target, and the station .env gets REMOTE_DATABASE_URL_STAGE from app\.env. Never for production
+    # stations: they must not carry the STAGE login.
+    [switch]$IncludeStage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,7 +151,17 @@ $xml = [xml]$appConfigOriginal
 $node = $xml.configuration.connectionStrings.add | Where-Object { $_.name -eq 'REMOTE_DATABASE_URL' }
 if (-not $node) { throw 'REMOTE_DATABASE_URL entry not found in App.config' }
 $enc = if ($Encrypt) { 'True' } else { 'False' }
+$stageConnection = $node.connectionString   # the committed default is STAGE
 $node.connectionString = "Server=$DbServer,$DbPort;Database=$DbName;User Id=$DbUser;Password=$DbPassword;Encrypt=$enc;TrustServerCertificate=True;"
+if ($IncludeStage) {
+    if ($stageConnection -notmatch 'Database=Calibrator;') { throw '-IncludeStage: the committed App.config does not hold the STAGE connection' }
+    $stageNode = $xml.CreateElement('add')
+    $stageNode.SetAttribute('name', 'REMOTE_DATABASE_URL_STAGE')
+    $stageNode.SetAttribute('connectionString', $stageConnection)
+    $stageNode.SetAttribute('providerName', $node.providerName)
+    [void]$xml.configuration.connectionStrings.AppendChild($stageNode)
+    Write-Host "      TEST BUILD: REMOTE_DATABASE_URL_STAGE added (MABA_DB_TARGET=STAGE switches the station)"
+}
 $xml.Save($appConfig)
 
 # From here until the restore, App.config holds the target password in a tracked file. Restore it
@@ -158,7 +173,7 @@ try {
     Write-Host "[2/5] Installer\assets\.env.station"
     $encLower = if ($Encrypt) { 'true' } else { 'false' }
     $prismaUrl = "sqlserver://${DbServer}:${DbPort};database=$DbName;user=$DbUser;password=$DbPassword;encrypt=$encLower;trustServerCertificate=true"
-    & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl
+    & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl -IncludeStage:$IncludeStage
 
     # -----------------------------------------------------------------------
     # 3. ComServer build
@@ -169,8 +184,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "MSBuild failed ($LASTEXITCODE)" }
 
     $builtConfig = Join-Path $root 'Systems\VCT\ComServer\ComServer.Hosts.ConsoleHost\bin\Release\Maba.VCT.CommServer.Hosts.ConsoleHost.exe.config'
-    if ((Get-Content $builtConfig -Raw) -notmatch [regex]::Escape("Database=$DbName")) {
+    $builtText = Get-Content $builtConfig -Raw
+    if ($builtText -notmatch [regex]::Escape("Database=$DbName")) {
         throw 'Built .exe.config does not carry the target database - App.config edit did not propagate.'
+    }
+    # MBA-1012 6c-2: a production build must not carry the STAGE login, a test build must
+    if ($IncludeStage -ne ($builtText -match 'REMOTE_DATABASE_URL_STAGE')) {
+        throw "Built .exe.config: REMOTE_DATABASE_URL_STAGE present = $($builtText -match 'REMOTE_DATABASE_URL_STAGE'), expected $IncludeStage"
     }
 
     # setup.iss ships the launcher too. Build-Installer.ps1 always built it; this script used to rely
