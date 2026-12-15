@@ -43,6 +43,21 @@
 --      @GlobalSearch no longer matches a special-care status name, which no order had.
 --      The identifiers are spelled out in the ticket, not here: this header is stored with the
 --      procedure, and the ticket's check is that no module mentions them.
+--   7. MBA-927: the company filter fails closed. It used to apply only when @LoggedInUserEmail was
+--      passed AND resolved to a company, so a call without an e-mail, or by a staff member whose
+--      company is unknown, returned both MABA's and SE PHARMA's orders (STAGE: 9 accounts saw
+--      SE PHARMA's 117 work plans). Now:
+--        - no e-mail, or one that matches no user  -> THROW 51270, no rows;
+--        - a user who is not SuperAdmin and has no company -> THROW 51271, no rows;
+--        - everyone but SuperAdmin is filtered to their own company, always.
+--      The e-mail used to do a second job: sending it also limited the work diary
+--      (external-orders with a date range) to the calibrator's own assignments, so screens that
+--      wanted everyone's left it out - and with it the company filter. That job is now
+--      @ScopeToLoggedInUser (default 0 = everyone's), so the caller always sends the e-mail.
+--      Deploy together with the app change that always sends @LoggedInUserEmail and sends
+--      @ScopeToLoggedInUser = 1 where it used to send the e-mail to scope: an app that leaves the
+--      e-mail out gets 51270. PROD 2026-12-15: every active non-Customer user resolves to a company,
+--      so nobody there is denied; work plans with no SourceId: 0 on STAGE, 0 on PROD.
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -102,7 +117,13 @@ CREATE OR ALTER PROCEDURE [dbo].[GetWorkPlanData]
 	@ClientId INT = NULL,
 	-- MBA-806/filter fix: the "קוד לקוח" field is Customers.CustomerCode (NVARCHAR, can be
 	-- alphanumeric e.g. 'T005585') and is NOT Customers.CustomerId. Prefer this parameter.
-	@ClientCode NVARCHAR(50) = NULL
+	@ClientCode NVARCHAR(50) = NULL,
+	-- MBA-927: 1 = the work diary lists only the signed-in calibrator's assignments. It used to be
+	-- implied by passing @LoggedInUserEmail, which is now required on every call.
+	-- Exception, kept on purpose: a SuperAdmin always gets everyone's assignments, even with 1. That
+	-- is what the diary did before (a SuperAdmin's NULL company skipped the calibrator filter), and
+	-- the app sends 1 on every diary call.
+	@ScopeToLoggedInUser BIT = 0
 AS
 
 BEGIN
@@ -160,11 +181,25 @@ BEGIN
 
 	DECLARE @LoggedInUserId INT = 0
 	DECLARE @SourceId TINYINT
+	DECLARE @IsSuperAdmin BIT = 0
+	DECLARE @UserFound BIT = 0
 
-	SELECT 
-	 @LoggedInUserId  = d.UserId 
+	SELECT
+	 @LoggedInUserId  = d.UserId
 	,@SourceId = d.SourceId
+	,@IsSuperAdmin = d.IsSuperAdmin
+	,@UserFound = 1
 	FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
+
+	/* MBA-927: deny, do not widen. A NULL SourceId means "every company" only for SuperAdmin. */
+	IF @UserFound = 0
+		THROW 51270, N'Access denied: the signed-in user could not be identified. GetWorkPlanData needs @LoggedInUserEmail of an existing user.', 1;
+	/* The fix for 51271 is database/data/Set-UserSource.sql. A SuperAdmin who creates a user on an
+	   outside domain stores no company (CreateUserRecord stamps the creator's, and a SuperAdmin has
+	   none), so that user lands here until the company is set. */
+	IF @IsSuperAdmin = 0 AND @SourceId IS NULL
+		THROW 51271, N'Access denied: the user''s company (MABA or SE PHARMA) could not be determined. An administrator must set the company on the user (Users.SourceId).', 1;
+	SET @ScopeToLoggedInUser = ISNULL(@ScopeToLoggedInUser, 0)
 
 	/*
 	Filter logic by page
@@ -303,7 +338,8 @@ BEGIN
 				SELECT 1 FROM [dbo].[CalibratorsToWorkPlan] as cal
 				WHERE cal.OrderWorkPlanId = c.OrderWorkPlanId
 				AND cal.IsDeleted = 0
-				AND (cal.CalibratorId = @LoggedInUserId OR @SourceId IS NULL)
+				/* MBA-927: was "OR @SourceId IS NULL", which also let an unknown-company user see all */
+				AND (cal.CalibratorId = @LoggedInUserId OR @ScopeToLoggedInUser = 0 OR @IsSuperAdmin = 1)
 				/* Only the people on that car-day (MBA-1046, 2026-12-15, PR #136): a no-car row no
 				   longer qualifies, because a car-day emptied on purpose is now kept and the people
 				   taken off it stay on the order with no car. */
@@ -643,7 +679,8 @@ CONCAT(
 	GROUP BY od.OrderWorkPlanId
 	) as boxcnt 
 	WHERE wp.OrderOverallStatusId IN(',@StatusesForOrders,') '
-	,CASE WHEN @LoggedInUserEmail IS NOT NULL AND @SourceId IS NOT NULL THEN ' AND wp.SourceId = '+CAST(@SourceId AS NVARCHAR(50))  ELSE ' ' END
+	/* MBA-927: every caller but SuperAdmin; @SourceId is never NULL here for them (51271 above) */
+	,CASE WHEN @IsSuperAdmin = 0 THEN ' AND wp.SourceId = '+CAST(@SourceId AS NVARCHAR(50))  ELSE ' ' END
 	,CASE WHEN @ExcludeRejectedOrders = 1 THEN ' AND COALESCE(wp.ClientConfirmationStatusId,0) NOT IN ('+@ClientConfirmationStatus+') 'ELSE ' ' END
 	,CASE WHEN @ClientName IS NOT NULL THEN ' AND c.CustomerName LIKE N''%'+ @ClientName +'%'' 'ELSE ' ' END
 --	,CASE WHEN @Date IS NOT NULL AND  @Date > '1900-01-01' THEN ' AND wp.AssigmentDate = '''+CAST(@Date as NVARCHAR(MAX)) +''' 'ELSE ' ' END

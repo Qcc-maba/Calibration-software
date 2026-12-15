@@ -47,9 +47,9 @@ Pending (ממתין)  ──▶  מייל ללקוח:  תאריך שיבוץ · 
 | `dbo.GetOrderApprovalRequestByToken.sql` | פענוח הטוקן לעמוד הציבורי, בלי לצרוך אותו |
 | `dbo.ResolveOrderApprovalRequest.sql` | צריכת הקישור + שינוי הסטטוס, בטרנזקציה אחת |
 | `dbo.SetOrderApprovalPriorityResult.sql` | חותמת תוצאת קריאת Priority |
-| `dbo.GetWorkPlanData.sql` | ההגדרה החיה, בשינוי אחד: ברירת המחדל ל-`ClientConfirmationStatusId IS NULL` היא `New` במקום `Pending` |
+| `dbo.GetWorkPlanData.MbaReportNumber.sql` (`dbo.GetWorkPlanData.sql` is a stale snapshot, do not run it) | ההגדרה החיה, בשינוי אחד: ברירת המחדל ל-`ClientConfirmationStatusId IS NULL` היא `New` במקום `Pending` |
 
-**סדר ההרצה חשוב:** `ClientConfirmationStatus.New.seed.sql` לפני `GetWorkPlanData.sql`, אחרת
+**סדר ההרצה חשוב:** `ClientConfirmationStatus.New.seed.sql` לפני `GetWorkPlanData.MbaReportNumber.sql`, אחרת
 `@ClientConfirmationStatusDefault` יתפענח ל-NULL.
 
 ## משתני סביבה (`app/.env`)

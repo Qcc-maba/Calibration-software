@@ -50,14 +50,24 @@ CREATE TABLE #WP (OrderNumber NVARCHAR(MAX), CalibDate NVARCHAR(MAX), CustomerId
 DECLARE @Wp2 INT, @Order2 NCHAR(12), @Wp INT, @Order NCHAR(12), @Cal INT, @CalEmail NVARCHAR(100), @Device INT, @CarA INT, @CarB INT, @CarC INT, @Email NVARCHAR(100);
 DECLARE @D0 DATE = '2030-03-03', @D1 DATE = '2030-03-06', @D2 DATE = '2030-03-12', @D3 DATE = '2030-03-19';
 
+/* MBA-927: GetWorkPlanData refuses a call with no e-mail; a SuperAdmin sees every company's orders. */
+DECLARE @AdminEmail NVARCHAR(100) = (SELECT TOP 1 f_u.Email FROM dbo.Users AS f_u CROSS APPLY dbo.GetSourceFilterByEmail(f_u.Email) AS f
+                                     WHERE f_u.IsActive = 1 AND f.IsSuperAdmin = 1 ORDER BY f_u.ID);
+IF @AdminEmail IS NULL
+BEGIN
+    INSERT @Out VALUES (N'fixtures', N'an active SuperAdmin to list every company''s diary', N'missing', N'SKIP');
+    SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
+    RETURN;
+END;
+
 INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = N'2020-01-01', @DateTo = N'2029-12-31',
-    @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders';
+    @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @AdminEmail;
 /* An order whose source some active calibrator can see (the diary filters by source). */
 SELECT TOP 1 @Wp = CAST(w.OrderWorkPlanId AS INT), @Order = w.OrderNumber
 FROM #WP AS w
 JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = CAST(w.OrderWorkPlanId AS INT)
 WHERE EXISTS (SELECT 1 FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
-              WHERE u.IsActive = 1 AND f.UserId = u.ID AND (f.SourceId IS NULL OR f.SourceId = wp.SourceId)
+              WHERE u.IsActive = 1 AND f.UserId = u.ID AND f.IsSuperAdmin = 0 AND (f.SourceId IS NULL OR f.SourceId = wp.SourceId)
                 AND EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID))
 ORDER BY CAST(w.OrderWorkPlanId AS INT);
 
@@ -75,6 +85,11 @@ SELECT TOP 1 @Cal = u.ID, @CalEmail = u.Email
 FROM dbo.Users AS u
 CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
 WHERE u.IsActive = 1 AND u.Email IS NOT NULL AND f.UserId = u.ID
+  /* MBA-927: a NULL SourceId is "all companies" only for SuperAdmin; anyone else with no company is
+     refused, so such a calibrator gets the order's company inside the transaction below. STAGE's
+     calibrators are all on gmail, with no company. Never a SuperAdmin: @ScopeToLoggedInUser does not
+     limit a SuperAdmin's diary, so the "not listed" cases would fail. */
+  AND f.IsSuperAdmin = 0
   AND (f.SourceId IS NULL OR f.SourceId = (SELECT wp.SourceId FROM dbo.OrderWorkPlans AS wp WHERE wp.OrderWorkPlanId = @Wp))
   AND EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID)
   AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID AND ca.AssigmentDate IN (@D0, @D1, @D2, @D3) AND ca.IsDeleted = 0)
@@ -100,6 +115,11 @@ DECLARE @Err NVARCHAR(400), @N INT, @Placed NVARCHAR(MAX), @Listed INT;
 
 BEGIN TRANSACTION;
 BEGIN TRY
+    /* MBA-927: a calibrator with no company is refused by GetWorkPlanData; give them the order's. */
+    UPDATE u SET SourceId = (SELECT wp.SourceId FROM dbo.OrderWorkPlans AS wp WHERE wp.OrderWorkPlanId = @Wp)
+    FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
+    WHERE u.ID = @Cal AND f.UserId = u.ID AND f.IsSuperAdmin = 0 AND f.SourceId IS NULL;
+
     UPDATE dbo.CarsToOrder SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0;
     UPDATE dbo.CalibratorsToWorkPlan SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0;
     UPDATE dbo.MeasurementDevicesToOrderHeaders SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0;
@@ -124,7 +144,7 @@ BEGIN TRY
     /* diary, week of D1, as the calibrator */
     DELETE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = '2030-03-03', @DateTo = '2030-03-08',
-        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail;
+        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail, @ScopeToLoggedInUser = 1;
     SELECT @Listed = COUNT(*), @Placed = MAX(PlacementDate) FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp;
     INSERT @Out VALUES (N'3 the diary week of D1 lists the order on D1', N'listed, placed 2030-03-06',
         CONCAT(IIF(@Listed = 1, N'listed', N'not listed'), N', placed ', ISNULL(LEFT(@Placed, 10), N'-')),
@@ -140,7 +160,7 @@ BEGIN TRY
     /* diary, week of D2 only */
     DELETE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = '2030-03-10', @DateTo = '2030-03-15',
-        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail;
+        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail, @ScopeToLoggedInUser = 1;
     SELECT @Listed = COUNT(*), @Placed = MAX(PlacementDate) FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp;
     INSERT @Out VALUES (N'5 a later week places a multi-day order on its day in that week', N'listed, placed 2030-03-12',
         CONCAT(IIF(@Listed = 1, N'listed', N'not listed'), N', placed ', ISNULL(LEFT(@Placed, 10), N'-')),
@@ -206,7 +226,7 @@ BEGIN TRY
     SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0 AND CalibratorId = @Cal AND AssigmentDate = @D3;
     DELETE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = '2030-03-17', @DateTo = '2030-03-22',
-        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail;
+        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail, @ScopeToLoggedInUser = 1;
     DECLARE @ThisListed BIT = IIF(EXISTS (SELECT 1 FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp), 1, 0);
     DECLARE @OtherListed BIT = IIF(EXISTS (SELECT 1 FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp2), 1, 0);
     INSERT @Out VALUES (N'12 busy on another order''s car: not taken, not in their diary for this order', N'0 rows on D3; this 0, other 1',
@@ -219,7 +239,7 @@ BEGIN TRY
     DECLARE @KeptA INT = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND CarId = @CarA AND AssignDate = @D1 AND IsDeleted = 0);
     DELETE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = '2030-03-03', @DateTo = '2030-03-08',
-        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail;
+        @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @CalEmail, @ScopeToLoggedInUser = 1;
     DECLARE @Listed13 BIT = IIF(EXISTS (SELECT 1 FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp), 1, 0);
     INSERT @Out VALUES (N'13 taken off a car-day that is kept: not in their diary for that week', N'car-day kept 1, listed 0',
         CONCAT(N'car-day kept ', @KeptA, N', listed ', @Listed13), IIF(@KeptA = 1 AND @Listed13 = 0, N'PASS', N'FAIL'));
