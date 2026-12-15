@@ -18,6 +18,10 @@ GO
     show "u2 replaces u1" - counted like dbo.DecideReportUpdateRequest counts levels, over the
     issued revisions and the archived files (dbo.CalibrationReportFile), review of PR #134.
 
+    MBA-1030 part 3: @CalibrationReportRevisionId reads that one correction, Open or Issued - a Send
+    names the correction it was built for, and its later steps (the approver's H2, a retried step)
+    still find it once the update has been issued. Without it, only the Open correction.
+
     @OrderDetailId narrows to the exact report row: OrderDetailsItemId alone is not unique
     (database/CLAUDE.md). Without it, any row with that item id.
 
@@ -25,8 +29,9 @@ GO
 */
 CREATE OR ALTER PROCEDURE dbo.GetReportRevision
     @LoggedInUserEmail  NVARCHAR(100),
-    @OrderDetailsItemId INT,
-    @OrderDetailId      INT = NULL
+    @OrderDetailsItemId          INT,
+    @OrderDetailId               INT = NULL,
+    @CalibrationReportRevisionId INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -68,6 +73,7 @@ BEGIN
     LEFT JOIN dbo.Users AS u ON u.ID = rv.CalibratorId
     WHERE rv.OrderDetailsItemId = @OrderDetailsItemId
       AND (@OrderDetailId IS NULL OR rv.OrderDetailId = @OrderDetailId)
-      AND rv.Status = N'Open';
+      AND (   (@CalibrationReportRevisionId IS NULL AND rv.Status = N'Open')
+           OR (rv.CalibrationReportRevisionId = @CalibrationReportRevisionId AND rv.Status IN (N'Open', N'Issued')));
 END
 GO
