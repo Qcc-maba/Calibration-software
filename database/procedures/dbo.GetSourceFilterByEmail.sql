@@ -16,8 +16,12 @@
 --   what SourceId returns would change what they write. Measured 2026-12-15: no caller selects *
 --   from it, so the extra column reaches no one who does not ask for it.
 --
---   Users.SourceId wins over the e-mail domain. Setting it is how an administrator gives a staff
---   member on an outside domain (a subcontractor) a company.
+--   Users.SourceId wins over everything else (review of PR #138): it is checked first, then the old
+--   sinova% rule (an address starting with "sinova" is MABA), then the e-mail domain. The sinova%
+--   rule used to come first, so a stored company could not override it; no user matches sinova% on
+--   STAGE or PROD (2026-12-15), so the reorder changes no result today. Setting Users.SourceId is how
+--   an administrator gives a staff member on an outside domain (a subcontractor) a company:
+--   database/data/Set-UserSource.sql.
 -- =============================================
 CREATE OR ALTER FUNCTION [dbo].[GetSourceFilterByEmail](@LoggedInUserEmail NVARCHAR(50))
 RETURNS TABLE
@@ -28,8 +32,7 @@ SELECT
 	u.ID as UserId,
 	CASE
 		WHEN ur.UserRoleName = N'SuperAdmin' THEN NULL
-		WHEN u.Email like N'sinova%' THEN 1
-		ELSE COALESCE(s.SourceId,s1.SourceId)
+		ELSE COALESCE(s.SourceId, CASE WHEN u.Email like N'sinova%' THEN 1 END, s1.SourceId)
 	END AS SourceId,
 	u.CustomerId,
 	CAST(CASE WHEN ur.UserRoleName = N'SuperAdmin' THEN 1 ELSE 0 END AS BIT) AS IsSuperAdmin

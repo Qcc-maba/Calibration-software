@@ -53,6 +53,12 @@ DECLARE @D0 DATE = '2030-03-03', @D1 DATE = '2030-03-06', @D2 DATE = '2030-03-12
 /* MBA-927: GetWorkPlanData refuses a call with no e-mail; a SuperAdmin sees every company's orders. */
 DECLARE @AdminEmail NVARCHAR(100) = (SELECT TOP 1 f_u.Email FROM dbo.Users AS f_u CROSS APPLY dbo.GetSourceFilterByEmail(f_u.Email) AS f
                                      WHERE f_u.IsActive = 1 AND f.IsSuperAdmin = 1 ORDER BY f_u.ID);
+IF @AdminEmail IS NULL
+BEGIN
+    INSERT @Out VALUES (N'fixtures', N'an active SuperAdmin to list every company''s diary', N'missing', N'SKIP');
+    SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
+    RETURN;
+END;
 
 INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @DateFrom = N'2020-01-01', @DateTo = N'2029-12-31',
     @OrderBy = N'WorkPlanOpenDate', @OrderByAsc = 1, @Page = N'external-orders', @LoggedInUserEmail = @AdminEmail;
@@ -61,7 +67,7 @@ SELECT TOP 1 @Wp = CAST(w.OrderWorkPlanId AS INT), @Order = w.OrderNumber
 FROM #WP AS w
 JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = CAST(w.OrderWorkPlanId AS INT)
 WHERE EXISTS (SELECT 1 FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
-              WHERE u.IsActive = 1 AND f.UserId = u.ID AND (f.SourceId IS NULL OR f.SourceId = wp.SourceId)
+              WHERE u.IsActive = 1 AND f.UserId = u.ID AND f.IsSuperAdmin = 0 AND (f.SourceId IS NULL OR f.SourceId = wp.SourceId)
                 AND EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID))
 ORDER BY CAST(w.OrderWorkPlanId AS INT);
 
@@ -81,8 +87,10 @@ CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
 WHERE u.IsActive = 1 AND u.Email IS NOT NULL AND f.UserId = u.ID
   /* MBA-927: a NULL SourceId is "all companies" only for SuperAdmin; anyone else with no company is
      refused, so such a calibrator gets the order's company inside the transaction below. STAGE's
-     calibrators are all on gmail, with no company. */
-  AND (f.IsSuperAdmin = 1 OR f.SourceId IS NULL OR f.SourceId = (SELECT wp.SourceId FROM dbo.OrderWorkPlans AS wp WHERE wp.OrderWorkPlanId = @Wp))
+     calibrators are all on gmail, with no company. Never a SuperAdmin: @ScopeToLoggedInUser does not
+     limit a SuperAdmin's diary, so the "not listed" cases would fail. */
+  AND f.IsSuperAdmin = 0
+  AND (f.SourceId IS NULL OR f.SourceId = (SELECT wp.SourceId FROM dbo.OrderWorkPlans AS wp WHERE wp.OrderWorkPlanId = @Wp))
   AND EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID)
   AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS ca WHERE ca.CalibratorId = u.ID AND ca.AssigmentDate IN (@D0, @D1, @D2, @D3) AND ca.IsDeleted = 0)
 ORDER BY u.ID;

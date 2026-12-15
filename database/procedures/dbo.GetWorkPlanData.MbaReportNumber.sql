@@ -120,6 +120,9 @@ CREATE OR ALTER PROCEDURE [dbo].[GetWorkPlanData]
 	@ClientCode NVARCHAR(50) = NULL,
 	-- MBA-927: 1 = the work diary lists only the signed-in calibrator's assignments. It used to be
 	-- implied by passing @LoggedInUserEmail, which is now required on every call.
+	-- Exception, kept on purpose: a SuperAdmin always gets everyone's assignments, even with 1. That
+	-- is what the diary did before (a SuperAdmin's NULL company skipped the calibrator filter), and
+	-- the app sends 1 on every diary call.
 	@ScopeToLoggedInUser BIT = 0
 AS
 
@@ -191,6 +194,9 @@ BEGIN
 	/* MBA-927: deny, do not widen. A NULL SourceId means "every company" only for SuperAdmin. */
 	IF @UserFound = 0
 		THROW 51270, N'Access denied: the signed-in user could not be identified. GetWorkPlanData needs @LoggedInUserEmail of an existing user.', 1;
+	/* The fix for 51271 is database/data/Set-UserSource.sql. A SuperAdmin who creates a user on an
+	   outside domain stores no company (CreateUserRecord stamps the creator's, and a SuperAdmin has
+	   none), so that user lands here until the company is set. */
 	IF @IsSuperAdmin = 0 AND @SourceId IS NULL
 		THROW 51271, N'Access denied: the user''s company (MABA or SE PHARMA) could not be determined. An administrator must set the company on the user (Users.SourceId).', 1;
 	SET @ScopeToLoggedInUser = ISNULL(@ScopeToLoggedInUser, 0)
