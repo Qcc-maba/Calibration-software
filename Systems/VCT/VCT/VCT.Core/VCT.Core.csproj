@@ -69,6 +69,7 @@
     <Compile Include="Journal\JournalReadingBuilder.cs" />
     <Compile Include="Journal\SessionJournal.cs" />
     <Compile Include="Journal\SessionState.cs" />
+    <Compile Include="Journal\StationDatabase.cs" />
     <Compile Include="Device\Sessions\RateSession.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="ServerCore.cs" />

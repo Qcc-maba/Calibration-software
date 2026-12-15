@@ -39,7 +39,12 @@ param(
     [string]$WebAppRoot = 'C:\tmp\maba-app',
     # Build from checkouts with uncommitted changes anyway. The build is marked dirty, and
     # Tag-StationRelease.ps1 refuses to tag it: for trying something out, never for shipping.
-    [switch]$AllowDirty
+    [switch]$AllowDirty,
+    # MBA-1012 6c-2 (Jira 38973): a TEST build that can be switched to STAGE with MABA_DB_TARGET=STAGE.
+    # The ComServer gets REMOTE_DATABASE_URL_STAGE (the committed App.config's STAGE string) next to the
+    # target, and the station .env gets REMOTE_DATABASE_URL_STAGE from app\.env. Never for production
+    # stations: they must not carry the STAGE login.
+    [switch]$IncludeStage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -127,6 +132,8 @@ $buildInfo = [ordered]@{
     builtOn             = $env:COMPUTERNAME
     database            = "$DbServer,$DbPort/$DbName"
     dirty               = $dirty
+    # MBA-1012 6c-2 (review of #135): a test build carries the STAGE login; Tag-StationRelease.ps1 refuses it
+    includeStage        = [bool]$IncludeStage
     calibrationSoftware = [ordered]@{ commit = $serverSource.commit; branch = $serverSource.branch }
     app                 = [ordered]@{ commit = $appSource.commit; branch = $appSource.branch }
 }
@@ -146,7 +153,17 @@ $xml = [xml]$appConfigOriginal
 $node = $xml.configuration.connectionStrings.add | Where-Object { $_.name -eq 'REMOTE_DATABASE_URL' }
 if (-not $node) { throw 'REMOTE_DATABASE_URL entry not found in App.config' }
 $enc = if ($Encrypt) { 'True' } else { 'False' }
+$stageConnection = $node.connectionString   # the committed default is STAGE
 $node.connectionString = "Server=$DbServer,$DbPort;Database=$DbName;User Id=$DbUser;Password=$DbPassword;Encrypt=$enc;TrustServerCertificate=True;"
+if ($IncludeStage) {
+    if ($stageConnection -notmatch 'Database=Calibrator;') { throw '-IncludeStage: the committed App.config does not hold the STAGE connection' }
+    $stageNode = $xml.CreateElement('add')
+    $stageNode.SetAttribute('name', 'REMOTE_DATABASE_URL_STAGE')
+    $stageNode.SetAttribute('connectionString', $stageConnection)
+    $stageNode.SetAttribute('providerName', $node.providerName)
+    [void]$xml.configuration.connectionStrings.AppendChild($stageNode)
+    Write-Host "      TEST BUILD: REMOTE_DATABASE_URL_STAGE added (MABA_DB_TARGET=STAGE switches the station)"
+}
 $xml.Save($appConfig)
 
 # From here until the restore, App.config holds the target password in a tracked file. Restore it
@@ -158,7 +175,7 @@ try {
     Write-Host "[2/5] Installer\assets\.env.station"
     $encLower = if ($Encrypt) { 'true' } else { 'false' }
     $prismaUrl = "sqlserver://${DbServer}:${DbPort};database=$DbName;user=$DbUser;password=$DbPassword;encrypt=$encLower;trustServerCertificate=true"
-    & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl
+    & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl -IncludeStage:$IncludeStage
 
     # -----------------------------------------------------------------------
     # 3. ComServer build
@@ -169,8 +186,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "MSBuild failed ($LASTEXITCODE)" }
 
     $builtConfig = Join-Path $root 'Systems\VCT\ComServer\ComServer.Hosts.ConsoleHost\bin\Release\Maba.VCT.CommServer.Hosts.ConsoleHost.exe.config'
-    if ((Get-Content $builtConfig -Raw) -notmatch [regex]::Escape("Database=$DbName")) {
+    $builtText = Get-Content $builtConfig -Raw
+    if ($builtText -notmatch [regex]::Escape("Database=$DbName")) {
         throw 'Built .exe.config does not carry the target database - App.config edit did not propagate.'
+    }
+    # MBA-1012 6c-2: a production build must not carry the STAGE login, a test build must
+    if ($IncludeStage -ne ($builtText -match 'REMOTE_DATABASE_URL_STAGE')) {
+        throw "Built .exe.config: REMOTE_DATABASE_URL_STAGE present = $($builtText -match 'REMOTE_DATABASE_URL_STAGE'), expected $IncludeStage"
     }
 
     # setup.iss ships the launcher too. Build-Installer.ps1 always built it; this script used to rely
@@ -208,7 +230,10 @@ $packedInfo = Join-Path $root 'Installer\assets\build-info.json'
 Write-Json $packedInfo $buildInfo
 Push-Location (Join-Path $root 'Installer')
 try {
-    & $iscc $iss "/DWebAppStandalone=$standalone" "/DWebAppStatic=$static" "/DWebAppPublic=$public" "/DWebAppEnvExample=$(Join-Path $WebAppRoot '.env.example')" | Tee-Object -Variable isccOut | Out-Null
+    # a test build gets its own name, so it never overwrites (or passes for) the production installer of its version
+    $isccArgs = @("/DWebAppStandalone=$standalone", "/DWebAppStatic=$static", "/DWebAppPublic=$public", "/DWebAppEnvExample=$(Join-Path $WebAppRoot '.env.example')")
+    if ($IncludeStage) { $isccArgs += "/FCalibrationSoftware-Setup-v$version-TEST" }
+    & $iscc $iss @isccArgs | Tee-Object -Variable isccOut | Out-Null
     if ($LASTEXITCODE -ne 0) {
         $isccOut | Select-Object -Last 15
         throw "ISCC failed ($LASTEXITCODE)"
@@ -227,7 +252,7 @@ finally {
 # ---------------------------------------------------------------------------
 Write-Host "[5/5] payload check"
 $compressed = ($isccOut | Select-String -Pattern 'Compressing:').Count
-$exe = Join-Path $root "Installer\CalibrationSoftware-Setup-v$version.exe"
+$exe = Join-Path $root ("Installer\CalibrationSoftware-Setup-v$version" + $(if ($IncludeStage) { '-TEST' } else { '' }) + '.exe')
 if (-not (Test-Path $exe)) { throw "Installer not produced: $exe" }
 $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 
@@ -261,4 +286,5 @@ $infoFile = [IO.Path]::ChangeExtension($exe, '.build-info.json')
 Write-Json $infoFile $buildInfo
 Write-Host "Info   : $infoFile"
 if ($dirty) { Write-Host "DIRTY  : built with uncommitted changes (-AllowDirty) - not for shipping" }
+if ($IncludeStage) { Write-Host "TEST   : carries the STAGE login (-IncludeStage) - for a test bench only, never for a production station" }
 Write-Host "OK"

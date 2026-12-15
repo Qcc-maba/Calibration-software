@@ -125,7 +125,7 @@ ping -n 6 127.0.0.1 >nul
 
 :: ---- Step 2: Start webapp (hidden) ----
 :: Through start-webapp.ps1, never `node server.js` directly. The shipped .env carries only
-:: REMOTE_DATABASE_URL_PROD / _STAGE; src\env.js requires the plain REMOTE_DATABASE_URL and that
+:: REMOTE_DATABASE_URL_PROD (+ _STAGE in a test build); src\env.js requires the plain REMOTE_DATABASE_URL and that
 :: script is what derives it. Starting node here meant the server came up, answered every request
 :: with "Invalid environment variables" and returned 500 - the site looked dead while the service
 :: and the WebSocket were both fine. It also skips the log upload the script performs on launch.

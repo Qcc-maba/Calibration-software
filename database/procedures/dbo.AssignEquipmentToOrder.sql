@@ -108,7 +108,8 @@ BEGIN
         SELECT
              @OrderWorkPlanId
             ,aei.EquipmentId
-            ,@CheckDate
+            /* MBA-1046 (2026-12-15, decision 39001): a device on no car has no date. */
+            ,IIF(NULLIF(@CarId, 0) IS NULL, NULL, @CheckDate)
             ,@LoggedInUserId
             ,NULLIF(@CarId, 0)
         FROM #AssociatedEquipmentIDs AS aei;

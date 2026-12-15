@@ -6,6 +6,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItems]
 -- =============================================
 -- Author:		Eduard Kudlaiev
 -- Create date: 31/07/2025
+-- MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) points of a report being updated (an Open dbo.CalibrationReportRevision).
 -- Description:	Populate table MeasurmentPointsToOrderDetailsItems during calibration process setup
 -- 2026-12-07 (MBA-895) an update that changes MasterValue clears MasterValueIsCompensated: only a
 -- value sent from the sensor graph is already after the master's offset, and a new value is not.
@@ -262,6 +263,13 @@ WITH (
     PairId NVARCHAR(50),                      /* MBA-800 */
     ValueRole NVARCHAR(50)                    /* MBA-800 */
 ) AS c
+
+/* MBA-1030: the points of a report being updated are part of its locked results. This writer is
+   the logger configuration's save (the sensor-association stage), which a correction does not use. */
+DECLARE @PayloadItems NVARCHAR(MAX) =
+    (SELECT STRING_AGG(CAST(x.OrderDetailsItemId AS NVARCHAR(MAX)), N',')
+     FROM (SELECT DISTINCT OrderDetailsItemId FROM #parsedData WHERE OrderDetailsItemId IS NOT NULL) AS x);
+EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemIds = @PayloadItems;
 
 /* MBA-800: a Temperature + RH pair that does not hold together is skipped (see the header). */
 UPDATE pd

@@ -54,6 +54,8 @@ else {
     $info = Get-Content $infoFile -Raw | ConvertFrom-Json
     if ($info.version -ne $Version) { throw "$infoFile is for version $($info.version), not $Version." }
     if ($info.dirty) { throw "Version $Version was built with uncommitted changes (-AllowDirty). Rebuild from clean checkouts before tagging." }
+    # MBA-1012 6c-2: a test build carries the STAGE login and is never a release (its exe is named -TEST anyway)
+    if ($info.includeStage) { throw "Version $Version is a test build (-IncludeStage): it carries the STAGE login and is not tagged as a release." }
     $ServerCommit = $info.calibrationSoftware.commit
     $AppCommit = $info.app.commit
     $sha256 = $info.installer.sha256

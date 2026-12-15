@@ -9,7 +9,9 @@
       - the no-car call: the order's exact set of no-car calibrators, any date;
       - only people whose row was deleted are told "You've been unassigned"; not someone put
         back on no car, nor someone still on a car that day (or anywhere, for the no-car call);
-      - a car-day the call emptied is retired as RemoveCarAssignment does (PR #103 review);
+      - a car-day the call emptied is KEPT, with nobody on it (MBA-1046 decision 2026-12-15,
+        Jira 39001, replacing the PR #103 retire rule); a row put back on no car has no date, and
+        a later AssignCarToOrder on that existing car-day does not bring anyone back;
       - an inactive calibrator already in the set can be kept, not added.
     The default (0) stays add-only.
 
@@ -178,8 +180,8 @@ BEGIN TRY
 
     /* Now: A car2@D2, B car2@D1, C nocar. */
 
-    /* 15. Emptying a car-day retires it, as RemoveCarAssignment does: car row deleted, the
-           calibrator and a device on their last row back on no car. */
+    /* 15. Emptying a car-day KEEPS it (MBA-1046, 2026-12-15): car row and device stay, the
+           calibrator on their last row goes back on no car with no date. */
     EXEC dbo.AssignCarToOrder @CarID = @Car1, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'0', @LoggedInUserEmail = @Email;
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, CreatedByUserId, AssigmentDate, CarId)
     VALUES (@Wp, @Dev, 0, @D3, @Car1);
@@ -191,9 +193,23 @@ BEGIN TRY
     DECLARE @CarRows INT = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND CarId = @Car1 AND AssignDate = @D3 AND IsDeleted = 0);
     DECLARE @DevState NVARCHAR(200) = ISNULL((SELECT STRING_AGG(IIF(CarId IS NULL, N'nocar', N'car'), N';') FROM dbo.MeasurementDevicesToOrderHeaders
                                               WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0), N'-');
-    INSERT @Out VALUES (N'15 emptying a car-day retires it: car row gone, calibrator and device back on no car',
-        N'C 1 on car1@D3 -> nocar, 0 car rows, device nocar', CONCAT(N'C ', @Pre, N' on car1@D3 -> ', @Sc, N', ', @CarRows, N' car rows, device ', @DevState),
-        IIF(@Pre = 1 AND @Sc = N'nocar' AND @CarRows = 0 AND @DevState = N'nocar', N'PASS', N'FAIL'));
+    DECLARE @CDated INT = (SELECT COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CalibratorId = @C
+                           AND CarId IS NULL AND AssigmentDate IS NOT NULL AND IsDeleted = 0);
+    INSERT @Out VALUES (N'15 emptying a car-day keeps it: car row and device stay, calibrator on no car with no date',
+        N'C 1 on car1@D3 -> nocar, 1 car row, device car, 0 dated no-car rows',
+        CONCAT(N'C ', @Pre, N' on car1@D3 -> ', @Sc, N', ', @CarRows, N' car row, device ', @DevState, N', ', @CDated, N' dated no-car rows'),
+        IIF(@Pre = 1 AND @Sc = N'nocar' AND @CarRows = 1 AND @DevState = N'car' AND @CDated = 0, N'PASS', N'FAIL'));
+
+    /* 15b. Changing the kept car-day's hours does not bring C back (AssignCarToOrder only fills a
+            car-day it creates). */
+    EXEC dbo.AssignCarToOrder @CarID = @Car1, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'2,3', @LoggedInUserEmail = @Email, @ReplaceQuarters = 1;
+    DECLARE @OnKept INT = (SELECT COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CarId = @Car1
+                           AND AssigmentDate = @D3 AND IsDeleted = 0);
+    EXEC sys.sp_executesql @StateOf, @StateParams, @s = @Sc OUTPUT, @w = @Wp, @cal = @C, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2;
+    INSERT @Out VALUES (N'15b editing the hours of the emptied car-day refills nobody', N'0 calibrators on car1@D3, C nocar',
+        CONCAT(@OnKept, N' calibrators on car1@D3, C ', @Sc), IIF(@OnKept = 0 AND @Sc = N'nocar', N'PASS', N'FAIL'));
+    /* Leave car1@D3 as the later cases expect: gone. */
+    EXEC dbo.RemoveCarAssignment @OrderWorkPlanId = @Wp, @AssigmentDate = @D3, @CarId = @Car1, @LoggedInUserEmail = @Email;
 
     /* 16. A car-day that already had nobody is left alone by a save that removes nobody from it. */
     INSERT dbo.CarsToOrder (CarId, OrderWorkPlanId, AssignDate, AssignQuater0, UpdateUserID) VALUES (@Car2, @Wp, @D3, 1, 0);

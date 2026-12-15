@@ -2,6 +2,8 @@
 -- plus MBA-1073 (cancelled service calls). Redeploy after editing.
 -- MBA-940: no longer carries the special-care type into OrderDetails - every staged row had it NULL
 -- (PROD 0 of 1,002, 2026-12-13). Deploy before the column is dropped from either table.
+-- MBA-1030: items with a dbo.CalibrationReportRevision keep their corrected SerialNumber and
+-- NextCalibrationDate. Deploy dbo.CalibrationReportRevision FIRST, or every hourly sync fails (208).
 -- Deploy dbo.PriorityCancelledServiceCalls, dbo.ReconcileCancelledServiceCallsLog and
 -- dbo.ReconcileCancelledServiceCalls FIRST: the MERGEs below read the table, so without it every
 -- hourly sync fails. Holds Hebrew literals: deploy with Invoke-CalibratorStageSqlFile.ps1 / the prod
@@ -336,12 +338,18 @@ USING (
 		-- against 10,954 of 10,969 out of window with a receiving date). New rows still start NULL.
 		-- UpdateUserID is insert-only for the same reason: it is the app's "who edited this row",
 		-- and the sync set it to 0 on every real Priority change. UpdatedDate is still set then.
-		   COALESCE(dest.[SerialNumber],'') <> COALESCE(source.[SerialNumber],'')
+		-- MBA-1030 (2026-12-15): a report that was reissued, or is being reissued
+		-- (dbo.CalibrationReportRevision Open/Issued), keeps the serial number and next calibration
+		-- date the calibrator corrected; the hourly run reverted them to Priority's within the hour.
+		-- Priority's copy is corrected by hand (Jira 38959). Neither the test nor the SET takes them.
+		   (COALESCE(dest.[SerialNumber],'') <> COALESCE(source.[SerialNumber],'')
+		    AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision] AS rv WHERE rv.OrderDetailId = dest.OrderDetailId AND rv.OrderDetailsItemId = dest.OrderDetailsItemId AND rv.[Status] IN (N'Open', N'Issued')))
 		OR COALESCE(dest.[ManufacturerNumber],'') <> COALESCE(source.[ManufacturerNumber],'')
 		OR COALESCE(dest.[DeviceModel],'') <> COALESCE(source.[DeviceModel],'')
 		OR COALESCE(dest.[MbaReportNumber],'') <> COALESCE(source.[MbaReportNumber],'')
 		OR COALESCE(dest.[ProductLocation],'') <> COALESCE(source.[ProductLocation],'')
-		OR COALESCE(dest.[NextCalibrationDate],'1900-01-01') <> COALESCE(source.[NextCalibrationDate],'1900-01-01')
+		OR (COALESCE(dest.[NextCalibrationDate],'1900-01-01') <> COALESCE(source.[NextCalibrationDate],'1900-01-01')
+		    AND NOT EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision] AS rv WHERE rv.OrderDetailId = dest.OrderDetailId AND rv.OrderDetailsItemId = dest.OrderDetailsItemId AND rv.[Status] IN (N'Open', N'Issued')))
 		OR COALESCE(dest.[AdditionalDeviceNumber],'') <> COALESCE(source.[AdditionalDeviceNumber],'')
 		OR COALESCE(dest.[ShippingDoc],'') <> COALESCE(source.[ShippingDoc],'')
 		OR COALESCE(dest.[ShippingAddress],'') <> COALESCE(source.[ShippingAddress],'')
@@ -353,14 +361,14 @@ USING (
 
 	THEN
 		UPDATE
-		SET  dest.[SerialNumber] = source.[SerialNumber]
+		SET  dest.[SerialNumber] = IIF(EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision] AS rv WHERE rv.OrderDetailId = dest.OrderDetailId AND rv.OrderDetailsItemId = dest.OrderDetailsItemId AND rv.[Status] IN (N'Open', N'Issued')), dest.[SerialNumber], source.[SerialNumber])
 			,dest.[ManufacturerNumber] = source.[ManufacturerNumber]
 			,dest.[DeviceModel] = source.[DeviceModel]
 			,dest.[MbaReportNumber] = source.[MbaReportNumber]
 			,dest.[UpdatedDate] = source.[UpdatedDate]
 			,dest.[ProductLocation] = source.[ProductLocation]
 			,dest.[Doc] = source.[Doc]
-			,dest.[NextCalibrationDate] = source.[NextCalibrationDate]
+			,dest.[NextCalibrationDate] = IIF(EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision] AS rv WHERE rv.OrderDetailId = dest.OrderDetailId AND rv.OrderDetailsItemId = dest.OrderDetailsItemId AND rv.[Status] IN (N'Open', N'Issued')), dest.[NextCalibrationDate], source.[NextCalibrationDate])
 			,dest.[AdditionalDeviceNumber] = source.[AdditionalDeviceNumber]
 			--,dest.[CalibrationReportStatusId] = IIF(dest.[UpdateUserID] = 0,source.[CalibrationReportStatusId],dest.[CalibrationReportStatusId])
 		   -- ,dest.[CalibrationStatusId] = IIF(dest.[UpdateUserID] = 0 and source.CalibrationStatusId > 0,source.CalibrationStatusId,dest.CalibrationStatusId) -- Calibration status can not be delivered, but on source report and calibration statuses same column 

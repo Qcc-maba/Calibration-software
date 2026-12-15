@@ -42,6 +42,9 @@
 
     One result row: Outcome (WouldSave | Saved | NoChange), OrderDetailsItemId,
     CalibrationCycleStartDate and the fourteen values as they are (or would be) saved.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a change to anything but the second tolerance while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE dbo.SaveCalibrationCycleSecondarySettings
     @UserEmail                      NVARCHAR(255),
@@ -159,6 +162,23 @@ BEGIN
                                  @SecondaryDisplayResolution, @SecondaryIsDisplayEnabled,
                                  @SecondaryIsTargetValueEnabled, @SecondaryCalculationResolution)
              THEN 1 ELSE 0 END;
+
+    /* MBA-1030: while the report is being updated only the second tolerance
+       (SecondaryToleranceValue / Start / End) may change; the rest is part of the results. */
+    IF @Apply = 1 AND @NoChange = 0
+       AND EXISTS (SELECT 1 FROM dbo.CalibrationReportRevision
+                   WHERE OrderDetailsItemId = @OrderDetailsItemId AND Status = N'Open')
+       AND NOT EXISTS (SELECT SecondaryUnitId, SecondaryTestedValue, SecondaryResolution, SecondaryUncertainty,
+                              SecondaryStabilityThreshold, SecondaryUniformityThreshold, SecondaryDisplayValue,
+                              SecondaryDisplayResolution, SecondaryIsDisplayEnabled, SecondaryIsTargetValueEnabled,
+                              SecondaryCalculationResolution
+                       FROM @Old
+                       INTERSECT
+                       SELECT @SecondaryUnitId, @SecondaryTestedValue, @SecondaryResolution, @SecondaryUncertainty,
+                              @SecondaryStabilityThreshold, @SecondaryUniformityThreshold, @SecondaryDisplayValue,
+                              @SecondaryDisplayResolution, @SecondaryIsDisplayEnabled, @SecondaryIsTargetValueEnabled,
+                              @SecondaryCalculationResolution)
+        EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
     IF @Apply = 1 AND @NoChange = 0
         UPDATE dbo.CalibrationCycles

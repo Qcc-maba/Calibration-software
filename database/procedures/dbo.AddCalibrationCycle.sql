@@ -24,6 +24,10 @@
 
     Deploy database/schema/dbo.CalibrationCycles.CycleUid.sql first: without the column this
     procedure does not compile (207).
+
+    MBA-1030: while the report is being updated (dbo.CalibrationReportRevision Open) a new, revived
+    or changed cycle is refused (55001, dbo.ThrowIfReportResultsLocked); the autosave's unchanged
+    re-save of a live cycle still passes.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AddCalibrationCycle]
 @UserEmail NVARCHAR(50),
@@ -51,6 +55,21 @@ BEGIN TRANSACTION;
 SELECT @AtKeyIsDeleted = [IsDeleted], @AtKeyUid = [CycleUid]
 FROM [dbo].[CalibrationCycles] WITH (UPDLOCK, HOLDLOCK)
 WHERE [OrderDetailsItemId] = @OrderDetailsItemId AND [CalibrationCycleStartDate] = @CalibrationCycleStartDate;
+
+-- MBA-1030: the results of a report under correction are locked. The autosave writes the same live
+-- cycle again on every visit, so an unchanged re-save passes; a new, revived or changed cycle does not.
+IF EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision]
+           WHERE [OrderDetailsItemId] = @OrderDetailsItemId AND [Status] = N'Open')
+   AND NOT (@AtKeyIsDeleted = 0
+            AND EXISTS (SELECT [CalibrationCycleEndDate], [CalibrationCycleStatusId], [CalibrationCycleName], [UnitId],
+                               [TestedValue], [SpecificationReferenceIds], [CalibrationCycleNameStatusId]
+                        FROM [dbo].[CalibrationCycles]
+                        WHERE [OrderDetailsItemId] = @OrderDetailsItemId
+                          AND [CalibrationCycleStartDate] = @CalibrationCycleStartDate
+                        INTERSECT
+                        SELECT @CalibrationCycleEndDate, @CalibrationCycleStatusId, @CalibrationCycleName, @UnitId,
+                               @TestedValue, @SpecificationReferenceIds, @CalibrationCycleNameStatusId))
+    EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
 -- MBA-1012: an id already on another row is not taken again, nor the deleted cycle's own at this key
 IF @CycleUid IS NOT NULL

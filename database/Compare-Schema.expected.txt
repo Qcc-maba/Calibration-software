@@ -119,25 +119,17 @@ ROUTINES    | DIFFERS    | dbo.SetReportDisplayOptions                         |
 BODIES      | DIFFERS    | dbo.SetReportDisplayOptions                         | MBA-984 billing cycles + role check, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetOrderDetailsDevices                          | MBA-984 returns BillingCycles, not deployed to PROD yet
 
-# ---- MBA-1046 car assignment writes + work diary: STAGE ahead of PROD (STATUS item 34) ----
-# CS PR #90 (on STAGE 2026-12-03): AssignCarToOrder, RemoveCarAssignment. The follow-up branch
-# MBA-1046-work-diary-missing-assignments (PR #91) changes AssignCarToOrder and RemoveCarAssignment again,
-# AssignCalibratorsToOrder and GetWorkPlanData, and adds
-# data/Repair-CarDaysWithoutCalibrator.sql. CS PR #92 (MBA-1046-absolute-time-slots) adds the optional
-# @ReplaceQuarters to AssignCarToOrder (the ROUTINES entry). Delete this block in the change that deploys
-# all three PRs to PROD; if #92 goes later, keep the ROUTINES line until it does.
-ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 new optional @ReplaceQuarters (exact time-slot set); not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 re-throw + XACT_ABORT; calibrators and equipment follow the car; not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 XACT_ABORT + re-throw, live rows only, notify from OUTPUT; not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 work diary: car-day filter, deleted calibrators ignored, placement inside the week; not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 one live row per person, notify only the added + MBA-1081 @ReplaceCalibrators; neither deployed to PROD yet
-# ---- MBA-1081 untick removes: STAGE ahead of PROD once deployed ----------------------------------
-# AssignCalibratorsToOrder gains the optional @ReplaceCalibrators (exact calibrator set per car-day and
-# for the no-car list). Needs the MBA-1046 version first (block above). Its body difference is the
-# BODIES line above, shared with MBA-1046 because the first matching line wins: if MBA-1046 reaches
-# PROD first, keep that line with the MBA-1081 reason only. Delete the ROUTINES line below (and then
-# the BODIES line) in the change that deploys MBA-1081 to PROD, before the app sends the flag there.
-ROUTINES    | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1081 new optional @ReplaceCalibrators (exact calibrator set); not deployed to PROD yet
+# ---- MBA-1046 no-car rows have no date, emptied car-days are kept: STAGE ahead of PROD ----------
+# CS PRs #90-#92 (MBA-1046) and #103 (MBA-1081) are on PROD since 2026-12-09; their entries are gone.
+# Branch MBA-1046-no-car-no-date (decision 2026-12-15, Jira 39001) changes the six bodies below and
+# adds data/Clear-NoCarAssignmentDates.sql. Delete this block in the change that deploys them to PROD.
+ROUTINES    | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 new optional @CarryCrew (a move carries the crew); not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCarToOrder                                | MBA-1046 fills a car-day it creates, or any on a move (@CarryCrew); not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             | MBA-1046 a row put back on no car loses its date; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 no-car rows dateless, emptied car-day kept; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetOrderApprovalDetails                         | MBA-1046 placement date from the first car-day, one entry per calibrator; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 diary lists a car-day only for the people on it; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignEquipmentToOrder                          | MBA-1046 a device on no car gets no date; not deployed to PROD yet
 # ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
 # PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
 # (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
@@ -203,3 +195,47 @@ ROUTINES    | STAGE only | dbo.SetUserEnglishName                              |
 ROUTINES    | STAGE only | dbo.fnCustomerDevices                               | MBA-1086 the device view for one customer, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetCustomerDeviceList                           | MBA-1086 reads dbo.fnCustomerDevices, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.CreateCustomerPortalRequest                     | MBA-1086 selected devices through dbo.fnCustomerDevices, not deployed to PROD yet
+
+# ---- MBA-1030 report update requests, part 1 (decision, history, calibrator task): on STAGE 2026-12-15, PROD not yet ----
+# PROD order: dbo.CustomerPortalRequest.table.sql, dbo.CustomerPortalRequestEvent.table.sql,
+# data/Seed-ReportUpdateNotificationType.sql (@Apply = 1), dbo.ResolveCustomerPortalRequest, dbo.DecideReportUpdateRequest,
+# the three readers, then tests/Test-ReportUpdateDecision.sql. Before app PR #294 reaches main.
+# Rollback: _rollback/BOTH.dbo.ResolveCustomerPortalRequest.before-MBA-1030.sql. Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.UpdateCause               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.IsBillable                | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.DecidedByUserId           | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequest.DecidedDate               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequestItem.AssignedCalibratorId  | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CustomerPortalRequestEvent.*                    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.DecideReportUpdateRequest                       | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetStaffPortalRequestList                       | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetStaffPortalRequestItems                      | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetPortalRequestHistory                         | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ResolveCustomerPortalRequest                    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+CONSTRAINTS | STAGE only | CHECK dbo.CustomerPortalRequest (?updatecause?=*    | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CustomerPortalRequestEvent[ .]*               | MBA-1030 part 1 (PR #132), on STAGE 2026-12-15, not deployed to PROD yet
+
+# ---- MBA-1030 report corrections, part 2 (revision table, results lock, uN number): on STAGE 2026-12-15, PROD not yet ----
+# PROD order: dbo.CalibrationReportRevision.table.sql, dbo.fnReportNumberWithUpdate, dbo.ThrowIfReportResultsLocked, the
+# guarded writers (AddCalibrationCycle, DeleteCalibrationCycle, MoveCalibrationCycleMarkers, SaveCalibrationCycleMarkers,
+# SaveCalibrationCycleSettings, SaveCalibrationCycleSecondarySettings, AssignMeasurmentPointsToOrderDetailsItems(V2),
+# AssignMeasurmentPointsToCalibrationCycle, AssignProductIdentificationData), DecideReportUpdateRequest,
+# ResolveCustomerPortalRequest, GetReportRevision, stg.MergeOrdersData, then tests/Test-ReportRevision.sql and
+# tests/Test-ReportUpdateDecision.sql. After part 1; before app PR #297 reaches main. Rollback: _rollback/BOTH.*.before-MBA-1030.sql
+# (STAGE.*.before-MBA-1030-part2.sql for Decide / Resolve). Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.CalibrationReportRevision.*                     | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.fnReportNumberWithUpdate                        | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.ThrowIfReportResultsLocked                      | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetReportRevision                               | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AddCalibrationCycle                             | MBA-1012 (CycleUid) and MBA-1030 part 2 (results lock), on STAGE, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.DeleteCalibrationCycle                          | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.MoveCalibrationCycleMarkers                     | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveCalibrationCycleMarkers                     | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveCalibrationCycleSettings                    | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.SaveCalibrationCycleSecondarySettings           | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToCalibrationCycle        | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItems       | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CalibrationReportRevision[ .]*                | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet

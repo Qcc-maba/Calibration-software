@@ -43,6 +43,11 @@ GO
         Setting InProgress / Approved / Done here would skip the decision that sets the price, so
         staff may only Reject or Cancel one here (52038), and a rejection must say why (52039) -
         the customer sees that text in their request list.
+      - Part 2: rejecting or cancelling a decided report update cancels the corrections it opened
+        (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report back as it was before
+        the decision: serial number, calibration and expiry dates, tolerances (the report's and each
+        cycle's), status and the remarks lock (review of PR #134), and each sensor-table row's
+        tolerance, serial and report number (round 2).
 
     Review of PR #132 (2026-12-15):
       - Rejecting or cancelling a ReportUpdate request takes the same roles as deciding one
@@ -137,6 +142,76 @@ BEGIN
     VALUES
         (@CustomerPortalRequestId, N'StatusChanged', @CurrentStatus, @Status, @ResolutionNotes,
          @MbaUserId, @Email);
+
+    IF @RequestType = N'ReportUpdate' AND @Status IN (N'Rejected', N'Cancelled')
+    BEGIN
+        /* Nothing was reissued, so the report goes back to what the customer holds: what the
+           calibrator corrected meanwhile (serial, dates, tolerances, status) and the remarks lock
+           (review of PR #134). UpdatedDate is left alone, as in dbo.SetCalibrationRemarksLock: the
+           sync health check reads it as the last sync time. */
+        UPDATE x
+        SET SerialNumber          = rv.BeforeSerialNumber,
+            NextCalibrationDate   = rv.BeforeNextCalibrationDate,
+            ActualCalibrationDate = rv.BeforeActualCalibrationDate,
+            Tolerance             = rv.BeforeTolerance,
+            HumidityTolerance     = rv.BeforeHumidityTolerance,
+            CalibrationStatusId   = rv.BeforeCalibrationStatusId,
+            RemarksLockedDate     = rv.BeforeRemarksLockedDate
+        FROM dbo.OrderDetailsItems AS x
+        INNER JOIN dbo.CalibrationReportRevision AS rv
+            ON rv.OrderDetailId = x.OrderDetailId AND rv.OrderDetailsItemId = x.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open';
+
+        /* and each cycle's tolerances, from the snapshot taken when the correction opened */
+        UPDATE c
+        SET ToleranceValue          = t.toleranceValue,
+            ToleranceStart          = t.toleranceStart,
+            ToleranceEnd            = t.toleranceEnd,
+            SecondaryToleranceValue = t.secondaryToleranceValue,
+            SecondaryToleranceStart = t.secondaryToleranceStart,
+            SecondaryToleranceEnd   = t.secondaryToleranceEnd
+        FROM dbo.CalibrationReportRevision AS rv
+        CROSS APPLY OPENJSON(rv.BeforeCycleTolerances)
+            WITH (cycleUid                UNIQUEIDENTIFIER '$.cycleUid',
+                  toleranceValue          DECIMAL(18,6)    '$.toleranceValue',
+                  toleranceStart          DECIMAL(18,6)    '$.toleranceStart',
+                  toleranceEnd            DECIMAL(18,6)    '$.toleranceEnd',
+                  secondaryToleranceValue DECIMAL(18,6)    '$.secondaryToleranceValue',
+                  secondaryToleranceStart DECIMAL(18,6)    '$.secondaryToleranceStart',
+                  secondaryToleranceEnd   DECIMAL(18,6)    '$.secondaryToleranceEnd') AS t
+        INNER JOIN dbo.CalibrationCycles AS c
+            ON c.CycleUid = t.cycleUid AND c.OrderDetailsItemId = rv.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open'
+          AND rv.BeforeCycleTolerances IS NOT NULL;
+
+        /* and the sensor table's rows: their serial follows the device's (MBA-855) and the table saves
+           tolerance, serial and report number per row - left corrected, the next save of the table would
+           write the new serial back to the report (review of PR #134, round 2) */
+        UPDATE p
+        SET Tolerance       = t.tolerance,
+            SerialNumber    = t.serialNumber,
+            MbaReportNumber = t.mbaReportNumber,
+            UpdatedDate     = GETDATE(),
+            UpdateUserID    = @MbaUserId
+        FROM dbo.CalibrationReportRevision AS rv
+        CROSS APPLY OPENJSON(rv.BeforePointValues)
+            WITH (pointId         INT           '$.pointId',
+                  tolerance       DECIMAL(18,6) '$.tolerance',
+                  serialNumber    NVARCHAR(100) '$.serialNumber',
+                  mbaReportNumber NVARCHAR(100) '$.mbaReportNumber') AS t
+        INNER JOIN dbo.MeasurmentPointsToOrderDetailsItems AS p
+            ON p.MeasurmentPointsToOrderDetailsItemId = t.pointId AND p.OrderDetailsItemId = rv.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open'
+          AND rv.BeforePointValues IS NOT NULL;
+
+        UPDATE dbo.CalibrationReportRevision
+        SET Status = N'Cancelled', ClosedDate = SYSUTCDATETIME()
+        WHERE CustomerPortalRequestId = @CustomerPortalRequestId
+          AND Status = N'Open';
+    END
 
     UPDATE dbo.CustomerPortalRequest
     SET Status           = @Status,

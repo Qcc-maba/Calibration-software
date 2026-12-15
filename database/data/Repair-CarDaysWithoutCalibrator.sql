@@ -22,6 +22,11 @@
     @LoggedInUserEmail is recorded as UpdateUserID / CreatedByUserId on the rows written.
 */
 SET NOCOUNT ON;
+
+/* RETIRED 2026-12-15 (MBA-1046, CS PR #136). Applied on STAGE 2026-12-03 and PROD 2026-12-09. Since
+   PR #136 a car-day emptied by the coordinator is kept on purpose (decision 39001), so filling every
+   car-day that has nobody on it would undo that choice. Kept for history; it refuses to run. */
+THROW 51000, 'Repair-CarDaysWithoutCalibrator.sql is retired (MBA-1046, 2026-12-15): emptied car-days are kept on purpose.', 1;
 SET XACT_ABORT OFF;   /* the procedure sets its own XACT_ABORT */
 
 DECLARE @Apply BIT = 0;
