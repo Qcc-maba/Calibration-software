@@ -84,7 +84,7 @@ namespace Maba.VCT.Core.Tests
                 b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
                 var setup = Setup("21-337", ("31-98", "11", "Celsius"));
                 if (carried) setup["carried"] = true;
-                b.ApplyEvent(3, "LoggerSetup", setup, new JValue(T0.AddMinutes(5).ToString("yyyy-MM-dd'T'HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "+02:00"));
+                b.ApplyEvent(3, "LoggerSetup", setup, new JValue(new DateTimeOffset(DateTime.SpecifyKind(T0.AddMinutes(5), DateTimeKind.Local)).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", System.Globalization.CultureInfo.InvariantCulture)));
                 b.ApplyEvent(4, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((11, "31-98")) });
 
                 Assert.IsTrue(b.TryBuildSample(Row(6, 0, T0, 1, null, 22.1), Israel, null, out var scan));
