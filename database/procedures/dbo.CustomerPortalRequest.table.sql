@@ -115,3 +115,50 @@ BEGIN
         ON dbo.CustomerPortalRequestItem (CustomerPortalRequestId);
 END
 GO
+
+/*
+    2026-12-15 - MBA-1030: the Operations decision on a report update request.
+
+    A report update is charged or not depending on whose mistake it was: "Lab-caused" updates are
+    free, "Customer-caused" ones are billed. Operations records that choice once per request
+    (dbo.DecideReportUpdateRequest); the decision and who made it stay on the request, and every
+    step is also written to dbo.CustomerPortalRequestEvent.
+
+        UpdateCause       'Lab' | 'Customer', NULL until decided. Only ReportUpdate requests carry it.
+        IsBillable        derived from UpdateCause so the two can never disagree, and 0 once the
+                          request is Rejected or Cancelled - nothing was reissued (review of PR #132).
+                          Nothing charges anything yet: what "billed per the price list" means is
+                          open (Jira 38959).
+        DecidedByUserId   dbo.Users.ID of the decider, DecidedDate when (UTC).
+
+    CustomerPortalRequestItem.AssignedCalibratorId is the calibrator who reissues that report:
+    the report's original calibrator unless Operations chose someone else.
+
+    Replayable: each block runs only when its column is missing, so this file can be rerun on a
+    database that already has the table.
+*/
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'UpdateCause') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD UpdateCause NVARCHAR(20) NULL
+        CONSTRAINT CK_CustomerPortalRequest_UpdateCause CHECK (UpdateCause IN (N'Lab', N'Customer'));
+GO
+/* the first definition (UpdateCause only) is replaced where it was already deployed */
+IF EXISTS (SELECT 1 FROM sys.computed_columns
+           WHERE object_id = OBJECT_ID('dbo.CustomerPortalRequest') AND name = N'IsBillable'
+             AND definition NOT LIKE N'%Cancelled%')
+    ALTER TABLE dbo.CustomerPortalRequest DROP COLUMN IsBillable;
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'IsBillable') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD IsBillable AS
+        (CAST(CASE WHEN Status IN (N'Rejected', N'Cancelled') THEN 0
+                   WHEN UpdateCause = N'Customer' THEN 1
+                   WHEN UpdateCause = N'Lab' THEN 0 END AS BIT));
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'DecidedByUserId') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD DecidedByUserId INT NULL;
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'DecidedDate') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD DecidedDate DATETIME2(3) NULL;
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequestItem', 'AssignedCalibratorId') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequestItem ADD AssignedCalibratorId INT NULL;
+GO
