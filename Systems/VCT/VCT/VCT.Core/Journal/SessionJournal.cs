@@ -102,6 +102,13 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         private SessionState _carry;
 
+        /// <summary>
+        /// MBA-1012 6c (review of #133): the browser event ids of the session a rule just closed, with its id: a retry
+        /// of one whose answer was lost (the ReportSent that closed it) is answered from there, not saved again.
+        /// </summary>
+        private string _lastClosedId;
+        private Dictionary<string, long> _lastClosedEvents;
+
         /// <summary>MBA-1012 6c: when the open session last had a scan (or opened, or was resumed): the idle rule's clock.</summary>
         private DateTimeOffset _lastScanAt;
 
@@ -368,9 +375,21 @@ namespace Maba.VCT.Core.Journal
             CloseFiles();
             Libs.Trace.Tracer.Info("[Journal] session {0} closed ({1}) at seq {2}; samples to seq {3}, confirmed to {4}",
                 _state.SessionId, reason, _state.LastSeq, _state.LastSampleSeq, _state.ConfirmedUpTo);
+            if (carryLoggers)
+            {
+                _lastClosedId = _state.SessionId;
+                _lastClosedEvents = new Dictionary<string, long>(_state.BrowserEvents, StringComparer.Ordinal);
+            }
             _carry = carryLoggers ? _state : null;
             _state = null;
             _sessionDir = null;
+            if (carryLoggers)
+            {
+                // review of #133: the next session opens now, with the loggers, so there is no moment without one -
+                // a logger's state read, a scan or a setup written while none was open would be lost or wrong.
+                // When it cannot open now, the next record opens it and the carry is written then.
+                EnsureSession(reason == "idle" ? "after idle" : "after " + reason);
+            }
         }
 
         /// <summary>
@@ -404,6 +423,11 @@ namespace Maba.VCT.Core.Journal
                 var data = (JObject)clock.Value.DeepClone();
                 data["newEpoch"] = true;
                 data["carried"] = true;
+                // review of #133: a scan read back again (an unacknowledged clear) is still told from a new one
+                if (from.LastLoggerTime.TryGetValue(clock.Key, out var lastLogger))
+                {
+                    data["lastLoggerTime"] = lastLogger.ToString(TimeFormat, CultureInfo.InvariantCulture);
+                }
                 AppendEventLocked("ClockOffset", data);
             }
             foreach (var certificate in from.Certificates.OrderBy(c => c.Key, StringComparer.OrdinalIgnoreCase))
@@ -440,6 +464,9 @@ namespace Maba.VCT.Core.Journal
             lock (_lock)
             {
                 if (_state == null || _state.Closed) return false;
+                // review of #133: a session with no scan (one just opened with carried loggers) is left open - closing
+                // it would only open another empty one
+                if (_state.LastSampleSeq == 0) return false;
                 if (_clock.Now - _lastScanAt < IdleClose) return false;
                 CloseSessionLocked("idle", carryLoggers: true);
                 return true;
@@ -529,6 +556,17 @@ namespace Maba.VCT.Core.Journal
         {
             seq = 0;
             sessionId = null;
+            lock (_lock)
+            {
+                // review of #133: the retry of an event the session a rule just closed holds (its answer was lost)
+                if (_lastClosedEvents != null && _lastClosedEvents.TryGetValue(eventId, out var closedSeq)
+                    && (_state == null || !_state.BrowserEvents.ContainsKey(eventId)))
+                {
+                    seq = closedSeq;
+                    sessionId = _lastClosedId;
+                    return BrowserEventResult.AlreadySaved;
+                }
+            }
             if (EnsureSession("browser event") == null) return BrowserEventResult.NoSession;
 
             lock (_lock)
@@ -554,8 +592,10 @@ namespace Maba.VCT.Core.Journal
                 {
                     ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"]);
                 }
-                // MBA-1012 6c (Jira 38973): the last report of the session's devices ends it; the loggers go on
-                if (string.Equals(type, "ReportSent", StringComparison.Ordinal) && _state.AllCycleDevicesSent)
+                // MBA-1012 6c (Jira 38973): the last report of the session's devices ends it, and so does deleting the last
+                // cycle not sent yet (review of #133); the loggers go on
+                if ((string.Equals(type, "ReportSent", StringComparison.Ordinal) || string.Equals(type, "CycleDeleted", StringComparison.Ordinal))
+                    && _state.AllCycleDevicesSent)
                 {
                     CloseSessionLocked("reports sent", carryLoggers: true);
                 }
@@ -1278,11 +1318,16 @@ namespace Maba.VCT.Core.Journal
         private void WriteSnapshot()
         {
             if (_state == null || _sessionDir == null) return;
-            var path = Path.Combine(_sessionDir, SnapshotFile);
+            WriteSnapshotTo(_state, _sessionDir);
+        }
+
+        private static void WriteSnapshotTo(SessionState state, string dir)
+        {
+            var path = Path.Combine(dir, SnapshotFile);
             var temp = path + ".tmp";
             try
             {
-                var bytes = Encoding.UTF8.GetBytes(_state.ToSnapshot().ToString(Formatting.Indented));
+                var bytes = Encoding.UTF8.GetBytes(state.ToSnapshot().ToString(Formatting.Indented));
                 using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     fs.Write(bytes, 0, bytes.Length);
@@ -1318,8 +1363,53 @@ namespace Maba.VCT.Core.Journal
             {
                 if (_sessionDir != null && string.Equals(Path.GetFullPath(_sessionDir), Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase)) return null;
             }
+            return ClosedSnapshot(dir) != null ? dir : null;
+        }
+
+        /// <summary>Folder → length of its events file when it was last found not closed, so it is not read again until it grows.</summary>
+        private readonly Dictionary<string, long> _notClosed = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The snapshot of a closed session folder, or null when the folder is not a closed session. Review of #133: the
+        /// snapshot is only a convenience - a write that failed at close, or a crash between the close's two writes,
+        /// leaves it saying open or without closedAt - so a snapshot that is not a complete closed one is rebuilt from
+        /// events.jsonl (and written again). Never for the open session.
+        /// </summary>
+        private JObject ClosedSnapshot(string dir)
+        {
             var snapshot = ReadJson(Path.Combine(dir, SnapshotFile));
-            return snapshot != null && string.Equals((string)snapshot["state"], "closed", StringComparison.Ordinal) ? dir : null;
+            if (snapshot != null && string.Equals((string)snapshot["state"], "closed", StringComparison.Ordinal)
+                && snapshot["closedAt"]?.Type == JTokenType.String && snapshot["lastSampleSeq"] != null)
+            {
+                return snapshot;
+            }
+            var events = Path.Combine(dir, EventsFile);
+            long length;
+            try { length = File.Exists(events) ? new FileInfo(events).Length : -1; } catch { length = -1; }
+            if (length < 0) return null;
+            lock (_lock)
+            {
+                if (_sessionDir != null && string.Equals(Path.GetFullPath(_sessionDir), Path.GetFullPath(dir), StringComparison.OrdinalIgnoreCase)) return null;
+                if (_notClosed.TryGetValue(dir, out var known) && known == length) return null;
+            }
+            SessionState state;
+            try
+            {
+                state = Recover(dir);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] {0} not read to repair its snapshot: {1}", dir, ex.Message);
+                return null;
+            }
+            if (state == null || !state.Closed)
+            {
+                lock (_lock) { _notClosed[dir] = length; }
+                return null;
+            }
+            WriteSnapshotTo(state, dir);
+            Libs.Trace.Tracer.Info("[Journal] session {0}: snapshot rebuilt from its events (closed {1})", state.SessionId, state.ClosedAt);
+            return state.ToSnapshot();
         }
 
         private static JObject ReadJson(string path)
@@ -1360,8 +1450,8 @@ namespace Maba.VCT.Core.Journal
             foreach (var dir in Directory.GetDirectories(Root).OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal))
             {
                 if (open != null && string.Equals(Path.GetFullPath(dir), open, StringComparison.OrdinalIgnoreCase)) continue;
-                var snapshot = ReadJson(Path.Combine(dir, SnapshotFile));
-                if (snapshot == null || !string.Equals((string)snapshot["state"], "closed", StringComparison.Ordinal)) continue;
+                var snapshot = ClosedSnapshot(dir);
+                if (snapshot == null) continue;
                 result.Add(new JObject
                 {
                     ["session"] = Path.GetFileName(dir),

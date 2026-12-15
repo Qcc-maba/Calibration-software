@@ -105,7 +105,10 @@ namespace Maba.VCT.Core.Journal
                 {
                     var uid = data?["cycleUid"]?.Type == JTokenType.String ? (string)data["cycleUid"] : null;
                     var device = data?["orderDetailsItemId"]?.Type == JTokenType.Integer ? (long?)data["orderDetailsItemId"] : null;
-                    if (!string.IsNullOrEmpty(uid) && device.HasValue) CycleDevices[uid] = device.Value;
+                    if (string.IsNullOrEmpty(uid) || !device.HasValue) break;
+                    // review of #133: a new cycle after the device's report means it is calibrated again - not sent
+                    if (!CycleDevices.ContainsKey(uid)) SentDevices.Remove(device.Value);
+                    CycleDevices[uid] = device.Value;
                     break;
                 }
 
@@ -166,6 +169,14 @@ namespace Maba.VCT.Core.Journal
                         CurrentEpoch[r] = seq;
                         LastLoggerTime.Remove(r);
                     }
+                    // MBA-1012 6c (review of #133): carried into a new session, the clock was not set again, so the
+                    // newest logger time journaled still tells a scan read back a second time
+                    if ((bool?)data["carried"] == true && data["lastLoggerTime"]?.Type == JTokenType.String
+                        && DateTime.TryParseExact((string)data["lastLoggerTime"], SessionJournal.TimeFormat,
+                            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var lastLogger))
+                    {
+                        LastLoggerTime[r] = lastLogger;
+                    }
                     break;
                 }
 
@@ -191,6 +202,8 @@ namespace Maba.VCT.Core.Journal
                     if (string.IsNullOrWhiteSpace(loggerId)) break;
                     Setup.Remove(loggerId.Trim());
                     RemovedLoggers.Add(loggerId.Trim());
+                    // review of #133: carried, it says the session was set up (every logger removed), not "never set up"
+                    if ((bool?)data["carried"] == true) HasSetup = true;
                     break;
                 }
 

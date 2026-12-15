@@ -570,7 +570,6 @@ namespace Maba.VCT.Core
                     cache = new ClosedSamplesBuilder { Session = sessionId, Builder = builder };
                     _closedSamples = cache;
                 }
-                if (fromSeq != cache.NextSeq) cache.LastUtc.Clear();
             }
 
             var rows = journal.ReadClosedSessionSamples(sessionId, fromSeq, limit, MaxSamplesAnswerChars, out var more, out var lastSeq, out var damaged);
@@ -578,12 +577,22 @@ namespace Maba.VCT.Core
             var skipped = new List<long>();
             lock (_closedSamplesLock)
             {
+                // this request's own history: the cached one only when the page follows the last served
+                var lastUtc = fromSeq == cache.NextSeq
+                    ? new Dictionary<string, DateTime>(cache.LastUtc, StringComparer.Ordinal)
+                    : new Dictionary<string, DateTime>(StringComparer.Ordinal);
+                if (fromSeq != cache.NextSeq && fromSeq > 0 && rows.Any(r => Journal.JournalReadingBuilder.IsAmbiguousPcTimed(r, StationZone)))
+                {
+                    // review of #133: a PC-timed scan in the hour that repeats needs the scans before it, as the open
+                    // session's WarmSampleHistory does - the rows up to this page are built first (only then)
+                    WarmClosedHistory(journal, sessionId, cache.Builder, fromSeq, lastUtc);
+                }
                 foreach (var row in rows)
                 {
                     long seq = row != null && row.Count > 0 && row[0].Type == JTokenType.Integer ? (long)row[0] : -1;
                     try
                     {
-                        if (cache.Builder.TryBuildSample(row, StationZone, cache.LastUtc, out var scan)) scans.Add(scan);
+                        if (cache.Builder.TryBuildSample(row, StationZone, lastUtc, out var scan)) scans.Add(scan);
                         else skipped.Add(seq);
                     }
                     catch (Exception ex)
@@ -592,10 +601,29 @@ namespace Maba.VCT.Core
                         Libs.Trace.Tracer.Info("[Journal] closed session {0}: sample row {1} not built: {2}", sessionId, seq, ex.Message);
                     }
                 }
+                cache.LastUtc = lastUtc;
                 cache.NextSeq = lastSeq;
             }
             Reply(client, SamplesAnswer(sessionId, scans, skipped, damaged, more, lastSeq, restarted: false, closed: true));
             return true;
+        }
+
+        /// <summary>Builds a closed session's rows up to <paramref name="beforeSeq"/> into <paramref name="lastUtc"/>, a page at a time.</summary>
+        private void WarmClosedHistory(Journal.SessionJournal journal, string sessionId, Journal.JournalReadingBuilder builder,
+            long beforeSeq, Dictionary<string, DateTime> lastUtc)
+        {
+            long from = 0;
+            while (from < beforeSeq)
+            {
+                var rows = journal.ReadClosedSessionSamples(sessionId, from, MaxSamplesPerAnswer, MaxSamplesAnswerChars, out var more, out var last, out _);
+                foreach (var row in rows)
+                {
+                    if (row == null || row.Count == 0 || row[0].Type != JTokenType.Integer || (long)row[0] > beforeSeq) return;
+                    try { builder.TryBuildSample(row, StationZone, lastUtc, out _); } catch { /* counted when served */ }
+                }
+                if (!more || last <= from) return;
+                from = last;
+            }
         }
 
         /// <summary>

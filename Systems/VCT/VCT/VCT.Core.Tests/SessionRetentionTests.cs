@@ -89,7 +89,8 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual(first, j.SessionId, "device 102 has a cycle and no report yet");
 
                 Browser(j, "s2", "ReportSent", Sent(102));
-                Assert.IsNull(j.SessionId, "every device with a cycle was sent; 103 was only opened");
+                Assert.IsNotNull(j.SessionId, "the next session opens at once, with the loggers (review of #133)");
+                Assert.AreNotEqual(first, j.SessionId, "every device with a cycle was sent; 103 was only opened");
 
                 var closed = EventsOf(first).Last();
                 Assert.AreEqual("SessionClosed", (string)closed["type"]);
@@ -112,9 +113,10 @@ namespace Maba.VCT.Core.Tests
 
                 Browser(j, "c1", "CycleState", Cycle("u1", 101));
                 Browser(j, "c2", "CycleState", Cycle("u2", 102));
-                Browser(j, "d2", "CycleDeleted", new JObject { ["cycleUid"] = "u2", ["orderDetailsItemId"] = 102 });
                 Browser(j, "s1", "ReportSent", Sent(101));
-                Assert.IsNull(j.SessionId, "102's only cycle was deleted");
+                Assert.AreEqual(session, j.SessionId, "102 still has a cycle");
+                Browser(j, "d2", "CycleDeleted", new JObject { ["cycleUid"] = "u2", ["orderDetailsItemId"] = 102 });
+                Assert.AreNotEqual(session, j.SessionId, "102's only cycle was deleted: nothing is left to send (review of #133)");
             }
         }
 
@@ -128,12 +130,14 @@ namespace Maba.VCT.Core.Tests
                 j.AppendEvent("ScanStopped", new JObject { ["logger"] = r });
                 Assert.IsTrue(j.RecordScan(r, T0.AddSeconds(30), null, new double?[] { 20.1, 20.2 }, null));
                 Browser(j, "c1", "CycleState", Cycle("u1", 101));
+                var first = j.SessionId;
                 Browser(j, "s1", "ReportSent", Sent(101));
-                Assert.IsNull(j.SessionId);
 
-                _clock.Now = _clock.Now.AddMinutes(1);
-                var next = j.EnsureSession("scan");
+                var next = j.SessionId;
+                Assert.AreNotEqual(first, next, "opened at once with the loggers");
                 Assert.AreEqual(r, j.BindLogger("FLUKE,2625A", "Hydra2", "21-337"), "the same logger keeps its number");
+                Assert.IsTrue(j.IsJournaled(r, T0.AddSeconds(30)), "a scan of the closed session read back again is still known (review of #133)");
+                Assert.IsFalse(j.RecordScan(r, T0.AddSeconds(30), null, new double?[] { 20.1, 20.2 }, null));
                 Assert.IsTrue(j.RecordScan(r, T0.AddSeconds(60), null, new double?[] { 20.3, 20.4 }, null),
                     "the configuration came with it: the scan is written without a logger init");
 
@@ -169,9 +173,70 @@ namespace Maba.VCT.Core.Tests
                 _clock.Now = _clock.Now.AddHours(1);
                 var session = j.SessionId;
                 Assert.IsTrue(j.CloseIfIdle());
-                Assert.IsNull(j.SessionId);
+                Assert.AreNotEqual(session, j.SessionId);
                 Assert.AreEqual("idle", (string)EventsOf(session).Last()["data"]["reason"]);
-                Assert.IsFalse(j.CloseIfIdle(), "nothing open");
+                _clock.Now = _clock.Now.AddDays(3);
+                Assert.IsFalse(j.CloseIfIdle(), "the new session has no scan: closing it would only open another empty one");
+            }
+        }
+
+        [TestMethod]
+        public void ANewCycleAfterTheReport_MeansTheDeviceIsNotSent_AndARetriedReportSentIsAnsweredFromTheClosedSession()
+        {
+            using (var j = NewJournal())
+            {
+                StartWithLogger(j);
+                var first = j.SessionId;
+                Browser(j, "c1", "CycleState", Cycle("u1", 101));
+                Browser(j, "c2", "CycleState", Cycle("u2", 102));
+                Browser(j, "s1", "ReportSent", Sent(101));
+                Browser(j, "c1b", "CycleState", Cycle("u1", 101)); // the same cycle again: still sent
+                Browser(j, "c3", "CycleState", Cycle("u3", 101));  // calibrated again
+                Browser(j, "s2", "ReportSent", Sent(102));
+                Assert.AreEqual(first, j.SessionId, "101 has a cycle after its report");
+
+                Browser(j, "s3", "ReportSent", Sent(101));
+                Assert.AreNotEqual(first, j.SessionId);
+
+                var result = j.RecordBrowserEvent("s3", "ReportSent", Sent(101), out var seq, out var session);
+                Assert.AreEqual(SessionJournal.BrowserEventResult.AlreadySaved, result, "the answer was lost; the retry is not saved again");
+                Assert.AreEqual(first, session);
+                Assert.IsTrue(seq > 0);
+            }
+        }
+
+        [TestMethod]
+        public void EveryLoggerRemoved_IsCarriedAsSetUp_NotAsNeverSetUp()
+        {
+            using (var j = NewJournal())
+            {
+                StartWithLogger(j);
+                Browser(j, "setup", "LoggerSetup", new JObject { ["loggerId"] = "21-337", ["channels"] = "1,2", ["sensors"] = new JArray() });
+                Browser(j, "gone", "LoggerRemoved", new JObject { ["loggerId"] = "21-337" });
+                Browser(j, "c1", "CycleState", Cycle("u1", 101));
+                Browser(j, "s1", "ReportSent", Sent(101));
+
+                var setup = j.GetSetup(out _, out var hasSetup);
+                Assert.AreEqual(0, setup.Count);
+                Assert.IsTrue(hasSetup, "the page must not fall back to its own copy and bring the removed logger back");
+            }
+        }
+
+        [TestMethod]
+        public void AClosedSession_WhoseSnapshotWasNotWritten_IsRebuiltFromItsEvents()
+        {
+            using (var j = NewJournal())
+            {
+                int r = StartWithLogger(j);
+                Assert.IsTrue(j.RecordScan(r, T0.AddSeconds(30), null, new double?[] { 1, 2 }, null));
+                var session = j.SessionId;
+                j.CloseSession("test");
+                File.WriteAllText(Path.Combine(_root, session, SessionJournal.SnapshotFile), "{\"state\":\"open\"}");
+
+                var listed = j.ListClosedSessions().Single();
+                Assert.AreEqual(session, (string)listed["session"]);
+                Assert.IsNotNull((string)listed["closedAt"], "taken from the SessionClosed event");
+                Assert.IsTrue((long)listed["lastSampleSeq"] > 0);
             }
         }
 

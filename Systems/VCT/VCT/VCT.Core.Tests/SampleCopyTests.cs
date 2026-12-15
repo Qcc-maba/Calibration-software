@@ -74,6 +74,26 @@ namespace Maba.VCT.Core.Tests
         #region the scan built from a journal row
 
         [TestMethod]
+        public void Sample_ASetupCarriedIntoANewSession_LabelsTheScansMeasuredBeforeItWasWritten()
+        {
+            // MBA-1012 6c (review of #133): the carried setup is written when the session opens - after the scan that
+            // opened it was measured, and after every scan read back from the logger's memory
+            foreach (var carried in new[] { true, false })
+            {
+                var b = new JournalReadingBuilder { SessionId = "S" };
+                b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+                var setup = Setup("21-337", ("31-98", "11", "Celsius"));
+                if (carried) setup["carried"] = true;
+                b.ApplyEvent(3, "LoggerSetup", setup, new JValue(T0.AddMinutes(5).ToString("yyyy-MM-dd'T'HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture) + "+02:00"));
+                b.ApplyEvent(4, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((11, "31-98")) });
+
+                Assert.IsTrue(b.TryBuildSample(Row(6, 0, T0, 1, null, 22.1), Israel, null, out var scan));
+                if (carried) Assert.AreEqual("Celsius", scan.Channels[0].Units, "in effect from the session's start");
+                else Assert.IsNull(scan.Channels[0].Units, "a setup the browser sent later does not label a scan measured before it");
+            }
+        }
+
+        [TestMethod]
         public void Sample_KeepsEveryChannel_RawAndCorrected_WithItsFlagSensorAndUnits()
         {
             var b = new JournalReadingBuilder { SessionId = "S" };

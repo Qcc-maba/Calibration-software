@@ -162,10 +162,20 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
     - when no scan has been written for `IdleClose` (24 h; `CloseIfIdle`, run each minute by
       `ServerCore.JournalHousekeeping`).
     A device only opened in the wizard doesn't count, and a session with no cycle ends only when idle.
-  - **The loggers carry over:** a rule-based close keeps the state, and the next session starts with its loggers
-    (`WriteCarryLocked`): `LoggerBound`, `ScanConfig` renumbered from 1, `ClockOffset` as a new epoch, `CertificateLoaded`,
-    `LoggerSetup`, `LoggerRemoved` and `ScanStopped`, each `carried:true`. Without this, the scans of a logger that keeps
-    going would have no config in the new session. This happens within one run only; a restart re-inits every logger.
+  - **The loggers carry over:** a rule-based close opens the next session at once, with its loggers
+    (`WriteCarryLocked`). With no gap, no read, scan or setup can fall between the two sessions.
+    - Carried, in order: `LoggerBound`, `ScanConfig` renumbered from 1, `ClockOffset` as a new epoch with
+      `lastLoggerTime` (so a scan read back again is still a duplicate), `CertificateLoaded`, `LoggerSetup`,
+      `LoggerRemoved` (which also carries `HasSetup`) and `ScanStopped`. Each is `carried:true`.
+    - The reading builder treats a carried setup as in effect from the session's start: it has no stamp, so it counts by seq.
+    - Without the carry, the scans of a logger that keeps going would have no config in the new session. It happens
+      within one run only; a restart re-inits every logger.
+    - The idle rule skips a session with no scan, so a carried session never ends empty.
+    - A retry of a browser event saved in the session just closed (the `ReportSent` whose answer was lost) is
+      answered from that session.
+    - A new cycle uid makes its device unsent again. A `CycleDeleted` that leaves every remaining device sent ends the session too.
+  - **A snapshot that isn't a complete closed one** (state open, or no `closedAt`) is rebuilt from `events.jsonl`
+    (`ClosedSnapshot`), for any folder that isn't the open session.
   - **Closed sessions stay on disk.**
     - `{"op":"ListSessions"}` answers `{"op":"Sessions", open, sessions:[{session, closedAt, closeReason,
       lastSampleSeq, confirmedUpTo}]}`.
