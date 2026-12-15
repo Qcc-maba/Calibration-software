@@ -115,3 +115,40 @@ BEGIN
         ON dbo.CustomerPortalRequestItem (CustomerPortalRequestId);
 END
 GO
+
+/*
+    2026-12-15 - MBA-1030: the Operations decision on a report update request.
+
+    A report update is charged or not depending on whose mistake it was: "Lab-caused" updates are
+    free, "Customer-caused" ones are billed. Operations records that choice once per request
+    (dbo.DecideReportUpdateRequest); the decision and who made it stay on the request, and every
+    step is also written to dbo.CustomerPortalRequestEvent.
+
+        UpdateCause       'Lab' | 'Customer', NULL until decided. Only ReportUpdate requests carry it.
+        IsBillable        derived from UpdateCause so the two can never disagree. Nothing charges
+                          anything yet: what "billed per the price list" means is open (Jira 38959).
+        DecidedByUserId   dbo.Users.ID of the decider, DecidedDate when (UTC).
+
+    CustomerPortalRequestItem.AssignedCalibratorId is the calibrator who reissues that report:
+    the report's original calibrator unless Operations chose someone else.
+
+    Replayable: each block runs only when its column is missing, so this file can be rerun on a
+    database that already has the table.
+*/
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'UpdateCause') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD UpdateCause NVARCHAR(20) NULL
+        CONSTRAINT CK_CustomerPortalRequest_UpdateCause CHECK (UpdateCause IN (N'Lab', N'Customer'));
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'IsBillable') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD IsBillable AS
+        (CAST(CASE UpdateCause WHEN N'Customer' THEN 1 WHEN N'Lab' THEN 0 END AS BIT));
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'DecidedByUserId') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD DecidedByUserId INT NULL;
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequest', 'DecidedDate') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequest ADD DecidedDate DATETIME2(3) NULL;
+GO
+IF COL_LENGTH('dbo.CustomerPortalRequestItem', 'AssignedCalibratorId') IS NULL
+    ALTER TABLE dbo.CustomerPortalRequestItem ADD AssignedCalibratorId INT NULL;
+GO

@@ -26,6 +26,19 @@
         now "the request's customer is in dbo.GetPortalCustomerIds for this address", the same set
         dbo.GetCustomerPortalRequestList shows and dbo.CreateCustomerPortalRequest files under: a
         customer can cancel exactly the requests their list shows them.
+
+    2026-12-15 - MBA-1030: history, a row lock, and report updates move through their own steps.
+    ---------------------------------------------------------------------------------------------
+      - Every change is written to dbo.CustomerPortalRequestEvent ('StatusChanged'): the request
+        row keeps only the latest resolver, so the history was lost on the next change.
+      - The request row is read under UPDLOCK inside a transaction. Two staff members answering the
+        same request at once both passed the "not yet resolved" check and the second silently
+        overwrote the first.
+      - A ReportUpdate request is moved forward by dbo.DecideReportUpdateRequest (New ->
+        InProgress, with the lab/customer decision) and finished when its reports are reissued.
+        Setting InProgress / Approved / Done here would skip the decision that sets the price, so
+        staff may only Reject or Cancel one here (52038), and a rejection must say why (52039) -
+        the customer sees that text in their request list.
 */
 CREATE OR ALTER PROCEDURE dbo.ResolveCustomerPortalRequest
     @LoggedInUserEmail       NVARCHAR(100),
@@ -42,9 +55,13 @@ BEGIN
 
     DECLARE @Email NVARCHAR(100) = LOWER(LTRIM(RTRIM(@LoggedInUserEmail)));
 
-    DECLARE @CurrentStatus NVARCHAR(20), @OwnerCustomerId INT;
-    SELECT @CurrentStatus = r.Status, @OwnerCustomerId = r.CustomerId
-    FROM dbo.CustomerPortalRequest AS r
+    SET @ResolutionNotes = NULLIF(LTRIM(RTRIM(@ResolutionNotes)), N'');
+
+    BEGIN TRANSACTION;
+
+    DECLARE @CurrentStatus NVARCHAR(20), @OwnerCustomerId INT, @RequestType NVARCHAR(40);
+    SELECT @CurrentStatus = r.Status, @OwnerCustomerId = r.CustomerId, @RequestType = r.RequestType
+    FROM dbo.CustomerPortalRequest AS r WITH (UPDLOCK, HOLDLOCK)
     WHERE r.CustomerPortalRequestId = @CustomerPortalRequestId
       AND r.IsDeleted = 0;
 
@@ -71,6 +88,20 @@ BEGIN
         IF @CurrentStatus <> N'New'
             THROW 52016, 'MBA has already started on this request; it can no longer be cancelled.', 1;
     END
+    ELSE IF @RequestType = N'ReportUpdate'
+    BEGIN
+        IF @Status NOT IN (N'Rejected', N'Cancelled')
+            THROW 52038, 'A report update request moves on through its decision and the reissued reports; here it can only be rejected or cancelled.', 1;
+
+        IF @Status = N'Rejected' AND @ResolutionNotes IS NULL
+            THROW 52039, 'Give the reason for rejecting a report update request.', 1;
+    END
+
+    INSERT dbo.CustomerPortalRequestEvent
+        (CustomerPortalRequestId, EventType, FromStatus, ToStatus, Notes, UserId, ActorEmail)
+    VALUES
+        (@CustomerPortalRequestId, N'StatusChanged', @CurrentStatus, @Status, @ResolutionNotes,
+         @MbaUserId, @Email);
 
     UPDATE dbo.CustomerPortalRequest
     SET Status           = @Status,
@@ -79,6 +110,8 @@ BEGIN
         ResolvedDate     = IIF(@Status IN (N'Approved', N'Rejected', N'Cancelled', N'Done'),
                                SYSUTCDATETIME(), NULL)
     WHERE CustomerPortalRequestId = @CustomerPortalRequestId;
+
+    COMMIT TRANSACTION;
 
     SELECT @CustomerPortalRequestId AS customerPortalRequestId, @Status AS status;
 END
