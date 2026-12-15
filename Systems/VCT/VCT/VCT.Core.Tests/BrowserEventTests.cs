@@ -403,7 +403,7 @@ namespace Maba.VCT.Core.Tests
         /// <summary>A session that knows a 2625A and a DAQ-9600 by serial and family, with a confirmed setup for each.</summary>
         private void SessionWithTwoLoggers()
         {
-            using (var journal = new SessionJournal(_root))
+            using (var journal = new SessionJournal(_root) { DatabaseTarget = new ServerCore().CurrentDatabaseTarget() }) // 6c-2: as the restarted core
             {
                 journal.EnsureSession("test");
                 journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");

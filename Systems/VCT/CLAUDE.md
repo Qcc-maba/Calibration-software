@@ -136,7 +136,8 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   by `LastKnownLoggerId` or the session's serial (`RequestStopScanning`, which reads back first).
 - **Samples for the database (6a).** `{"op":"GetSamples","fromSeq":N,"limit":N,"session":"..."}` pages the open
   session's scans out ready to copy: `{"op":"Samples", session, scans:[{seq,logger,serial,time,utc,channels:[{ch,
-  sensor,raw,value,units,flag}]}], skipped, skippedSeqs, more, lastSeq, restarted}`.
+  sensor,raw,value,units,flag}]}], skipped, skippedSeqs, more, lastSeq, restarted, db}`. `db` (6c-2) is the database the
+  session began on, PROD / STAGE, null for a session begun before 6c-2; the page copies it only to that one.
   - `SessionJournal.ReadSamples` streams the samples file from the byte offset where the last page stopped and
     stops when the page is full: a long session is never read whole per page.
   - `JournalFeed.BuildSamples` builds them with the feed's builder, so each row gets the certificate, clock offset
@@ -178,7 +179,12 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
     (`ClosedSnapshot`), for any folder that isn't the open session.
   - **Closed sessions stay on disk.**
     - `{"op":"ListSessions"}` answers `{"op":"Sessions", open, sessions:[{session, closedAt, closeReason,
-      lastSampleSeq, confirmedUpTo}]}`.
+      lastSampleSeq, confirmedUpTo, db}]}`.
+    - **Database (6c-2):** `SessionJournal.DatabaseTarget` (set by `StartJournal` from this run's connection,
+      `StationDatabase.TargetOf`) goes into `SessionStarted.db`. A resumed session of another database - or of none,
+      begun before 6c-2 - is closed (`CloseIfOtherDatabaseLocked`, both resume paths). `StationDatabase.Apply` (first
+      thing in the ComServer's `Main`) re-points `REMOTE_DATABASE_URL` at `REMOTE_DATABASE_URL_STAGE` when
+      `MABA_DB_TARGET=STAGE` - read from the machine environment when running as a service - on a test build.
     - `GetSamples` naming a closed session serves it with `closed:true` (its own builder, loaded once; every time
       is final).
     - `{"op":"ConfirmSamples", session, upToSeq}` stores how far it is copied in `confirmed.json`, which never goes

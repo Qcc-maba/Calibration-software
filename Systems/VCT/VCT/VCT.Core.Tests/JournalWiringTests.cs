@@ -625,7 +625,7 @@ namespace Maba.VCT.Core.Tests
         public void ServerCoreStop_ReleasesTheSessionFiles_SoAStartCanReopenThem()
         {
             string id;
-            using (var first = new SessionJournal(_root))
+            using (var first = new SessionJournal(_root) { DatabaseTarget = new ServerCore().CurrentDatabaseTarget() }) // 6c-2: the database the core will run on
             {
                 id = first.EnsureSession("before restart");
             }
@@ -722,7 +722,7 @@ namespace Maba.VCT.Core.Tests
         public void StartJournal_ReopensTheOpenSession_AndPutsItOnTheBus()
         {
             string id;
-            using (var first = new SessionJournal(_root))
+            using (var first = new SessionJournal(_root) { DatabaseTarget = new ServerCore().CurrentDatabaseTarget() }) // 6c-2: the database the core will run on
             {
                 id = first.EnsureSession("before restart");
             }

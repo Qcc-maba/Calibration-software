@@ -934,10 +934,33 @@ namespace Maba.VCT.Core
         /// </summary>
         internal Journal.SessionJournal StartJournal(string root)
         {
+            return StartJournal(root, CurrentDatabaseTarget());
+        }
+
+        /// <summary>
+        /// MBA-1012 6c-2: PROD / STAGE of the connection this run uses (after StationDatabase.Apply), else null.
+        /// </summary>
+        internal string CurrentDatabaseTarget()
+        {
+            try
+            {
+                var settings = System.Configuration.ConfigurationManager.ConnectionStrings;
+                var name = ResolveDbSectionName(CurrentServerSettings?.GeneralDBName, settings);
+                return name == null ? null : Journal.StationDatabase.TargetOf(settings[name]?.ConnectionString);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] database of this run not known: {0}", ex.Message);
+                return null;
+            }
+        }
+
+        internal Journal.SessionJournal StartJournal(string root, string databaseTarget)
+        {
             DisposeJournal();
             try
             {
-                var journal = new Journal.SessionJournal(root);
+                var journal = new Journal.SessionJournal(root) { DatabaseTarget = databaseTarget };
                 journal.StorageProblem += (kind, message) =>
                 {
                     Console.WriteLine("[Journal] " + message);
