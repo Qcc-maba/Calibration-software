@@ -17,7 +17,8 @@ GO
 
     Dates are UTC (the table's SYSUTCDATETIME defaults); the app converts for display.
 
-    @Status / @RequestType are optional filters. Readable by any active MBA user (not a Customer
+    @Status / @RequestType / @CustomerPortalRequestId are optional filters (the last one serves the
+    request dialog). Readable by any active MBA user (not a Customer
     role): customer support answers the phone about these too. Deciding is limited separately, in
     dbo.DecideReportUpdateRequest.
 
@@ -26,7 +27,8 @@ GO
 CREATE OR ALTER PROCEDURE dbo.GetStaffPortalRequestList
     @LoggedInUserEmail NVARCHAR(100),
     @Status            NVARCHAR(20) = NULL,
-    @RequestType       NVARCHAR(40) = NULL
+    @RequestType       NVARCHAR(40) = NULL,
+    @CustomerPortalRequestId BIGINT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -73,6 +75,7 @@ BEGIN
     WHERE r.IsDeleted = 0
       AND (@Status      IS NULL OR r.Status      = @Status)
       AND (@RequestType IS NULL OR r.RequestType = @RequestType)
+      AND (@CustomerPortalRequestId IS NULL OR r.CustomerPortalRequestId = @CustomerPortalRequestId)
     ORDER BY r.CreatedDate DESC, r.CustomerPortalRequestId DESC;
 END
 GO

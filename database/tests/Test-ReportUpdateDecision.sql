@@ -508,7 +508,7 @@ CREATE TABLE #L (id BIGINT, requestType NVARCHAR(40), status NVARCHAR(20), custo
                  updateCause NVARCHAR(20), isBillable BIT, decidedByName NVARCHAR(400), decidedDate DATETIME2,
                  resolvedDate DATETIME2, resolutionNotes NVARCHAR(1000));
 DROP TABLE IF EXISTS #I;
-CREATE TABLE #I (id BIGINT, orderDetailsItemId INT, orderDetailId INT, orderWorkPlanId INT, orderNumber NVARCHAR(100),
+CREATE TABLE #I (id BIGINT, customerPortalRequestId BIGINT, requestType NVARCHAR(40), orderDetailsItemId INT, orderDetailId INT, orderWorkPlanId INT, orderNumber NVARCHAR(100),
                  mbaReportNumber NVARCHAR(100), serialNumber NVARCHAR(200), deviceDescription NVARCHAR(400),
                  calibrationDate DATETIME2, originalCalibratorId INT, originalCalibratorName NVARCHAR(400),
                  isOriginalCalibratorActive BIT, assignedCalibratorId INT, assignedCalibratorName NVARCHAR(400));
@@ -555,6 +555,18 @@ BEGIN TRY
     FROM #I;
     INSERT @Out SELECT N'4 read', N'4b items: the report, original and assigned calibrator', N'1/1', @S,
            IIF(@S = N'1/1', N'PASS', N'FAIL');
+
+    SELECT @ReqItem = MIN(id) FROM #I;
+    TRUNCATE TABLE #I;
+    INSERT #I EXEC dbo.GetStaffPortalRequestItems @LoggedInUserEmail = @Calibrator, @CustomerPortalRequestItemId = @ReqItem;
+    SELECT @S = CONCAT(COUNT(*), N'/', MAX(IIF(customerPortalRequestId = @Req AND requestType = N'ReportUpdate', 1, 0))) FROM #I;
+    INSERT @Out SELECT N'4 read', N'4b one item by its own id, with its request', N'1/1', @S,
+           IIF(@S = N'1/1', N'PASS', N'FAIL');
+
+    TRUNCATE TABLE #L;
+    INSERT #L EXEC dbo.GetStaffPortalRequestList @LoggedInUserEmail = @Calibrator, @CustomerPortalRequestId = @Req;
+    SELECT @S = CONCAT(COUNT(*), N'/', MAX(IIF(id = @Req, 1, 0))) FROM #L;
+    INSERT @Out SELECT N'4 read', N'4b list filtered to one request', N'1/1', @S, IIF(@S = N'1/1', N'PASS', N'FAIL');
 
     TRUNCATE TABLE #H;
     INSERT #H EXEC dbo.GetPortalRequestHistory @LoggedInUserEmail = @Calibrator, @CustomerPortalRequestId = @Req;

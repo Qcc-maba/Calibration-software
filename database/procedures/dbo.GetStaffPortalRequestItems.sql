@@ -12,13 +12,19 @@ GO
     report). isOriginalCalibratorActive tells the dialog when Operations must choose someone else
     before deciding (dbo.DecideReportUpdateRequest refuses with 52034 otherwise).
 
+    Called with @CustomerPortalRequestId (every item of a request) or @CustomerPortalRequestItemId
+    (one item - the calibrator's /report-update/<item> link); one of them is required (52041).
+    customerPortalRequestId and requestType are returned so the link can tell which request it is.
+
     OrderDetailsItemId alone is not unique (database/CLAUDE.md), so the live row is taken.
 
     52040  the caller is not an active MBA user
+    52041  neither a request nor an item was named
 */
 CREATE OR ALTER PROCEDURE dbo.GetStaffPortalRequestItems
     @LoggedInUserEmail       NVARCHAR(100),
-    @CustomerPortalRequestId BIGINT
+    @CustomerPortalRequestId     BIGINT = NULL,
+    @CustomerPortalRequestItemId BIGINT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -31,8 +37,13 @@ BEGIN
                      AND ur.UserRoleName <> N'Customer')
         THROW 52040, 'Only active MBA staff may read customer requests.', 1;
 
+    IF @CustomerPortalRequestId IS NULL AND @CustomerPortalRequestItemId IS NULL
+        THROW 52041, 'Name a request or a request item.', 1;
+
     SELECT
          i.CustomerPortalRequestItemId                                AS id
+        ,i.CustomerPortalRequestId                                    AS customerPortalRequestId
+        ,req.RequestType                                              AS requestType
         ,i.OrderDetailsItemId                                         AS orderDetailsItemId
         ,it.OrderDetailId                                             AS orderDetailId
         ,od.OrderWorkPlanId                                           AS orderWorkPlanId
@@ -47,6 +58,8 @@ BEGIN
         ,i.AssignedCalibratorId                                       AS assignedCalibratorId
         ,LTRIM(CONCAT(asg.FirstName, N' ', asg.LastName))             AS assignedCalibratorName
     FROM dbo.CustomerPortalRequestItem AS i
+    INNER JOIN dbo.CustomerPortalRequest AS req
+        ON req.CustomerPortalRequestId = i.CustomerPortalRequestId AND req.IsDeleted = 0
     OUTER APPLY
     (
         SELECT TOP (1) x.OrderDetailId, x.MbaReportNumber, x.SerialNumber, x.ActualCalibrationDate,
@@ -59,7 +72,8 @@ BEGIN
     LEFT JOIN dbo.OrderWorkPlans AS wp   ON wp.OrderWorkPlanId = od.OrderWorkPlanId
     LEFT JOIN dbo.Users          AS orig ON orig.ID            = it.MainCalibratorId
     LEFT JOIN dbo.Users          AS asg  ON asg.ID             = i.AssignedCalibratorId
-    WHERE i.CustomerPortalRequestId = @CustomerPortalRequestId
+    WHERE (@CustomerPortalRequestId     IS NULL OR i.CustomerPortalRequestId     = @CustomerPortalRequestId)
+      AND (@CustomerPortalRequestItemId IS NULL OR i.CustomerPortalRequestItemId = @CustomerPortalRequestItemId)
     ORDER BY i.CustomerPortalRequestItemId;
 END
 GO
