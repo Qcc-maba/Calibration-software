@@ -155,6 +155,37 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   - `busy:true` = the feed is still reading the session's files, ask again.
   - The page copies them through `dbo.SaveCalibrationSamples` (database side:
     `database/procedures/dbo.CalibrationSamples.table.sql`).
+- **Session end and retention (6c-1, Jira 38973).**
+  - **A session closes:**
+    - once every device with a cycle in it (browser `CycleState` minus `CycleDeleted`) has a browser `ReportSent`
+      (`SessionState.AllCycleDevicesSent`, checked in `RecordBrowserEvent`), or
+    - when no scan has been written for `IdleClose` (24 h; `CloseIfIdle`, run each minute by
+      `ServerCore.JournalHousekeeping`).
+    A device only opened in the wizard doesn't count, and a session with no cycle ends only when idle.
+  - **The loggers carry over:** a rule-based close opens the next session at once, with its loggers
+    (`WriteCarryLocked`). With no gap, no read, scan or setup can fall between the two sessions.
+    - Carried, in order: `LoggerBound`, `ScanConfig` renumbered from 1, `ClockOffset` as a new epoch with
+      `lastLoggerTime` (so a scan read back again is still a duplicate), `CertificateLoaded`, `LoggerSetup`,
+      `LoggerRemoved` (which also carries `HasSetup`) and `ScanStopped`. Each is `carried:true`.
+    - The reading builder treats a carried setup as in effect from the session's start: it has no stamp, so it counts by seq.
+    - Without the carry, the scans of a logger that keeps going would have no config in the new session. It happens
+      within one run only; a restart re-inits every logger.
+    - The idle rule skips a session with no scan, so a carried session never ends empty.
+    - A retry of a browser event saved in the session just closed (the `ReportSent` whose answer was lost) is
+      answered from that session.
+    - A new cycle uid makes its device unsent again. A `CycleDeleted` that leaves every remaining device sent ends the session too.
+  - **A snapshot that isn't a complete closed one** (state open, or no `closedAt`) is rebuilt from `events.jsonl`
+    (`ClosedSnapshot`), for any folder that isn't the open session.
+  - **Closed sessions stay on disk.**
+    - `{"op":"ListSessions"}` answers `{"op":"Sessions", open, sessions:[{session, closedAt, closeReason,
+      lastSampleSeq, confirmedUpTo}]}`.
+    - `GetSamples` naming a closed session serves it with `closed:true` (its own builder, loaded once; every time
+      is final).
+    - `{"op":"ConfirmSamples", session, upToSeq}` stores how far it is copied in `confirmed.json`, which never goes
+      down. A `SamplesConfirmed` event naming a session that has closed since goes there too.
+  - **Deletion:** `DeleteRetiredSessions` (hourly, and at start) deletes a closed session once
+    `confirmedUpTo >= lastSampleSeq` and it closed at least `ClosedSessionKeep` (7 days) ago. Read `session.json` and
+    `confirmed.json` with `DateParseHandling.None`: `JObject.Parse` turns `closedAt` into a Date.
 - After a VCT restart the session decides, at the first init of each host only: a logger whose last
   scan event is `ScanStopped` is kept stopped (`HardwareDeviceHost.ResumeJournaledStop`); every other
   logger is set up and scans again on its own, without waiting for a browser. An init that goes on to

@@ -136,6 +136,9 @@ namespace Maba.VCT.Core.Journal
         {
             if (data == null) return;
             var at = StampOf(pc);
+            // MBA-1012 6c (review of #133): a setup carried into a new session was in effect before that session
+            // opened - the scan that opened it was measured earlier. Without a stamp it counts by seq, from the start.
+            if ((bool?)data["carried"] == true && (type == "LoggerSetup" || type == "LoggerRemoved")) at = null;
             switch (type)
             {
                 case "LoggerBound":

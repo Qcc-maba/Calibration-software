@@ -74,6 +74,26 @@ namespace Maba.VCT.Core.Tests
         #region the scan built from a journal row
 
         [TestMethod]
+        public void Sample_ASetupCarriedIntoANewSession_LabelsTheScansMeasuredBeforeItWasWritten()
+        {
+            // MBA-1012 6c (review of #133): the carried setup is written when the session opens - after the scan that
+            // opened it was measured, and after every scan read back from the logger's memory
+            foreach (var carried in new[] { true, false })
+            {
+                var b = new JournalReadingBuilder { SessionId = "S" };
+                b.ApplyEvent(2, "LoggerBound", new JObject { ["ref"] = 0, ["serial"] = "FLUKE,2625A", ["mabaId"] = "21-337" });
+                var setup = Setup("21-337", ("31-98", "11", "Celsius"));
+                if (carried) setup["carried"] = true;
+                b.ApplyEvent(3, "LoggerSetup", setup, new JValue(new DateTimeOffset(DateTime.SpecifyKind(T0.AddMinutes(5), DateTimeKind.Local)).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", System.Globalization.CultureInfo.InvariantCulture)));
+                b.ApplyEvent(4, "ScanConfig", new JObject { ["ver"] = 1, ["logger"] = 0, ["config"] = HydraConfig((11, "31-98")) });
+
+                Assert.IsTrue(b.TryBuildSample(Row(6, 0, T0, 1, null, 22.1), Israel, null, out var scan));
+                if (carried) Assert.AreEqual("Celsius", scan.Channels[0].Units, "in effect from the session's start");
+                else Assert.IsNull(scan.Channels[0].Units, "a setup the browser sent later does not label a scan measured before it");
+            }
+        }
+
+        [TestMethod]
         public void Sample_KeepsEveryChannel_RawAndCorrected_WithItsFlagSensorAndUnits()
         {
             var b = new JournalReadingBuilder { SessionId = "S" };
@@ -323,6 +343,44 @@ namespace Maba.VCT.Core.Tests
             {
                 journal.RecordScan(loggerRef, null, T0.AddSeconds(30 * i), new double?[] { 22.1, i % 2 == 0 ? (double?)null : 22.2 },
                     i % 2 == 0 ? new Dictionary<int, string> { [12] = "D" } : null);
+            }
+        }
+
+        [TestMethod]
+        public void ClosedSession_IsListed_ServedByName_AndConfirmed_ThroughTheOps()
+        {
+            // MBA-1012 6c: the samples of a session that closed before they were all copied are still copied
+            using (var station = Start())
+            {
+                RecordScans(station.Journal, 4);
+                var old = station.Journal.SessionId;
+                station.Journal.CloseSession("test", carryLoggers: true);
+                station.Journal.EnsureSession("scan");
+
+                station.Send("{\"op\":\"ListSessions\"}");
+                var sessions = station.LastReply("Sessions");
+                Assert.AreEqual(station.Journal.SessionId, (string)sessions["open"]);
+                var listed = sessions["sessions"].Single();
+                Assert.AreEqual(old, (string)listed["session"]);
+                Assert.AreEqual(0, (long)listed["confirmedUpTo"]);
+                long last = (long)listed["lastSampleSeq"];
+
+                var page = station.Ask("{\"op\":\"GetSamples\",\"fromSeq\":0,\"session\":\"" + old + "\"}");
+                Assert.AreEqual(old, (string)page["session"], "the closed session, not the open one");
+                Assert.IsTrue((bool)page["closed"]);
+                Assert.IsFalse((bool)page["restarted"]);
+                Assert.AreEqual(4, ((JArray)page["scans"]).Count);
+                Assert.AreEqual(last, (long)page["lastSeq"]);
+                Assert.IsNotNull(page["scans"][1]["channels"][1]["value"], "corrected with the certificate the closed session recorded");
+
+                station.Send("{\"op\":\"ConfirmSamples\",\"session\":\"" + old + "\",\"upToSeq\":" + last + "}");
+                Assert.IsTrue((bool)station.LastReply("SamplesConfirmed")["ok"]);
+                station.Send("{\"op\":\"ListSessions\"}");
+                Assert.AreEqual(last, (long)station.LastReply("Sessions")["sessions"].Single()["confirmedUpTo"]);
+
+                station.Send("{\"op\":\"GetSamples\",\"fromSeq\":5,\"session\":\"2020-01-01T00-00-00\"}");
+                var other = station.Ask("{\"op\":\"GetSamples\",\"fromSeq\":5,\"session\":\"2020-01-01T00-00-00\"}", acceptBusy: true);
+                Assert.IsTrue((bool)other["restarted"], "an unknown session still starts the open one over");
             }
         }
 

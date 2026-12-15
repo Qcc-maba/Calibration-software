@@ -953,6 +953,7 @@ namespace Maba.VCT.Core
                 // (HardwareDeviceHost.ApplyJournalOnIdentification), before any browser connects.
                 // MBA-1012 PR 3: browsers that subscribe are fed from it.
                 StartJournalFeed(journal);
+                StartJournalHousekeeping(journal);
                 return journal;
             }
             catch (Exception ex)
@@ -1416,8 +1417,44 @@ namespace Maba.VCT.Core
             DisposeJournal();
         }
 
+        /*  MBA-1012 6c: once a minute the open session is closed when no logger has scanned for 24 h, and once an hour
+            (and at start) the closed sessions whose samples are all confirmed and which closed 7 days ago are deleted. */
+        private System.Threading.Timer _journalHousekeeping;
+        private int _journalHousekeepingTicks;
+        internal static readonly TimeSpan JournalHousekeepingEvery = TimeSpan.FromMinutes(1);
+        internal const int JournalDeleteEveryTicks = 60;
+
+        private void StartJournalHousekeeping(Journal.SessionJournal journal)
+        {
+            _journalHousekeeping?.Dispose();
+            _journalHousekeepingTicks = 0;
+            _journalHousekeeping = new System.Threading.Timer(_ => JournalHousekeeping(journal), null, JournalHousekeepingEvery, JournalHousekeepingEvery);
+        }
+
+        /// <summary>One housekeeping pass (the timer's; tests call it directly).</summary>
+        internal void JournalHousekeeping(Journal.SessionJournal journal)
+        {
+            try
+            {
+                if (journal.CloseIfIdle())
+                {
+                    Libs.Trace.Tracer.Info("[Journal] session closed: no logger scanned for {0}", journal.IdleClose);
+                }
+                if (_journalHousekeepingTicks++ % JournalDeleteEveryTicks == 0)
+                {
+                    journal.DeleteRetiredSessions();
+                }
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] housekeeping failed: {0}", ex.Message);
+            }
+        }
+
         private void DisposeJournal()
         {
+            _journalHousekeeping?.Dispose();
+            _journalHousekeeping = null;
             StopJournalFeed();
             var journal = MainEventsBus.Journal;
             MainEventsBus.Journal = null;
