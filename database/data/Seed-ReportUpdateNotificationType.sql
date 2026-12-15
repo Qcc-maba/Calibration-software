@@ -57,7 +57,7 @@ BEGIN
     BEGIN TRANSACTION;
 
     INSERT dbo.Statuses (StatusCategoryId, Code, StatusDescriptionENG, StatusDescriptionHEB)
-    VALUES (@CategoryId, @ENG, @ENG, @HEB);
+    VALUES (@CategoryId, N'', @ENG, @HEB);   /* Code empty, like the rest of the category */
     SET @StatusId = SCOPE_IDENTITY();
 
     IF NOT EXISTS (SELECT 1 FROM dbo.Statuses

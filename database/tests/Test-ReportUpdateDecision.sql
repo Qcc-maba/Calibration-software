@@ -20,7 +20,7 @@
         @Calibrator an active user with role Calibrator (may not decide)
         @Item       a live report whose MainCalibratorId is an active user, @ItemCust its customer
         @Contact    an active contact of @ItemCust who can see it in the portal, and is not a user
-        @OtherCal   another active staff user, @Inactive an inactive one
+        @OtherCal   another active user who can open the wizard, @Inactive an inactive one
         @ItemNoCal  a live report with no MainCalibratorId, @NoCalCust its customer
 */
 SET NOCOUNT ON;
@@ -72,7 +72,8 @@ ORDER BY it.OrderDetailsItemId DESC;
 
 SELECT TOP (1) @OtherCal = u.ID
 FROM dbo.Users AS u INNER JOIN dbo.UserRoles AS r ON r.UserRoleId = u.UserRoleId
-WHERE u.IsActive = 1 AND r.UserRoleName <> N'Customer' AND u.ID <> ISNULL(@ItemCalId, 0)
+WHERE u.IsActive = 1 AND u.ID <> ISNULL(@ItemCalId, 0)
+  AND r.UserRoleName IN (N'Calibrator', N'TeamLeader', N'LogisticsManager', N'OperationManager', N'SuperAdmin')
 ORDER BY u.ID;
 
 SELECT TOP (1) @Inactive = u.ID FROM dbo.Users AS u WHERE u.IsActive = 0 ORDER BY u.ID;
@@ -579,6 +580,127 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;
     INSERT @Out SELECT N'4 read', N'4b readers', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
 END CATCH;
+
+/* =============================================================================================
+   Section 5 - review of PR #132
+   ============================================================================================= */
+DECLARE @NonWizard INT;
+SELECT TOP (1) @NonWizard = u.ID
+FROM dbo.Users AS u INNER JOIN dbo.UserRoles AS r ON r.UserRoleId = u.UserRoleId
+WHERE u.IsActive = 1 AND r.UserRoleName IN (N'Driver', N'Packing', N'CustomerSupport', N'Coordinator')
+ORDER BY u.ID;
+
+/* 5a a request with no reports cannot be decided */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, Reason)
+    VALUES (N'ReportUpdate', @ItemCust, @Contact, N'MBA1030T wrong serial number');
+    SET @Req = SCOPE_IDENTITY();
+    EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req, @UpdateCause = N'Lab';
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5a no reports: refused', N'52044', CAST(@Err AS NVARCHAR(10)), IIF(@Err = 52044, N'PASS', N'FAIL');
+
+/* 5b a Calibrator cannot reject */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @ItemCust, @Contact, @Item, N'MBA1030T wrong serial number');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber, SerialNumber)
+    SELECT TOP (1) @Req, x.OrderDetailsItemId, x.MbaReportNumber, x.SerialNumber FROM dbo.OrderDetailsItems AS x
+    WHERE x.OrderDetailsItemId = @Item ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC;
+    EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Calibrator, @CustomerPortalRequestId = @Req,
+        @Status = N'Rejected', @ResolutionNotes = N'MBA1030T no';
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5b a Calibrator cannot reject a report update', N'52030', CAST(@Err AS NVARCHAR(10)), IIF(@Err = 52030, N'PASS', N'FAIL');
+
+/* 5c cancelling a decided request removes the task and is no longer billable */
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @ItemCust, @Contact, @Item, N'MBA1030T wrong serial number');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber, SerialNumber)
+    SELECT TOP (1) @Req, x.OrderDetailsItemId, x.MbaReportNumber, x.SerialNumber FROM dbo.OrderDetailsItems AS x
+    WHERE x.OrderDetailsItemId = @Item ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC;
+    TRUNCATE TABLE #D;
+    INSERT #D EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req, @UpdateCause = N'Customer';
+    TRUNCATE TABLE #Res;
+    INSERT #Res EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+        @Status = N'Cancelled', @ResolutionNotes = N'MBA1030T customer withdrew by phone';
+    SELECT @ReqItem = CustomerPortalRequestItemId FROM dbo.CustomerPortalRequestItem WHERE CustomerPortalRequestId = @Req;
+    SELECT @S = CONCAT((SELECT COUNT(*) FROM dbo.CalibratorNotifications
+                        WHERE RedirectPage = CONCAT(N'/report-update/', @ReqItem) AND IsDeleted = 0), N'/',
+                       (SELECT CAST(IsBillable AS INT) FROM dbo.CustomerPortalRequest WHERE CustomerPortalRequestId = @Req));
+    INSERT @Out SELECT N'5 review', N'5c cancelled after decision: 0 live tasks, not billable', N'0/0', @S, IIF(@S = N'0/0', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'5 review', N'5c cancel after decision', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
+
+/* 5d the same report given two calibrators */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @ItemCust, @Contact, @Item, N'MBA1030T wrong serial number');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber, SerialNumber)
+    SELECT TOP (1) @Req, x.OrderDetailsItemId, x.MbaReportNumber, x.SerialNumber FROM dbo.OrderDetailsItems AS x
+    WHERE x.OrderDetailsItemId = @Item ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC;
+    SELECT @ReqItem = CustomerPortalRequestItemId FROM dbo.CustomerPortalRequestItem WHERE CustomerPortalRequestId = @Req;
+    SET @Json = CONCAT(N'[{"customerPortalRequestItemId": ', @ReqItem, N', "calibratorId": ', @OtherCal,
+                       N'}, {"customerPortalRequestItemId": ', @ReqItem, N', "calibratorId": ', @ItemCalId, N'}]');
+    EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+        @UpdateCause = N'Lab', @CalibratorAssignments = @Json;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5d one report, two calibrators: refused', N'52036', CAST(@Err AS NVARCHAR(10)), IIF(@Err = 52036, N'PASS', N'FAIL');
+
+/* 5e a user who cannot open the wizard cannot be chosen */
+IF @NonWizard IS NULL
+    INSERT @Out SELECT N'5 review', N'5e non-wizard role chosen', N'52035', N'-', N'SKIP - no driver/packing/support/coordinator user';
+ELSE
+BEGIN
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRAN;
+        INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+        VALUES (N'ReportUpdate', @ItemCust, @Contact, @Item, N'MBA1030T wrong serial number');
+        SET @Req = SCOPE_IDENTITY();
+        INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber, SerialNumber)
+        SELECT TOP (1) @Req, x.OrderDetailsItemId, x.MbaReportNumber, x.SerialNumber FROM dbo.OrderDetailsItems AS x
+        WHERE x.OrderDetailsItemId = @Item ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC;
+        SELECT @ReqItem = CustomerPortalRequestItemId FROM dbo.CustomerPortalRequestItem WHERE CustomerPortalRequestId = @Req;
+        SET @Json = CONCAT(N'[{"customerPortalRequestItemId": ', @ReqItem, N', "calibratorId": ', @NonWizard, N'}]');
+        EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+            @UpdateCause = N'Lab', @CalibratorAssignments = @Json;
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'5 review', N'5e a user who cannot open the wizard cannot be chosen', N'52035', CAST(@Err AS NVARCHAR(10)), IIF(@Err = 52035, N'PASS', N'FAIL');
+END;
 
 /* =============================================================================================
    Nothing left behind

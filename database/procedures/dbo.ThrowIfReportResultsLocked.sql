@@ -34,10 +34,11 @@ AS
 BEGIN
     SET NOCOUNT ON;
 
-    DECLARE @Locked NVARCHAR(400) =
-        (SELECT STRING_AGG(dbo.fnReportNumberWithUpdate(
+    /* NVARCHAR(MAX): a caller passing many items would otherwise hit STRING_AGG's 8,000-byte limit */
+    DECLARE @Locked NVARCHAR(MAX) =
+        (SELECT STRING_AGG(CAST(dbo.fnReportNumberWithUpdate(
                                COALESCE(NULLIF(r.BaseMbaReportNumber, N''), CAST(r.OrderDetailsItemId AS NVARCHAR(20))),
-                               r.UpdateLevel), N', ')
+                               r.UpdateLevel) AS NVARCHAR(MAX)), N', ')
          FROM dbo.CalibrationReportRevision AS r
          WHERE r.Status = N'Open'
            AND (r.OrderDetailsItemId = @OrderDetailsItemId
@@ -46,8 +47,8 @@ BEGIN
 
     IF @Locked IS NOT NULL
     BEGIN
-        DECLARE @Msg NVARCHAR(600) = CONCAT(
-            N'The calibration results are locked while the report is being updated (', @Locked,
+        DECLARE @Msg NVARCHAR(2000) = CONCAT(
+            N'The calibration results are locked while the report is being updated (', LEFT(@Locked, 1800),
             N'). Only the tolerance, serial number, expiry date and report options can change.');
         THROW 55001, @Msg, 1;
     END

@@ -1,3 +1,7 @@
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
 /*
     dbo.ResolveCustomerPortalRequest                                                    MBA-903
     ---------------------------------------------------------------------------------------------
@@ -42,6 +46,17 @@
       - Part 2: rejecting or cancelling a decided report update cancels the corrections it opened
         (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report's remarks lock back as
         it was before the decision.
+
+    Review of PR #132 (2026-12-15):
+      - Rejecting or cancelling a ReportUpdate request takes the same roles as deciding one
+        (OperationManager, TeamLeader, SuperAdmin; 52030). Other request types are unchanged.
+      - Once decided, rejecting or cancelling it also removes the calibrators' tasks
+        (ReportUpdateNotification rows linking to its items), so nobody reissues a report for a
+        request that was closed.
+      - Staff are active users without the Customer role. An inactive or Customer-role dbo.Users row
+        no longer counts as MBA staff: such an address goes through the customer rules (52014-52016).
+      - SET QUOTED_IDENTIFIER ON at the top: dbo.CustomerPortalRequest has a filtered index, and a
+        procedure stored with sqlcmd's default OFF fails its UPDATE with error 1934.
 */
 CREATE OR ALTER PROCEDURE dbo.ResolveCustomerPortalRequest
     @LoggedInUserEmail       NVARCHAR(100),
@@ -74,9 +89,14 @@ BEGIN
     IF @CurrentStatus IN (N'Approved', N'Rejected', N'Cancelled', N'Done')
         THROW 52013, 'This request has already been resolved.', 1;
 
-    DECLARE @MbaUserId INT;
-    SELECT TOP (1) @MbaUserId = u.ID FROM dbo.Users AS u
-    WHERE LOWER(LTRIM(RTRIM(u.Email))) = @Email;
+    DECLARE @MbaUserId INT, @MbaRoleName NVARCHAR(100);
+    SELECT TOP (1) @MbaUserId = u.ID, @MbaRoleName = ur.UserRoleName
+    FROM dbo.Users AS u
+    INNER JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+    WHERE LOWER(LTRIM(RTRIM(u.Email))) = @Email
+      AND u.IsActive = 1
+      AND ur.UserRoleName <> N'Customer'
+    ORDER BY u.ID;
 
     IF @MbaUserId IS NULL
     BEGIN
@@ -93,12 +113,27 @@ BEGIN
     END
     ELSE IF @RequestType = N'ReportUpdate'
     BEGIN
+        IF @MbaRoleName NOT IN (N'OperationManager', N'TeamLeader', N'SuperAdmin')
+            THROW 52030, 'Only an active Operation Manager, Team Leader or Super Admin may reject or cancel a report update request.', 1;
+
         IF @Status NOT IN (N'Rejected', N'Cancelled')
             THROW 52038, 'A report update request moves on through its decision and the reissued reports; here it can only be rejected or cancelled.', 1;
 
         IF @Status = N'Rejected' AND @ResolutionNotes IS NULL
             THROW 52039, 'Give the reason for rejecting a report update request.', 1;
     END
+
+    /* a decided report update: its calibrators' tasks go with it */
+    IF @RequestType = N'ReportUpdate' AND @Status IN (N'Rejected', N'Cancelled') AND @CurrentStatus = N'InProgress'
+        UPDATE n
+        SET IsDeleted = 1, UpdatedDate = GETDATE(), UpdateUserID = @MbaUserId
+        FROM dbo.CalibratorNotifications AS n
+        INNER JOIN dbo.Statuses AS s ON s.StatusId = n.NotificationTypeId
+        INNER JOIN dbo.CustomerPortalRequestItem AS i
+            ON n.RedirectPage = CONCAT(N'/report-update/', i.CustomerPortalRequestItemId)
+        WHERE s.StatusDescriptionENG = N'ReportUpdateNotification'
+          AND i.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND n.IsDeleted = 0;
 
     INSERT dbo.CustomerPortalRequestEvent
         (CustomerPortalRequestId, EventType, FromStatus, ToStatus, Notes, UserId, ActorEmail)
