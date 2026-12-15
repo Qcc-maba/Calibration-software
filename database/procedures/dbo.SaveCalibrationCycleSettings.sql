@@ -45,6 +45,9 @@
 
     One result row: Outcome (WouldSave | Saved | NoChange), OrderDetailsItemId,
     CalibrationCycleStartDate and the fifteen values as they are (or would be) saved.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a change to anything but ToleranceValue / Start / End while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE dbo.SaveCalibrationCycleSettings
     @UserEmail                 NVARCHAR(255),
@@ -157,6 +160,28 @@ BEGIN
                                  @ControllerModel COLLATE Latin1_General_100_BIN2,
                                  @CalculationResolution)
              THEN 1 ELSE 0 END;
+
+    /* MBA-1030: while the report is being updated only the tolerance (ToleranceValue / Start / End)
+       may change; resolution, uncertainty, thresholds, display and controller are part of the
+       calibration results and stay as they were. */
+    IF @Apply = 1 AND @NoChange = 0
+       AND EXISTS (SELECT 1 FROM dbo.CalibrationReportRevision
+                   WHERE OrderDetailsItemId = @OrderDetailsItemId AND Status = N'Open')
+       AND NOT EXISTS (SELECT Resolution, Uncertainty, StabilityThreshold, UniformityThreshold,
+                              DisplayValue, DisplayResolution, IsDisplayEnabled, IsTargetValueEnabled,
+                              ControllerTypeStatusId,
+                              ControllerManufacturer COLLATE Latin1_General_100_BIN2,
+                              ControllerModel COLLATE Latin1_General_100_BIN2,
+                              CalculationResolution
+                       FROM @Old
+                       INTERSECT
+                       SELECT @Resolution, @Uncertainty, @StabilityThreshold, @UniformityThreshold,
+                              @DisplayValue, @DisplayResolution, @IsDisplayEnabled, @IsTargetValueEnabled,
+                              @ControllerTypeStatusId,
+                              @ControllerManufacturer COLLATE Latin1_General_100_BIN2,
+                              @ControllerModel COLLATE Latin1_General_100_BIN2,
+                              @CalculationResolution)
+        EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
     IF @Apply = 1 AND @NoChange = 0
         UPDATE dbo.CalibrationCycles

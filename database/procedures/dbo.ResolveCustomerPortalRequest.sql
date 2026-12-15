@@ -39,6 +39,9 @@
         Setting InProgress / Approved / Done here would skip the decision that sets the price, so
         staff may only Reject or Cancel one here (52038), and a rejection must say why (52039) -
         the customer sees that text in their request list.
+      - Part 2: rejecting or cancelling a decided report update cancels the corrections it opened
+        (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report's remarks lock back as
+        it was before the decision.
 */
 CREATE OR ALTER PROCEDURE dbo.ResolveCustomerPortalRequest
     @LoggedInUserEmail       NVARCHAR(100),
@@ -102,6 +105,23 @@ BEGIN
     VALUES
         (@CustomerPortalRequestId, N'StatusChanged', @CurrentStatus, @Status, @ResolutionNotes,
          @MbaUserId, @Email);
+
+    IF @RequestType = N'ReportUpdate' AND @Status IN (N'Rejected', N'Cancelled')
+    BEGIN
+        UPDATE x
+        SET RemarksLockedDate = rv.BeforeRemarksLockedDate
+        FROM dbo.OrderDetailsItems AS x
+        INNER JOIN dbo.CalibrationReportRevision AS rv
+            ON rv.OrderDetailId = x.OrderDetailId AND rv.OrderDetailsItemId = x.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open'
+          AND rv.BeforeRemarksLockedDate IS NOT NULL;
+
+        UPDATE dbo.CalibrationReportRevision
+        SET Status = N'Cancelled', ClosedDate = SYSUTCDATETIME()
+        WHERE CustomerPortalRequestId = @CustomerPortalRequestId
+          AND Status = N'Open';
+    END
 
     UPDATE dbo.CustomerPortalRequest
     SET Status           = @Status,

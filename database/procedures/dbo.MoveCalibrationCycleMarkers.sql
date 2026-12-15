@@ -24,6 +24,9 @@ GO
     dry run there would drop the markers silently.
 
     Nothing to move, or the same time on both sides, writes nothing. One row: Moved.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) moving markers while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE dbo.MoveCalibrationCycleMarkers
     @LoggedInUserEmail  NVARCHAR(255),
@@ -34,6 +37,8 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
+    /* MBA-1030: the results of a report under correction are locked */
+    EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
     DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY ID);
     DECLARE @Moved INT = 0;

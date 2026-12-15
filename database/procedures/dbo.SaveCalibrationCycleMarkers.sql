@@ -57,6 +57,9 @@ GO
 
     One result set: one row per marker - Outcome (WouldSave | Saved | NoChange), MarkerType,
     Time1, Time2, Time3, PeakMode and the six results. An empty set returns no rows.
+
+    MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a change to the markers (an unchanged re-save passes) while the report is being
+    updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE dbo.SaveCalibrationCycleMarkers
     @LoggedInUserEmail         NVARCHAR(255),
@@ -236,6 +239,10 @@ BEGIN
                               GROUP BY MarkerType, Time1, Time2, Time3, PeakMode, MinValue, MaxValue, AverageValue,
                                        SecondaryMinValue, SecondaryMaxValue, SecondaryAverageValue)
              THEN 1 ELSE 0 END;
+
+    /* MBA-1030: the results of a report under correction are locked; an unchanged re-save still passes */
+    IF @Apply = 1 AND @NoChange = 0
+        EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemId = @OrderDetailsItemId;
 
     IF @Apply = 1 AND @NoChange = 0
     BEGIN
