@@ -8,13 +8,16 @@ GO
     Issues an updated report (u1, u2, ...) once its last signature is in. Called by the app at the
     end of every Send of a report under correction (an Open dbo.CalibrationReportRevision).
 
-    Who completes it - the same rule the app's Priority steps use (resolve-report-signers):
-      - a report with a separate approver (ReportApproverId set, not the main calibrator) is issued
-        by the approver's Send; the main calibrator's Send leaves it Open, so the approver opens
-        the wizard in correction mode and signs the same version;
-      - a report without one, or one the main calibrator approves, is issued by the main
-        calibrator's Send.
-    Anyone else's Send issues nothing.
+    Who signs it:
+      - the first signer is the report's main calibrator (OrderDetailsItems.MainCalibratorId) or the
+        calibrator the correction was given to (CalibrationReportRevision.CalibratorId - Operations
+        may choose another one, a trainee included; review of PR #137);
+      - the last signer is the report's separate approver (ReportApproverId set, not the main
+        calibrator), or the first signer when there is none.
+    The first signer's Send of a report with a separate approver is recorded (FirstSignedByUserId,
+    FirstSignedDate) and leaves it Open, so the approver signs the same version in correction mode;
+    the approver's Send issues it, and only after that first signature (52048) - otherwise the customer
+    would get the uncorrected report. Anyone who is neither signer is refused (52049).
 
     Issuing, in one transaction:
       - registers the PDF in dbo.CalibrationReportFile (SourceKind 1 = app, its UpdateLevel, the
@@ -24,8 +27,12 @@ GO
       - marks the calibrator's task for that report read;
       - once no correction of the request is left Open, sets the request Done and writes its history.
 
-    @StorageKey must be this report's versioned file, orders/<order>/reports/<item>/report-u<level>.pdf:
-    the original report.pdf is never registered as an update.
+    Locking (review of PR #137): the request row first, then the correction - the order
+    dbo.ResolveCustomerPortalRequest takes them in - so two reports of one request issued at the same
+    moment queue instead of each seeing the other still Open (or deadlocking), and the last one sets Done.
+
+    @StorageKey must be exactly this correction's file: orders/<the report's order>/reports/<item>/report-u<level>.pdf.
+    The original report.pdf is never registered as an update.
 
     Calling it again for an Issued correction with the same file is a no-op that answers as if
     issued (the app's Send retries steps); with another file it is refused.
@@ -35,7 +42,10 @@ GO
     Errors
         52040  the caller is not an active MBA user
         52046  no such correction for this report, or it was cancelled
-        52047  @StorageKey is not this correction's versioned file
+        52047  @StorageKey is not this correction's own file
+        52048  the report approver sent it before the calibrator did
+        52049  the caller signs neither as calibrator nor as approver
+        52050  the report has no report number to register the file under
 */
 CREATE OR ALTER PROCEDURE dbo.IssueReportRevision
     @LoggedInUserEmail           NVARCHAR(100),
@@ -60,13 +70,26 @@ BEGIN
 
     SET @StorageKey = LTRIM(RTRIM(@StorageKey));
 
+    /* the request it belongs to, before anything is locked: it is locked first */
+    DECLARE @RequestId BIGINT =
+        (SELECT rv.CustomerPortalRequestId FROM dbo.CalibrationReportRevision AS rv
+         WHERE rv.CalibrationReportRevisionId = @CalibrationReportRevisionId
+           AND rv.OrderDetailsItemId = @OrderDetailsItemId);
+
     BEGIN TRANSACTION;
 
-    DECLARE @Status NVARCHAR(20), @OrderDetailId INT, @Level INT, @Base NVARCHAR(100),
-            @RequestId BIGINT, @RequestItemId BIGINT, @IssuedKey NVARCHAR(400);
+    DECLARE @RequestStatus NVARCHAR(20);
+    IF @RequestId IS NOT NULL
+        SELECT @RequestStatus = r.Status
+        FROM dbo.CustomerPortalRequest AS r WITH (UPDLOCK, HOLDLOCK)
+        WHERE r.CustomerPortalRequestId = @RequestId;
+
+    DECLARE @Status NVARCHAR(20), @OrderDetailId INT, @Level INT, @Base NVARCHAR(100), @AssignedId INT,
+            @RequestItemId BIGINT, @IssuedKey NVARCHAR(400), @FirstSignedDate DATETIME2(3);
     SELECT @Status = rv.Status, @OrderDetailId = rv.OrderDetailId, @Level = rv.UpdateLevel,
-           @Base = rv.BaseMbaReportNumber, @RequestId = rv.CustomerPortalRequestId,
-           @RequestItemId = rv.CustomerPortalRequestItemId, @IssuedKey = rv.IssuedStorageKey
+           @Base = rv.BaseMbaReportNumber, @AssignedId = rv.CalibratorId,
+           @RequestItemId = rv.CustomerPortalRequestItemId, @IssuedKey = rv.IssuedStorageKey,
+           @FirstSignedDate = rv.FirstSignedDate
     FROM dbo.CalibrationReportRevision AS rv WITH (UPDLOCK, HOLDLOCK)
     WHERE rv.CalibrationReportRevisionId = @CalibrationReportRevisionId
       AND rv.OrderDetailsItemId = @OrderDetailsItemId;
@@ -74,15 +97,16 @@ BEGIN
     IF @Status IS NULL OR @Status = N'Cancelled'
         THROW 52046, 'There is no open correction of this report to issue.', 1;
 
-    /* the versioned file of this correction, and only that */
-    IF @StorageKey IS NULL
-       OR @StorageKey NOT LIKE N'orders/%'
-       OR RIGHT(@StorageKey, LEN(CONCAT(N'/reports/', @OrderDetailsItemId, N'/report-u', @Level, N'.pdf')))
-          <> CONCAT(N'/reports/', @OrderDetailsItemId, N'/report-u', @Level, N'.pdf')
-        THROW 52047, 'The file is not this updated report''s own file (report-u<level>.pdf).', 1;
-
-    DECLARE @RequestStatus NVARCHAR(20) =
-        (SELECT r.Status FROM dbo.CustomerPortalRequest AS r WHERE r.CustomerPortalRequestId = @RequestId);
+    /* exactly this correction's file, under the report's own order (review of PR #137) */
+    DECLARE @OrderNumber NVARCHAR(100) =
+        (SELECT wp.OrderNumber
+         FROM dbo.OrderDetails AS od
+         INNER JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
+         WHERE od.OrderDetailId = @OrderDetailId);
+    IF @OrderNumber IS NULL
+       OR @StorageKey IS NULL
+       OR @StorageKey <> CONCAT(N'orders/', @OrderNumber, N'/reports/', @OrderDetailsItemId, N'/report-u', @Level, N'.pdf')
+        THROW 52047, 'The file is not this updated report''s own file (orders/<order>/reports/<item>/report-u<level>.pdf).', 1;
 
     /* already issued: a retried step answers as before; another file is not a retry */
     IF @Status = N'Issued'
@@ -95,31 +119,47 @@ BEGIN
         RETURN;
     END
 
-    DECLARE @MainId INT, @ApproverId INT;
-    SELECT @MainId = x.MainCalibratorId, @ApproverId = NULLIF(x.ReportApproverId, 0)
+    DECLARE @MainId INT, @ApproverId INT, @CurrentNumber NVARCHAR(100);
+    SELECT @MainId = x.MainCalibratorId, @ApproverId = NULLIF(x.ReportApproverId, 0),
+           @CurrentNumber = NULLIF(LTRIM(RTRIM(x.MbaReportNumber)), N'')
     FROM dbo.OrderDetailsItems AS x
     WHERE x.OrderDetailId = @OrderDetailId AND x.OrderDetailsItemId = @OrderDetailsItemId;
 
-    DECLARE @HasSeparateApprover BIT = IIF(@ApproverId IS NOT NULL AND @ApproverId <> ISNULL(@MainId, -1), 1, 0);
-    DECLARE @IsLastSigner BIT =
-        IIF(   (@HasSeparateApprover = 1 AND @UserId = @ApproverId)
-            OR (@HasSeparateApprover = 0 AND @UserId = @MainId), 1, 0);
+    DECLARE @IsFirstSigner BIT = IIF(@UserId = @MainId OR @UserId = @AssignedId, 1, 0);
+    DECLARE @HasSeparateApprover BIT =
+        IIF(@ApproverId IS NOT NULL AND @ApproverId <> ISNULL(@MainId, -1) AND @ApproverId <> ISNULL(@AssignedId, -1), 1, 0);
+    DECLARE @IsApprover BIT = IIF(@HasSeparateApprover = 1 AND @UserId = @ApproverId, 1, 0);
 
-    IF @IsLastSigner = 0
+    IF @IsFirstSigner = 0 AND @IsApprover = 0
+        THROW 52049, 'Only the report''s calibrator or its approver can send the updated report.', 1;
+
+    /* the calibrator's Send of a report with a separate approver: recorded, and the approver issues it */
+    IF @HasSeparateApprover = 1 AND @IsApprover = 0
     BEGIN
+        UPDATE dbo.CalibrationReportRevision
+        SET FirstSignedByUserId = @UserId, FirstSignedDate = SYSUTCDATETIME()
+        WHERE CalibrationReportRevisionId = @CalibrationReportRevisionId;
         COMMIT TRANSACTION;
         SELECT @CalibrationReportRevisionId AS revisionId, N'Open' AS status, CAST(0 AS BIT) AS isIssued,
-               CAST(IIF(@HasSeparateApprover = 1 AND @UserId = @MainId, 1, 0) AS BIT) AS isWaitingForApprover,
-               @RequestStatus AS requestStatus;
+               CAST(1 AS BIT) AS isWaitingForApprover, @RequestStatus AS requestStatus;
         RETURN;
     END
+
+    /* the approver signs what the calibrator sent - not before (review of PR #137) */
+    IF @IsApprover = 1 AND @FirstSignedDate IS NULL
+        THROW 52048, 'The calibrator has not sent this updated report yet; it is signed by the approver after that.', 1;
+
+    /* the number the file is registered under: the correction's base, else the report's own (review of PR #137) */
+    SET @Base = COALESCE(NULLIF(LTRIM(RTRIM(@Base)), N''), @CurrentNumber);
+    IF @Base IS NULL
+        THROW 52050, 'The report has no report number to register the updated file under.', 1;
 
     /* 1. the file, in the index the customer's report list reads. Written here by the rules of
           dbo.UpsertCalibrationReportFile (one live row per item, variant and level; the covered index
           parsed from the number) rather than by calling it: its result set would come first, and a
           caller that captures this procedure's row with INSERT ... EXEC could not nest another. */
     DECLARE @CoversFrom INT = TRY_CONVERT(INT, RIGHT(@Base,
-                                  LEN(@Base) - COALESCE(NULLIF(CHARINDEX(N'\', @Base), 0),
+                                  LEN(@Base) - COALESCE(NULLIF(CHARINDEX(NCHAR(92), @Base), 0),
                                                         NULLIF(CHARINDEX(N'/', @Base), 0),
                                                         LEN(@Base))));
     UPDATE dbo.CalibrationReportFile
@@ -137,11 +177,13 @@ BEGIN
 
     /* 2. the correction is closed; the results lock ends with it */
     UPDATE dbo.CalibrationReportRevision
-    SET Status           = N'Issued',
-        IssuedByUserId   = @UserId,
-        IssuedDate       = SYSUTCDATETIME(),
-        IssuedStorageKey = @StorageKey,
-        ClosedDate       = SYSUTCDATETIME()
+    SET Status              = N'Issued',
+        FirstSignedByUserId = COALESCE(FirstSignedByUserId, @UserId),
+        FirstSignedDate     = COALESCE(FirstSignedDate, SYSUTCDATETIME()),
+        IssuedByUserId      = @UserId,
+        IssuedDate          = SYSUTCDATETIME(),
+        IssuedStorageKey    = @StorageKey,
+        ClosedDate          = SYSUTCDATETIME()
     WHERE CalibrationReportRevisionId = @CalibrationReportRevisionId;
 
     /* 3. the calibrator's task for this report is done */

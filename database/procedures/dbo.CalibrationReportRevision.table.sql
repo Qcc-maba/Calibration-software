@@ -100,6 +100,15 @@ IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforePointValues') IS NULL
     ALTER TABLE dbo.CalibrationReportRevision ADD BeforePointValues NVARCHAR(MAX) NULL;
 GO
 
+/* MBA-1030 part 3: the calibrator's Send of the update - a report with a separate approver is issued by
+   the approver only after it (dbo.IssueReportRevision, 52048) */
+IF COL_LENGTH('dbo.CalibrationReportRevision', 'FirstSignedByUserId') IS NULL
+    ALTER TABLE dbo.CalibrationReportRevision ADD FirstSignedByUserId INT NULL;
+GO
+IF COL_LENGTH('dbo.CalibrationReportRevision', 'FirstSignedDate') IS NULL
+    ALTER TABLE dbo.CalibrationReportRevision ADD FirstSignedDate DATETIME2(3) NULL;
+GO
+
 /* A level is taken by an Open or Issued revision; a Cancelled one gives it back
    (dbo.DecideReportUpdateRequest counts Issued only), so deciding again after a rejection works.
    The first version covered every status - replaced when found. */

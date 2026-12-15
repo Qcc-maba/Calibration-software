@@ -98,6 +98,10 @@ BEGIN
                  FROM [dbo].[CalibrationReportFile] AS f
                  WHERE f.OrderDetailsItemId = itm.OrderDetailsItemId
                    AND f.SourceKind = 1 AND f.Variant = N'' AND f.UpdateLevel > 0 AND f.IsDeleted = 0
+                   /* the file under THIS row's order: an item id can repeat across order lines, and a
+                      customer must never be handed another line's file (review of PR #137) */
+                   AND f.StorageKey = CONCAT(N'orders/', wp.OrderNumber, N'/reports/', itm.OrderDetailsItemId,
+                                             N'/report-u', f.UpdateLevel, N'.pdf')
                  ORDER BY f.UpdateLevel DESC) AS upd
     WHERE wp.IsCancelled       = 0
       AND ISNULL(od.IsDeleted, 0)   = 0
