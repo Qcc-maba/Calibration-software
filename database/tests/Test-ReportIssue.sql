@@ -25,7 +25,9 @@ CREATE TABLE #Rev (id INT, orderDetailId INT, orderDetailsItemId INT, updateLeve
                    customerPortalRequestId BIGINT, calibrationDate DATETIME2(0), openedDate DATETIME2(3),
                    lastIssuedLevel INT);
 DROP TABLE IF EXISTS #F;
-CREATE TABLE #F (issuedLevel INT, issuedStorageKey NVARCHAR(400), openLevel INT, openRevisionId INT);
+CREATE TABLE #F (issuedLevel INT, issuedStorageKey NVARCHAR(400), openLevel INT, openRevisionId INT, isApproverFirst BIT);
+DROP TABLE IF EXISTS #D;
+CREATE TABLE #D (id BIGINT, status NVARCHAR(20), updateCause NVARCHAR(20), isBillable BIT, notifiedCalibratorCount INT);
 
 /* ---------------------------------------------------------------------------------------------
    Fixtures
@@ -64,6 +66,14 @@ DECLARE @OtherEmail NVARCHAR(100) =
        AND u.ID NOT IN (ISNULL(@MainId, -1), ISNULL(@ApproverId, -1))
        AND LOWER(LTRIM(RTRIM(u.Email))) NOT IN (ISNULL(@MainEmail, N''), ISNULL(@ApproverEmail, N''))
      ORDER BY u.ID);
+
+/* a decider who is not the main calibrator: deciders hold wizard roles, so they can be chosen as calibrator */
+DECLARE @DeciderId INT, @DeciderEmail NVARCHAR(100);
+SELECT TOP (1) @DeciderId = u.ID, @DeciderEmail = LOWER(LTRIM(RTRIM(u.Email)))
+FROM dbo.Users AS u INNER JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
+WHERE u.IsActive = 1 AND ur.UserRoleName IN (N'OperationManager', N'TeamLeader', N'SuperAdmin')
+  AND u.Email LIKE N'%_@_%' AND u.ID <> ISNULL(@MainId, -1)
+ORDER BY u.ID;
 
 INSERT @Out SELECT N'0 fixtures', N'report, main calibrator, two other staff members', N'found',
        IIF(@Item IS NULL OR @ApproverId IS NULL OR @OtherEmail IS NULL, N'missing', N'found'),
@@ -218,8 +228,9 @@ BEGIN CATCH
     INSERT @Out SELECT N'1 who', N'1e self-approved', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
 END CATCH;
 
-/* 1f the calibrator the correction was given to (here not the report's Calibrator 1) issues it; the
-      correction's stored base number is missing, so the report's own number is used */
+/* 1f the calibrator the correction was given to (a trainee, not Calibrator 1) signs first; the report's
+      approver - here the main calibrator, who approves their own reports - issues it. The correction's
+      stored base number is missing, so the report's own number is used */
 BEGIN TRY
     BEGIN TRAN;
     UPDATE dbo.OrderDetailsItems SET ReportApproverId = @MainId WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
@@ -229,12 +240,16 @@ BEGIN TRY
     TRUNCATE TABLE #I;
     INSERT #I EXEC dbo.IssueReportRevision @LoggedInUserEmail = @ApproverEmail, @CalibrationReportRevisionId = @Rev,
         @OrderDetailsItemId = @Item, @StorageKey = @Key1;
-    SELECT @S = CONCAT(MAX(CAST(isIssued AS INT)), N'/',
+    SELECT @S = CONCAT(MAX(CAST(isIssued AS INT)), N':', MAX(CAST(isWaitingForApprover AS INT))) FROM #I;
+    TRUNCATE TABLE #I;
+    INSERT #I EXEC dbo.IssueReportRevision @LoggedInUserEmail = @MainEmail, @CalibrationReportRevisionId = @Rev,
+        @OrderDetailsItemId = @Item, @StorageKey = @Key1;
+    SELECT @S = CONCAT(@S, N'/', MAX(CAST(isIssued AS INT)), N'/',
                        IIF((SELECT MbaReportNumber FROM dbo.CalibrationReportFile WHERE OrderDetailsItemId = @Item AND IsDeleted = 0) = @Base,
                            N'number', N'?'))
     FROM #I;
-    INSERT @Out SELECT N'1 who', N'1f assigned calibrator issues; number from the report', N'1/number', @S,
-           IIF(@S = N'1/number', N'PASS', N'FAIL');
+    INSERT @Out SELECT N'1 who', N'1f trainee waits, the approving main calibrator issues; number from the report', N'0:1/1/number', @S,
+           IIF(@S = N'0:1/1/number', N'PASS', N'FAIL');
     ROLLBACK;
 END TRY
 BEGIN CATCH
@@ -259,6 +274,57 @@ BEGIN CATCH
 END CATCH;
 INSERT @Out SELECT N'1 who', N'1g not a signer: refused', N'52049', CAST(@Err AS NVARCHAR(10)),
        IIF(@Err = 52049, N'PASS', N'FAIL');
+
+/* 1h the report's approver cannot be chosen as the calibrator of its update (they sign after it) */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    UPDATE dbo.OrderDetailsItems SET ReportApproverId = @DeciderId WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @Item, N'MBA1030T wrong serial');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber) VALUES (@Req, @Item, @Base);
+    SET @ReqItem = SCOPE_IDENTITY();
+    DECLARE @Choice NVARCHAR(200) = CONCAT(N'[{"customerPortalRequestItemId":', @ReqItem, N',"calibratorId":', @DeciderId, N'}]');
+    TRUNCATE TABLE #D;
+    INSERT #D EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @DeciderEmail, @CustomerPortalRequestId = @Req,
+        @UpdateCause = N'Lab', @CalibratorAssignments = @Choice;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'1 who', N'1h the approver chosen as the update''s calibrator: refused', N'52051', CAST(@Err AS NVARCHAR(10)),
+       IIF(@Err = 52051, N'PASS', N'FAIL');
+
+/* 1i GetReportFileState tells the approver they would send first, until the calibrator has sent */
+BEGIN TRY
+    BEGIN TRAN;
+    UPDATE dbo.OrderDetailsItems SET ReportApproverId = @ApproverId WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId, BaseMbaReportNumber)
+    VALUES (@Od, @Item, 1, @MainId, @MainId, @Base);
+    SET @Rev = SCOPE_IDENTITY();
+    TRUNCATE TABLE #F;
+    INSERT #F EXEC dbo.GetReportFileState @LoggedInUserEmail = @ApproverEmail, @OrderNumber = @Order, @OrderDetailsItemId = @Item;
+    SELECT @S = CAST(MAX(CAST(isApproverFirst AS INT)) AS NVARCHAR(10)) FROM #F;
+    TRUNCATE TABLE #F;
+    INSERT #F EXEC dbo.GetReportFileState @LoggedInUserEmail = @MainEmail, @OrderNumber = @Order, @OrderDetailsItemId = @Item;
+    SELECT @S = CONCAT(@S, N'/', MAX(CAST(isApproverFirst AS INT))) FROM #F;
+    TRUNCATE TABLE #I;
+    INSERT #I EXEC dbo.IssueReportRevision @LoggedInUserEmail = @MainEmail, @CalibrationReportRevisionId = @Rev,
+        @OrderDetailsItemId = @Item, @StorageKey = @Key1;
+    TRUNCATE TABLE #F;
+    INSERT #F EXEC dbo.GetReportFileState @LoggedInUserEmail = @ApproverEmail, @OrderNumber = @Order, @OrderDetailsItemId = @Item;
+    SELECT @S = CONCAT(@S, N'/', MAX(CAST(isApproverFirst AS INT))) FROM #F;
+    INSERT @Out SELECT N'1 who', N'1i approver first: 1 for the approver, 0 for the calibrator, 0 after it sent', N'1/0/0', @S,
+           IIF(@S = N'1/0/0', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'1 who', N'1i approver first', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
 
 /* =============================================================================================
    Section 2 - refusals

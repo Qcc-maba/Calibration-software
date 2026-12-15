@@ -8,16 +8,18 @@ GO
     Issues an updated report (u1, u2, ...) once its last signature is in. Called by the app at the
     end of every Send of a report under correction (an Open dbo.CalibrationReportRevision).
 
-    Who signs it:
+    Who signs it (review of PR #137, rounds 1-2):
       - the first signer is the report's main calibrator (OrderDetailsItems.MainCalibratorId) or the
         calibrator the correction was given to (CalibrationReportRevision.CalibratorId - Operations
-        may choose another one, a trainee included; review of PR #137);
-      - the last signer is the report's separate approver (ReportApproverId set, not the main
-        calibrator), or the first signer when there is none.
-    The first signer's Send of a report with a separate approver is recorded (FirstSignedByUserId,
-    FirstSignedDate) and leaves it Open, so the approver signs the same version in correction mode;
-    the approver's Send issues it, and only after that first signature (52048) - otherwise the customer
-    would get the uncorrected report. Anyone who is neither signer is refused (52049).
+        may choose another one, a trainee included);
+      - a report with an approver (ReportApproverId) is issued only by the approver's Send. Anyone
+        else's first signature is recorded (FirstSignedByUserId, FirstSignedDate) and the report waits,
+        in correction mode, for the approver to sign that version. The approver issues only after a
+        first signature (52048) - otherwise the customer would get the uncorrected report - unless
+        the approver is also the main calibrator (a self-approved report);
+      - a report without an approver is issued by its first signer.
+    dbo.DecideReportUpdateRequest refuses to give the correction to the report's own approver
+    (52051): one person cannot sign both. Anyone who is neither signer is refused (52049).
 
     Issuing, in one transaction:
       - registers the PDF in dbo.CalibrationReportFile (SourceKind 1 = app, its UpdateLevel, the
@@ -125,16 +127,14 @@ BEGIN
     FROM dbo.OrderDetailsItems AS x
     WHERE x.OrderDetailId = @OrderDetailId AND x.OrderDetailsItemId = @OrderDetailsItemId;
 
-    DECLARE @IsFirstSigner BIT = IIF(@UserId = @MainId OR @UserId = @AssignedId, 1, 0);
-    DECLARE @HasSeparateApprover BIT =
-        IIF(@ApproverId IS NOT NULL AND @ApproverId <> ISNULL(@MainId, -1) AND @ApproverId <> ISNULL(@AssignedId, -1), 1, 0);
-    DECLARE @IsApprover BIT = IIF(@HasSeparateApprover = 1 AND @UserId = @ApproverId, 1, 0);
+    DECLARE @IsApprover BIT = IIF(@ApproverId IS NOT NULL AND @UserId = @ApproverId, 1, 0);
+    DECLARE @IsFirstSigner BIT = IIF(@IsApprover = 0 AND (@UserId = @MainId OR @UserId = @AssignedId), 1, 0);
 
     IF @IsFirstSigner = 0 AND @IsApprover = 0
         THROW 52049, 'Only the report''s calibrator or its approver can send the updated report.', 1;
 
-    /* the calibrator's Send of a report with a separate approver: recorded, and the approver issues it */
-    IF @HasSeparateApprover = 1 AND @IsApprover = 0
+    /* a first signature of a report with an approver: recorded, and the approver issues it */
+    IF @ApproverId IS NOT NULL AND @IsFirstSigner = 1
     BEGIN
         UPDATE dbo.CalibrationReportRevision
         SET FirstSignedByUserId = @UserId, FirstSignedDate = SYSUTCDATETIME()
@@ -145,8 +145,8 @@ BEGIN
         RETURN;
     END
 
-    /* the approver signs what the calibrator sent - not before (review of PR #137) */
-    IF @IsApprover = 1 AND @FirstSignedDate IS NULL
+    /* the approver signs what the calibrator sent - not before, unless the approver is the main calibrator */
+    IF @IsApprover = 1 AND @FirstSignedDate IS NULL AND @UserId <> ISNULL(@MainId, -1)
         THROW 52048, 'The calibrator has not sent this updated report yet; it is signed by the approver after that.', 1;
 
     /* the number the file is registered under: the correction's base, else the report's own (review of PR #137) */

@@ -21,6 +21,9 @@ GO
         issuedStorageKey  its file, or NULL
         openLevel         the level of the Open correction, or NULL
         openRevisionId    its id, or NULL
+        isApproverFirst   1 when the caller is the report's approver (not its main calibrator) and the
+                          open correction has no first signature yet - their Send would come before the
+                          calibrator's, so the app refuses its PDF before anything is written (52048)
 
     52040  the caller is not an active MBA user
 */
@@ -41,12 +44,19 @@ BEGIN
         THROW 52040, 'Only active MBA staff may read report files.', 1;
 
     DECLARE @Prefix NVARCHAR(300) = CONCAT(N'orders/', @OrderNumber, N'/reports/', @OrderDetailsItemId, N'/report-u');
+    DECLARE @CallerId INT =
+        (SELECT TOP (1) u.ID FROM dbo.Users AS u
+         WHERE LOWER(LTRIM(RTRIM(u.Email))) = LOWER(LTRIM(RTRIM(@LoggedInUserEmail))) AND u.IsActive = 1
+         ORDER BY u.ID);
 
     SELECT
          ISNULL(iss.UpdateLevel, 0) AS issuedLevel
         ,iss.StorageKey             AS issuedStorageKey
         ,opn.UpdateLevel            AS openLevel
         ,opn.RevisionId             AS openRevisionId
+        ,CAST(IIF(opn.RevisionId IS NOT NULL AND opn.FirstSignedDate IS NULL
+                  AND opn.ApproverId = @CallerId AND opn.ApproverId <> ISNULL(opn.MainId, -1), 1, 0) AS BIT)
+                                    AS isApproverFirst
     FROM (SELECT 1 AS one) AS x
     OUTER APPLY (SELECT TOP (1) CAST(f.UpdateLevel AS INT) AS UpdateLevel, f.StorageKey
                  FROM dbo.CalibrationReportFile AS f
@@ -54,8 +64,11 @@ BEGIN
                    AND f.SourceKind = 1 AND f.Variant = N'' AND f.UpdateLevel > 0 AND f.IsDeleted = 0
                    AND f.StorageKey = CONCAT(@Prefix, f.UpdateLevel, N'.pdf')
                  ORDER BY f.UpdateLevel DESC) AS iss
-    OUTER APPLY (SELECT TOP (1) CAST(rv.UpdateLevel AS INT) AS UpdateLevel, rv.CalibrationReportRevisionId AS RevisionId
+    OUTER APPLY (SELECT TOP (1) CAST(rv.UpdateLevel AS INT) AS UpdateLevel, rv.CalibrationReportRevisionId AS RevisionId,
+                        rv.FirstSignedDate, NULLIF(x.ReportApproverId, 0) AS ApproverId, x.MainCalibratorId AS MainId
                  FROM dbo.CalibrationReportRevision AS rv
+                 INNER JOIN dbo.OrderDetailsItems AS x
+                     ON x.OrderDetailId = rv.OrderDetailId AND x.OrderDetailsItemId = rv.OrderDetailsItemId
                  INNER JOIN dbo.OrderDetails   AS od ON od.OrderDetailId = rv.OrderDetailId
                  INNER JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
                  WHERE rv.OrderDetailsItemId = @OrderDetailsItemId
