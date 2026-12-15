@@ -25,7 +25,7 @@
     - A row with no MasterValue is never flagged.
 
     MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a new point, or a change to a point's readings,
-    master, channel, units, nominal value or pair - tolerance, serial and report number may change - while the report is being
+    master, channel, units, nominal value, pair or compensation flag - tolerance, serial and report number may change - while the report is being
     updated (an Open dbo.CalibrationReportRevision).
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
@@ -147,14 +147,20 @@ BEGIN
                                      CAST(dest.AdditionalValue AS DECIMAL(10,4)), dest.AdditionalValueUnitId,
                                      CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
                                      CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
-                                     CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId
+                                     CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId,
+                                     ISNULL(dest.MasterValueIsCompensated, 0)
                               INTERSECT
                               SELECT src.ChannelNumber, src.SensorMeasurementDeviceId,
                                      src.MasterValue, src.MasterValueUnitId,
                                      src.AdditionalValue, src.AdditionalValueUnitId,
                                      src.StabilityValue, src.UncertancyValue,
                                      src.MeasuredValue, src.MeasuredValueUnitId,
-                                     src.NominalValue, COALESCE(src.PairId, dest.PairId))))) AS x);
+                                     src.NominalValue, COALESCE(src.PairId, dest.PairId),
+                                     /* the flag the UPDATE below would store (MBA-895): it decides
+                                        whether the master's correction is applied again - review of PR #134 */
+                                     CASE WHEN src.MasterValue IS NULL THEN 0
+                                          WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated
+                                          ELSE ISNULL(dest.MasterValueIsCompensated, 0) END)))) AS x);
 
     IF @LockedItems IS NOT NULL
         EXEC dbo.ThrowIfReportResultsLocked @OrderDetailsItemIds = @LockedItems;

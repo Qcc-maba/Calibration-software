@@ -51,6 +51,7 @@ GO
         52042  a report in the request is already being updated (an Open revision exists)
         52043  a report in the request no longer exists (its row is gone or deleted)
         52044  the request names no report
+        52045  a report in the request has no calibration date (the correction keeps the original one)
 
     Review of PR #132 (2026-12-15):
       - A request with no reports is refused (52044) instead of "decided" with nobody notified.
@@ -75,6 +76,16 @@ GO
     back if the request is rejected or cancelled before the reissue).
     Priority's UC (update report opened) is recorded by the app when the calibrator opens the
     correction, not here: dbo.RecordPriorityStatusEvent must never be able to fail this decision.
+
+    Review of PR #134 (2026-12-15):
+      - "Already being updated" (52042) and the level are per report row, (OrderDetailId,
+        OrderDetailsItemId): the item id alone is not unique (database/CLAUDE.md).
+      - A report without a calibration date is refused (52045): the correction keeps the original
+        date, and without one the wizard would save today's.
+      - The snapshot also holds each live cycle's tolerances (BeforeCycleTolerances), so a rejected
+        or cancelled request can put them back (dbo.ResolveCustomerPortalRequest).
+      - A cancelled correction gives its level back (the level index leaves Cancelled rows out), so
+        a report can be decided again after a rejection.
 */
 CREATE OR ALTER PROCEDURE dbo.DecideReportUpdateRequest
     @LoggedInUserEmail       NVARCHAR(100),
@@ -244,15 +255,25 @@ BEGIN
                                    AND ISNULL(x.IsDeleted, 0) = 0))
         THROW 52043, 'A report in this request no longer exists.', 1;
 
+    /* the correction keeps the original calibration date; without one the wizard would save today's
+       (review of PR #134) */
+    IF EXISTS (SELECT 1 FROM @Items AS i
+               INNER JOIN dbo.OrderDetailsItems AS x
+                   ON x.OrderDetailId = i.OrderDetailId AND x.OrderDetailsItemId = i.OrderDetailsItemId
+               WHERE x.ActualCalibrationDate IS NULL)
+        THROW 52045, 'A report in this request has no calibration date; it cannot be reissued.', 1;
+
     IF EXISTS (SELECT 1 FROM @Items AS i
                INNER JOIN dbo.CalibrationReportRevision AS rv WITH (UPDLOCK, HOLDLOCK)
-                   ON rv.OrderDetailsItemId = i.OrderDetailsItemId AND rv.Status = N'Open')
+                   ON rv.OrderDetailId = i.OrderDetailId AND rv.OrderDetailsItemId = i.OrderDetailsItemId
+                  AND rv.Status = N'Open')
     BEGIN
         DECLARE @Busy NVARCHAR(MAX) =
             (SELECT STRING_AGG(CAST(COALESCE(i.MbaReportNumber, CAST(i.OrderDetailsItemId AS NVARCHAR(20))) AS NVARCHAR(MAX)), N', ')
              FROM @Items AS i
              WHERE EXISTS (SELECT 1 FROM dbo.CalibrationReportRevision AS rv
-                           WHERE rv.OrderDetailsItemId = i.OrderDetailsItemId AND rv.Status = N'Open'));
+                           WHERE rv.OrderDetailId = i.OrderDetailId AND rv.OrderDetailsItemId = i.OrderDetailsItemId
+                             AND rv.Status = N'Open'));
         DECLARE @BusyMsg NVARCHAR(2000) =
             LEFT(CONCAT(N'These reports are already being updated: ', @Busy), 2000);
         THROW 52042, @BusyMsg, 1;
@@ -278,12 +299,13 @@ BEGIN
          Reason, UpdateCause, CalibratorId, Status,
          BaseMbaReportNumber, BeforeSerialNumber, BeforeNextCalibrationDate, BeforeActualCalibrationDate,
          BeforeTolerance, BeforeHumidityTolerance, BeforeCalibrationStatusId, BeforeRemarksLockedDate,
-         OpenedByUserId)
+         BeforeCycleTolerances, OpenedByUserId)
     SELECT x.OrderDetailId, x.OrderDetailsItemId,
            1 + (SELECT ISNULL(MAX(lv), 0)
                 FROM (SELECT MAX(CAST(rv.UpdateLevel AS INT)) AS lv
                       FROM dbo.CalibrationReportRevision AS rv
-                      WHERE rv.OrderDetailsItemId = x.OrderDetailsItemId AND rv.Status = N'Issued'
+                      WHERE rv.OrderDetailId = x.OrderDetailId AND rv.OrderDetailsItemId = x.OrderDetailsItemId
+                        AND rv.Status = N'Issued'
                       UNION ALL
                       SELECT MAX(CAST(f.UpdateLevel AS INT))
                       FROM dbo.CalibrationReportFile AS f
@@ -292,6 +314,16 @@ BEGIN
            @Reason, @UpdateCause, i.CalibratorId, N'Open',
            NULLIF(x.MbaReportNumber, N''), x.SerialNumber, x.NextCalibrationDate, x.ActualCalibrationDate,
            x.Tolerance, x.HumidityTolerance, x.CalibrationStatusId, x.RemarksLockedDate,
+           /* each live cycle's tolerances, so a cancelled correction can put them back */
+           (SELECT c.CycleUid AS cycleUid,
+                   c.ToleranceValue AS toleranceValue, c.ToleranceStart AS toleranceStart,
+                   c.ToleranceEnd AS toleranceEnd,
+                   c.SecondaryToleranceValue AS secondaryToleranceValue,
+                   c.SecondaryToleranceStart AS secondaryToleranceStart,
+                   c.SecondaryToleranceEnd AS secondaryToleranceEnd
+            FROM dbo.CalibrationCycles AS c
+            WHERE c.OrderDetailsItemId = x.OrderDetailsItemId AND c.IsDeleted = 0
+            FOR JSON PATH, INCLUDE_NULL_VALUES),
            @UserId
     FROM @Items AS i
     INNER JOIN dbo.OrderDetailsItems AS x

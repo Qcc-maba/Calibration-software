@@ -12,15 +12,22 @@ GO
     server locked a report's results at all - not even after it was signed. While a report has an
     Open dbo.CalibrationReportRevision, every procedure that writes its results calls this first:
 
-        dbo.AssignMeasurmentPointsToOrderDetailsItems     (values compared; tolerance may change)
+        dbo.AssignMeasurmentPointsToOrderDetailsItems     (any write refused)
         dbo.AssignMeasurmentPointsToOrderDetailsItemsV2   (values compared; tolerance/serial may change)
-        dbo.AssignMeasurmentPointsToCalibrationCycle
-        dbo.AddCalibrationCycle, dbo.DeleteCalibrationCycle
-        dbo.SaveCalibrationCycleMarkers, dbo.MoveCalibrationCycleMarkers
+        dbo.AssignMeasurmentPointsToCalibrationCycle      (any write refused)
+        dbo.AddCalibrationCycle (new or changed cycle), dbo.DeleteCalibrationCycle
+        dbo.SaveCalibrationCycleMarkers (when changed), dbo.MoveCalibrationCycleMarkers
         dbo.SaveCalibrationCycleSettings / ...SecondarySettings (all but the tolerance fields)
+        dbo.AssignProductIdentificationData (thermocouple type, resolution, unit, set points, date)
+        the app's devices.updateCalibrationCycle (inline UPDATE; a changed cycle)
 
-    The point writers call it only for the reports whose values actually change, so re-saving a
-    sensors table with a new tolerance goes through.
+    V2 calls it only for the reports whose values actually change, so re-saving a sensors table with
+    a new tolerance goes through. The calibration wizard does not send cycles, points or markers
+    while a report is being reissued, so the "any write" writers never see an unchanged re-save from
+    it (review of PR #134).
+
+    Keyed on the item id alone: the writers receive only that. Where one OrderDetailsItemId sits on
+    two order lines (database/CLAUDE.md), a correction of one locks both - the safe side.
 
     Pass one report (@OrderDetailsItemId) or several (@OrderDetailsItemIds, comma separated).
     Nothing is returned when none is locked.

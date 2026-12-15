@@ -1,3 +1,7 @@
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
 /*
     dbo.CalibrationReportRevision                                                       MBA-1030
     ---------------------------------------------------------------------------------------------
@@ -22,7 +26,10 @@
         Cancelled  the request was rejected or cancelled after the decision; nothing was reissued.
 
     The Before* columns are the report as it was when the revision opened: what the calibrator
-    changed is "Before* vs the row now", and a cancelled revision can put the remarks lock back.
+    changed is "Before* vs the row now", and a cancelled revision puts all of it back - serial
+    number, dates, tolerances, status, the remarks lock, and each cycle's tolerances
+    (BeforeCycleTolerances, JSON by CycleUid) - so a closed request leaves the issued report as it was
+    (dbo.ResolveCustomerPortalRequest).
     BeforeActualCalibrationDate is also what the correction keeps as the calibration date - a reissue
     corrects the report, it does not recalibrate (dbo.GetOrderDetailsDevices returns GETDATE() for
     that column, so the wizard would otherwise save today's date over it).
@@ -61,6 +68,8 @@ BEGIN
         BeforeHumidityTolerance      DECIMAL(18,6) NULL,
         BeforeCalibrationStatusId    INT           NULL,
         BeforeRemarksLockedDate      DATETIME2(0)  NULL,
+        /* [{cycleUid, toleranceValue, toleranceStart, toleranceEnd, secondaryToleranceValue, ...}] */
+        BeforeCycleTolerances        NVARCHAR(MAX) NULL,
 
         /* lifecycle (UTC) */
         OpenedByUserId       INT           NOT NULL,
@@ -76,13 +85,44 @@ BEGIN
         CONSTRAINT CK_CalibrationReportRevision_Level CHECK (UpdateLevel >= 1),
         CONSTRAINT CK_CalibrationReportRevision_Cause CHECK (UpdateCause IN (N'Lab', N'Customer'))
     );
-
-    CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationReportRevision_Item_Level
-        ON dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel);
-
-    /* one correction at a time per report */
-    CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationReportRevision_OneOpen
-        ON dbo.CalibrationReportRevision (OrderDetailsItemId)
-        WHERE Status = N'Open';
 END
+GO
+
+/* Columns and indexes outside the CREATE block, each under its own check, so a re-run completes a
+   table an earlier run left half-built (review of PR #134). */
+IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforeCycleTolerances') IS NULL
+    ALTER TABLE dbo.CalibrationReportRevision ADD BeforeCycleTolerances NVARCHAR(MAX) NULL;
+GO
+
+/* A level is taken by an Open or Issued revision; a Cancelled one gives it back
+   (dbo.DecideReportUpdateRequest counts Issued only), so deciding again after a rejection works.
+   The first version covered every status - replaced when found. */
+IF EXISTS (SELECT 1 FROM sys.indexes
+           WHERE object_id = OBJECT_ID('dbo.CalibrationReportRevision')
+             AND name = N'UX_CalibrationReportRevision_Item_Level' AND has_filter = 0)
+    DROP INDEX UX_CalibrationReportRevision_Item_Level ON dbo.CalibrationReportRevision;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes
+               WHERE object_id = OBJECT_ID('dbo.CalibrationReportRevision')
+                 AND name = N'UX_CalibrationReportRevision_Item_Level')
+    CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationReportRevision_Item_Level
+        ON dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel)
+        WHERE Status <> N'Cancelled';
+GO
+
+/* One correction at a time per report - the report row's key, (OrderDetailId, OrderDetailsItemId).
+   The first version keyed on the item id alone - replaced when found. */
+IF EXISTS (SELECT 1 FROM sys.index_columns AS ic
+           INNER JOIN sys.indexes AS i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+           WHERE i.object_id = OBJECT_ID('dbo.CalibrationReportRevision')
+             AND i.name = N'UX_CalibrationReportRevision_OneOpen'
+           GROUP BY i.index_id HAVING COUNT(*) = 1)
+    DROP INDEX UX_CalibrationReportRevision_OneOpen ON dbo.CalibrationReportRevision;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes
+               WHERE object_id = OBJECT_ID('dbo.CalibrationReportRevision')
+                 AND name = N'UX_CalibrationReportRevision_OneOpen')
+    CREATE UNIQUE NONCLUSTERED INDEX UX_CalibrationReportRevision_OneOpen
+        ON dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId)
+        WHERE Status = N'Open';
 GO

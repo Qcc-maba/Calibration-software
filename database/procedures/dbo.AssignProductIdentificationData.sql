@@ -92,6 +92,11 @@
     clears it; anything but an active type in dbo.ThermocoupleTypes is refused (51000) before
     anything is written, and so is any change of type once the report is signed (RemarksLockedDate),
     because the type decides which table the signed readings were converted with.
+
+    MBA-1030: while the report is being reissued (an Open dbo.CalibrationReportRevision) a change to the
+    thermocouple type, resolution, measurement unit, set points or calibration date is refused (55001,
+    dbo.ThrowIfReportResultsLocked): the correction clears RemarksLockedDate, which would otherwise
+    switch the MBA-1038 check off. Tolerance, serial number and expiry date may change.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -173,6 +178,27 @@ BEGIN
 	                 AND RemarksLockedDate IS NOT NULL
 	                 AND ISNULL(ThermocoupleType, '') <> ISNULL(NULLIF(@ThermocoupleText, N''), ''))
 		THROW 51000, 'The report is signed; its thermocouple type can no longer change.', 1;
+
+	/* MBA-1030 (review of PR #134): opening a correction clears RemarksLockedDate, which also switched
+	   the check above off. While the report is being reissued, what its results were calculated with -
+	   thermocouple type, resolution, measurement unit, set points - and its calibration date stay as
+	   issued (55001). Tolerance, serial number and expiry date may change; re-sending a stored value is
+	   never refused. NULL leaves a column (see the UPDATE below), so only a sent value is compared. */
+	IF EXISTS (SELECT 1 FROM [dbo].[CalibrationReportRevision]
+	           WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId = @OrderDetailsItemId AND Status = N'Open')
+	   AND EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems] AS x
+	               WHERE x.OrderDetailId = @OrderDetailId AND x.OrderDetailsItemId = @OrderDetailsItemId
+	                 AND (   (@ThermocoupleText IS NOT NULL
+	                          AND ISNULL(x.ThermocoupleType, '') <> ISNULL(NULLIF(@ThermocoupleText, N''), ''))
+	                      OR (@Resolution IS NOT NULL AND ISNULL(x.Resolution, 0) <> @Resolution)
+	                      OR (NULLIF(@MeasurementUnitId, 0) IS NOT NULL AND ISNULL(x.MeasurementUnitId, 0) <> @MeasurementUnitId)
+	                      OR (@MeasurementValueList IS NOT NULL
+	                          AND ISNULL(x.MeasurementValueList, N'') COLLATE Latin1_General_100_BIN2
+	                              <> @MeasurementValueList COLLATE Latin1_General_100_BIN2)
+	                      OR (@ActualCalibrationDate IS NOT NULL
+	                          AND (x.ActualCalibrationDate IS NULL
+	                               OR CAST(x.ActualCalibrationDate AS DATE) <> CAST(@ActualCalibrationDate AS DATE)))))
+		EXEC [dbo].[ThrowIfReportResultsLocked] @OrderDetailsItemId = @OrderDetailsItemId;
 
 	/* MBA-800: checked before anything is written. Only %RH, because the second value's Guard
 	   Band, tolerance and resolution are the Humidity* columns - CO2 or pressure must not land

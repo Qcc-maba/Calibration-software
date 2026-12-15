@@ -15,13 +15,18 @@ GO
     for it, which would otherwise be saved over the real date).
 
     lastIssuedLevel is the highest update already issued (0 = only the original), so a screen can
-    show "u2 replaces u1".
+    show "u2 replaces u1" - counted like dbo.DecideReportUpdateRequest counts levels, over the
+    issued revisions and the archived files (dbo.CalibrationReportFile), review of PR #134.
+
+    @OrderDetailId narrows to the exact report row: OrderDetailsItemId alone is not unique
+    (database/CLAUDE.md). Without it, any row with that item id.
 
     52040  the caller is not an active MBA user
 */
 CREATE OR ALTER PROCEDURE dbo.GetReportRevision
     @LoggedInUserEmail  NVARCHAR(100),
-    @OrderDetailsItemId INT
+    @OrderDetailsItemId INT,
+    @OrderDetailId      INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -49,12 +54,20 @@ BEGIN
         ,rv.CustomerPortalRequestId                                             AS customerPortalRequestId
         ,rv.BeforeActualCalibrationDate                                         AS calibrationDate
         ,rv.OpenedDate                                                          AS openedDate
-        ,ISNULL((SELECT MAX(CAST(p.UpdateLevel AS INT)) FROM dbo.CalibrationReportRevision AS p
-                 WHERE p.OrderDetailsItemId = rv.OrderDetailsItemId AND p.Status = N'Issued'), 0)
+        ,ISNULL((SELECT MAX(lv)
+                 FROM (SELECT MAX(CAST(p.UpdateLevel AS INT)) AS lv
+                       FROM dbo.CalibrationReportRevision AS p
+                       WHERE p.OrderDetailId = rv.OrderDetailId AND p.OrderDetailsItemId = rv.OrderDetailsItemId
+                         AND p.Status = N'Issued'
+                       UNION ALL
+                       SELECT MAX(CAST(f.UpdateLevel AS INT))
+                       FROM dbo.CalibrationReportFile AS f
+                       WHERE f.OrderDetailsItemId = rv.OrderDetailsItemId AND f.IsDeleted = 0) AS levels), 0)
                                                                                 AS lastIssuedLevel
     FROM dbo.CalibrationReportRevision AS rv
     LEFT JOIN dbo.Users AS u ON u.ID = rv.CalibratorId
     WHERE rv.OrderDetailsItemId = @OrderDetailsItemId
+      AND (@OrderDetailId IS NULL OR rv.OrderDetailId = @OrderDetailId)
       AND rv.Status = N'Open';
 END
 GO

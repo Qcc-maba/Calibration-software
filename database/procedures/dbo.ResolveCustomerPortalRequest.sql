@@ -44,8 +44,9 @@ GO
         staff may only Reject or Cancel one here (52038), and a rejection must say why (52039) -
         the customer sees that text in their request list.
       - Part 2: rejecting or cancelling a decided report update cancels the corrections it opened
-        (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report's remarks lock back as
-        it was before the decision.
+        (dbo.CalibrationReportRevision, Open -> Cancelled) and puts each report back as it was before
+        the decision: serial number, calibration and expiry dates, tolerances (the report's and each
+        cycle's), status and the remarks lock (review of PR #134).
 
     Review of PR #132 (2026-12-15):
       - Rejecting or cancelling a ReportUpdate request takes the same roles as deciding one
@@ -143,14 +144,46 @@ BEGIN
 
     IF @RequestType = N'ReportUpdate' AND @Status IN (N'Rejected', N'Cancelled')
     BEGIN
+        /* Nothing was reissued, so the report goes back to what the customer holds: what the
+           calibrator corrected meanwhile (serial, dates, tolerances, status) and the remarks lock
+           (review of PR #134). UpdatedDate is left alone, as in dbo.SetCalibrationRemarksLock: the
+           sync health check reads it as the last sync time. */
         UPDATE x
-        SET RemarksLockedDate = rv.BeforeRemarksLockedDate
+        SET SerialNumber          = rv.BeforeSerialNumber,
+            NextCalibrationDate   = rv.BeforeNextCalibrationDate,
+            ActualCalibrationDate = rv.BeforeActualCalibrationDate,
+            Tolerance             = rv.BeforeTolerance,
+            HumidityTolerance     = rv.BeforeHumidityTolerance,
+            CalibrationStatusId   = rv.BeforeCalibrationStatusId,
+            RemarksLockedDate     = rv.BeforeRemarksLockedDate
         FROM dbo.OrderDetailsItems AS x
         INNER JOIN dbo.CalibrationReportRevision AS rv
             ON rv.OrderDetailId = x.OrderDetailId AND rv.OrderDetailsItemId = x.OrderDetailsItemId
         WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
+          AND rv.Status = N'Open';
+
+        /* and each cycle's tolerances, from the snapshot taken when the correction opened */
+        UPDATE c
+        SET ToleranceValue          = t.toleranceValue,
+            ToleranceStart          = t.toleranceStart,
+            ToleranceEnd            = t.toleranceEnd,
+            SecondaryToleranceValue = t.secondaryToleranceValue,
+            SecondaryToleranceStart = t.secondaryToleranceStart,
+            SecondaryToleranceEnd   = t.secondaryToleranceEnd
+        FROM dbo.CalibrationReportRevision AS rv
+        CROSS APPLY OPENJSON(rv.BeforeCycleTolerances)
+            WITH (cycleUid                UNIQUEIDENTIFIER '$.cycleUid',
+                  toleranceValue          DECIMAL(18,6)    '$.toleranceValue',
+                  toleranceStart          DECIMAL(18,6)    '$.toleranceStart',
+                  toleranceEnd            DECIMAL(18,6)    '$.toleranceEnd',
+                  secondaryToleranceValue DECIMAL(18,6)    '$.secondaryToleranceValue',
+                  secondaryToleranceStart DECIMAL(18,6)    '$.secondaryToleranceStart',
+                  secondaryToleranceEnd   DECIMAL(18,6)    '$.secondaryToleranceEnd') AS t
+        INNER JOIN dbo.CalibrationCycles AS c
+            ON c.CycleUid = t.cycleUid AND c.OrderDetailsItemId = rv.OrderDetailsItemId
+        WHERE rv.CustomerPortalRequestId = @CustomerPortalRequestId
           AND rv.Status = N'Open'
-          AND rv.BeforeRemarksLockedDate IS NOT NULL;
+          AND rv.BeforeCycleTolerances IS NOT NULL;
 
         UPDATE dbo.CalibrationReportRevision
         SET Status = N'Cancelled', ClosedDate = SYSUTCDATETIME()

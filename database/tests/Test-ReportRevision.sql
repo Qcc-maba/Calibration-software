@@ -420,6 +420,204 @@ BEGIN
 END;
 
 /* =============================================================================================
+   Section 5 - review of PR #134
+   ============================================================================================= */
+
+/* 5a decided, rejected, decided again: the cancelled u1 gives its level back */
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @Item, N'MBA1030T wrong expiry date');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber) VALUES (@Req, @Item, @Base);
+    TRUNCATE TABLE #D;
+    INSERT #D EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req, @UpdateCause = N'Lab';
+    TRUNCATE TABLE #Res;
+    INSERT #Res EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+        @Status = N'Cancelled';
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @Item, N'MBA1030T wrong expiry date');
+    SET @Req2 = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber) VALUES (@Req2, @Item, @Base);
+    TRUNCATE TABLE #D;
+    INSERT #D EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req2, @UpdateCause = N'Lab';
+    SELECT @S = CONCAT(MAX(Status), N'/', MAX(UpdateLevel)) FROM dbo.CalibrationReportRevision WHERE CustomerPortalRequestId = @Req2;
+    INSERT @Out SELECT N'5 review', N'5a decide, cancel, decide again: a new Open u1', N'Open/1', @S,
+           IIF(@S = N'Open/1', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'5 review', N'5a decide again after a cancel', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
+
+/* 5b rejecting puts back what the calibrator corrected: serial, tolerance, each cycle's tolerance */
+IF @CycleItem IS NULL
+    INSERT @Out SELECT N'5 review', N'5b reject restores the report', N'-', N'-', N'SKIP - no live calibration cycle';
+ELSE
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @CycleItem, N'MBA1030T wrong tolerance');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CustomerPortalRequestId, CalibratorId,
+                                          OpenedByUserId, BeforeSerialNumber, BeforeNextCalibrationDate,
+                                          BeforeActualCalibrationDate, BeforeTolerance, BeforeHumidityTolerance,
+                                          BeforeCalibrationStatusId, BeforeRemarksLockedDate, BeforeCycleTolerances)
+    SELECT x.OrderDetailId, x.OrderDetailsItemId, 1, @Req, @DeciderId, @DeciderId, x.SerialNumber, x.NextCalibrationDate,
+           x.ActualCalibrationDate, x.Tolerance, x.HumidityTolerance, x.CalibrationStatusId, x.RemarksLockedDate,
+           (SELECT c.CycleUid AS cycleUid, c.ToleranceValue AS toleranceValue, c.ToleranceStart AS toleranceStart,
+                   c.ToleranceEnd AS toleranceEnd, c.SecondaryToleranceValue AS secondaryToleranceValue,
+                   c.SecondaryToleranceStart AS secondaryToleranceStart, c.SecondaryToleranceEnd AS secondaryToleranceEnd
+            FROM dbo.CalibrationCycles AS c WHERE c.OrderDetailsItemId = x.OrderDetailsItemId AND c.IsDeleted = 0
+            FOR JSON PATH, INCLUDE_NULL_VALUES)
+    FROM dbo.OrderDetailsItems AS x WHERE x.OrderDetailId = @CycleOd AND x.OrderDetailsItemId = @CycleItem;
+
+    DECLARE @SerialBefore NVARCHAR(50), @TolBefore DECIMAL(18,6), @CycleTolBefore DECIMAL(18,6);
+    SELECT @SerialBefore = SerialNumber, @TolBefore = Tolerance FROM dbo.OrderDetailsItems
+    WHERE OrderDetailId = @CycleOd AND OrderDetailsItemId = @CycleItem;
+    SELECT @CycleTolBefore = ToleranceStart FROM dbo.CalibrationCycles
+    WHERE OrderDetailsItemId = @CycleItem AND CalibrationCycleStartDate = @CycleStart AND IsDeleted = 0;
+
+    UPDATE dbo.OrderDetailsItems SET SerialNumber = N'MBA1030T-SN', Tolerance = ISNULL(Tolerance, 0) + 1
+    WHERE OrderDetailId = @CycleOd AND OrderDetailsItemId = @CycleItem;
+    UPDATE dbo.CalibrationCycles SET ToleranceStart = ISNULL(ToleranceStart, 0) - 0.25
+    WHERE OrderDetailsItemId = @CycleItem AND CalibrationCycleStartDate = @CycleStart AND IsDeleted = 0;
+
+    TRUNCATE TABLE #Res;
+    INSERT #Res EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
+        @Status = N'Rejected', @ResolutionNotes = N'MBA1030T not our mistake';
+
+    SELECT @S = CONCAT(IIF(EXISTS (SELECT 1 FROM dbo.OrderDetailsItems
+                                   WHERE OrderDetailId = @CycleOd AND OrderDetailsItemId = @CycleItem
+                                     AND ISNULL(SerialNumber, N'') = ISNULL(@SerialBefore, N'')
+                                     AND ISNULL(Tolerance, -1) = ISNULL(@TolBefore, -1)), N'report', N'?'), N'/',
+                       IIF(EXISTS (SELECT 1 FROM dbo.CalibrationCycles
+                                   WHERE OrderDetailsItemId = @CycleItem AND CalibrationCycleStartDate = @CycleStart
+                                     AND IsDeleted = 0 AND ISNULL(ToleranceStart, -1) = ISNULL(@CycleTolBefore, -1)), N'cycle', N'?'));
+    INSERT @Out SELECT N'5 review', N'5b reject restores serial, tolerance and cycle tolerance', N'report/cycle', @S,
+           IIF(@S = N'report/cycle', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'5 review', N'5b reject restores the report', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
+
+/* 5c a report without a calibration date cannot be reissued */
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    UPDATE dbo.OrderDetailsItems SET ActualCalibrationDate = NULL WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+    INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
+    VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @Item, N'MBA1030T wrong expiry date');
+    SET @Req = SCOPE_IDENTITY();
+    INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber) VALUES (@Req, @Item, @Base);
+    EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req, @UpdateCause = N'Lab';
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5c no calibration date: refused', N'52045', CAST(@Err AS NVARCHAR(10)),
+       IIF(@Err = 52045, N'PASS', N'FAIL');
+
+/* 5d identification: the calibration date stays, the serial number may change */
+DECLARE @CalDate DATETIME2(0) = (SELECT ActualCalibrationDate FROM dbo.OrderDetailsItems
+                                 WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item);
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+    VALUES (@Od, @Item, 1, @DeciderId, @DeciderId);
+    DECLARE @OtherDate DATETIME2(0) = DATEADD(DAY, -3, ISNULL(@CalDate, SYSDATETIME()));
+    EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+        @ActualCalibrationDate = @OtherDate;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5d identification: another calibration date refused', N'55001', CAST(@Err AS NVARCHAR(10)),
+       IIF(@Err = 55001, N'PASS', N'FAIL');
+
+SET @Err = NULL;
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+    VALUES (@Od, @Item, 1, @DeciderId, @DeciderId);
+    EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
+        @ActualCalibrationDate = @CalDate, @SerialNumber = N'MBA1030T-SN';
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    SET @S = LEFT(ERROR_MESSAGE(), 150);
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+INSERT @Out SELECT N'5 review', N'5d identification: same date, new serial: saved', N'no error',
+       IIF(@Err IS NULL, N'no error', CONCAT(@Err, N' ', @S)), IIF(@Err IS NULL, N'PASS', N'FAIL');
+
+/* 5e the sensors table: flipping a master value's compensation flag is a result change */
+IF @PointItem IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems
+                                     WHERE OrderDetailsItemId = @PointItem AND IsDeleted = 0 AND MasterValue IS NOT NULL)
+    INSERT @Out SELECT N'5 review', N'5e compensation flag', N'-', N'-', N'SKIP - no point with a master value';
+ELSE
+BEGIN
+    DECLARE @Flipped NVARCHAR(MAX) =
+        (SELECT @PointItem AS OrderDetailsItemId,
+                JSON_QUERY((SELECT p.MeasurmentPointsToOrderDetailsItemId, p.MeasurmentPointName,
+                                   p.MeasurmentPointCoordX, p.MeasurmentPointCoordY, p.SensorMeasurementDeviceId,
+                                   p.ChannelNumber, p.MasterValue, p.MasterValueUnitId, p.AdditionalValue,
+                                   p.AdditionalValueUnitId, p.StabilityValue, p.UncertancyValue, p.MeasuredValue,
+                                   p.MeasuredValueUnitId, p.SerialNumber, p.MbaReportNumber, p.Tolerance, p.NominalValue,
+                                   CAST(p.PairId AS NVARCHAR(50)) AS PairId,
+                                   CAST(IIF(p.MasterValue IS NULL, ISNULL(p.MasterValueIsCompensated, 0),
+                                            1 - ISNULL(p.MasterValueIsCompensated, 0)) AS BIT) AS MasterValueIsCompensated
+                            FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
+                            WHERE p.OrderDetailsItemId = @PointItem AND p.IsDeleted = 0
+                            FOR JSON PATH, INCLUDE_NULL_VALUES)) AS Points
+         FOR JSON PATH, INCLUDE_NULL_VALUES);
+    SET @Err = NULL;
+    BEGIN TRY
+        BEGIN TRAN;
+        INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+        VALUES (@PointOd, @PointItem, 1, @DeciderId, @DeciderId);
+        EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @Decider, @Data = @Flipped;
+        ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'5 review', N'5e a flipped compensation flag is refused', N'55001', CAST(@Err AS NVARCHAR(10)),
+           IIF(@Err = 55001, N'PASS', N'FAIL');
+END;
+
+/* 5f lastIssuedLevel counts the archive too */
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT dbo.CalibrationReportFile (OrderDetailsItemId, MbaReportNumber, SourceKind, Variant, UpdateLevel,
+                                      CoversFrom, CoversTo, StorageKey)
+    VALUES (@Item, ISNULL(@Base, N'x'), 2, N'', 2, 1, 1, N'mba1030t/archive-u2.pdf');
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId,
+                                          BaseMbaReportNumber)
+    VALUES (@Od, @Item, 3, @DeciderId, @DeciderId, @Base);
+    TRUNCATE TABLE #Rev;
+    INSERT #Rev EXEC dbo.GetReportRevision @LoggedInUserEmail = @Decider, @OrderDetailsItemId = @Item, @OrderDetailId = @Od;
+    SELECT @S = CONCAT(MAX(updateLevel), N'/', MAX(lastIssuedLevel)) FROM #Rev;
+    INSERT @Out SELECT N'5 review', N'5f u3 open after archived u2: lastIssuedLevel 2', N'3/2', @S,
+           IIF(@S = N'3/2', N'PASS', N'FAIL');
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT @Out SELECT N'5 review', N'5f lastIssuedLevel', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
+END CATCH;
+
+/* =============================================================================================
    Nothing left behind
    ============================================================================================= */
 SELECT @N = (SELECT COUNT(*) FROM dbo.CustomerPortalRequest WHERE Reason LIKE N'MBA1030T%')
