@@ -132,6 +132,8 @@ $buildInfo = [ordered]@{
     builtOn             = $env:COMPUTERNAME
     database            = "$DbServer,$DbPort/$DbName"
     dirty               = $dirty
+    # MBA-1012 6c-2 (review of #135): a test build carries the STAGE login; Tag-StationRelease.ps1 refuses it
+    includeStage        = [bool]$IncludeStage
     calibrationSoftware = [ordered]@{ commit = $serverSource.commit; branch = $serverSource.branch }
     app                 = [ordered]@{ commit = $appSource.commit; branch = $appSource.branch }
 }
@@ -228,7 +230,10 @@ $packedInfo = Join-Path $root 'Installer\assets\build-info.json'
 Write-Json $packedInfo $buildInfo
 Push-Location (Join-Path $root 'Installer')
 try {
-    & $iscc $iss "/DWebAppStandalone=$standalone" "/DWebAppStatic=$static" "/DWebAppPublic=$public" "/DWebAppEnvExample=$(Join-Path $WebAppRoot '.env.example')" | Tee-Object -Variable isccOut | Out-Null
+    # a test build gets its own name, so it never overwrites (or passes for) the production installer of its version
+    $isccArgs = @("/DWebAppStandalone=$standalone", "/DWebAppStatic=$static", "/DWebAppPublic=$public", "/DWebAppEnvExample=$(Join-Path $WebAppRoot '.env.example')")
+    if ($IncludeStage) { $isccArgs += "/FCalibrationSoftware-Setup-v$version-TEST" }
+    & $iscc $iss @isccArgs | Tee-Object -Variable isccOut | Out-Null
     if ($LASTEXITCODE -ne 0) {
         $isccOut | Select-Object -Last 15
         throw "ISCC failed ($LASTEXITCODE)"
@@ -247,7 +252,7 @@ finally {
 # ---------------------------------------------------------------------------
 Write-Host "[5/5] payload check"
 $compressed = ($isccOut | Select-String -Pattern 'Compressing:').Count
-$exe = Join-Path $root "Installer\CalibrationSoftware-Setup-v$version.exe"
+$exe = Join-Path $root ("Installer\CalibrationSoftware-Setup-v$version" + $(if ($IncludeStage) { '-TEST' } else { '' }) + '.exe')
 if (-not (Test-Path $exe)) { throw "Installer not produced: $exe" }
 $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 
@@ -281,4 +286,5 @@ $infoFile = [IO.Path]::ChangeExtension($exe, '.build-info.json')
 Write-Json $infoFile $buildInfo
 Write-Host "Info   : $infoFile"
 if ($dirty) { Write-Host "DIRTY  : built with uncommitted changes (-AllowDirty) - not for shipping" }
+if ($IncludeStage) { Write-Host "TEST   : carries the STAGE login (-IncludeStage) - for a test bench only, never for a production station" }
 Write-Host "OK"

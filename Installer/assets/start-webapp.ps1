@@ -99,9 +99,17 @@ if (-not (Test-Path $server)) {
     Exit-WithLogs 'no server.js'
 }
 
+# MBA-1012 6c-2 (review of #135): the target is resolved, trimmed and exported whatever happens below, so env.js
+# follows it also when the machine presets REMOTE_DATABASE_URL (then that preset is used, and said so)
+$target = 'PROD'
+if ($env:MABA_DB_TARGET -and $env:MABA_DB_TARGET.Trim()) { $target = $env:MABA_DB_TARGET.Trim().ToUpper() }
+$env:MABA_DB_TARGET = $target
+
+if ($env:REMOTE_DATABASE_URL) {
+    Write-Log "WARNING: REMOTE_DATABASE_URL is preset in the environment; it is used as it is (MABA_DB_TARGET=$target)."
+}
+
 if (-not $env:REMOTE_DATABASE_URL) {
-    $target = 'PROD'
-    if ($env:MABA_DB_TARGET) { $target = $env:MABA_DB_TARGET.ToUpper() }
 
     $envFile = Join-Path $webapp '.env'
     if (-not (Test-Path $envFile)) {
@@ -124,9 +132,6 @@ if (-not $env:REMOTE_DATABASE_URL) {
     }
 
     $env:REMOTE_DATABASE_URL = $value
-    # MBA-1012 6c-2: env.js picks REMOTE_DATABASE_URL_<MABA_DB_TARGET> (else the plain one); without it, a
-    # test build's .env with both lines made it prefer STAGE whatever this script chose
-    $env:MABA_DB_TARGET = $target
     Write-Log "Resolved REMOTE_DATABASE_URL from REMOTE_DATABASE_URL_$target."
 }
 

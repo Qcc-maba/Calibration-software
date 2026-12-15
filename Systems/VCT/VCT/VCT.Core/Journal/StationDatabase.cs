@@ -23,13 +23,22 @@ namespace Maba.VCT.Core.Journal
         public const string Prod = "PROD";
         public const string Stage = "STAGE";
 
-        /// <summary>MABA_DB_TARGET from the process, else the machine environment (upper case), or null.</summary>
+        /// <summary>
+        /// MABA_DB_TARGET (upper case), or null. Review of #135: a Windows service inherits the environment the Service
+        /// Control Manager had at boot, so a later <c>setx /M</c> would reach it only after a reboot - as a service the
+        /// machine value (read from the registry, current) decides, also when it was removed. A console run takes its
+        /// own process value first, as a developer sets it.
+        /// </summary>
         public static string RequestedTarget(Func<string, string> environment = null)
         {
-            var value = environment != null
-                ? environment(TargetVariable)
-                : Environment.GetEnvironmentVariable(TargetVariable)
-                  ?? Environment.GetEnvironmentVariable(TargetVariable, EnvironmentVariableTarget.Machine);
+            string value;
+            if (environment != null) value = environment(TargetVariable);
+            else if (!Environment.UserInteractive) value = Environment.GetEnvironmentVariable(TargetVariable, EnvironmentVariableTarget.Machine);
+            else
+            {
+                value = Environment.GetEnvironmentVariable(TargetVariable)
+                        ?? Environment.GetEnvironmentVariable(TargetVariable, EnvironmentVariableTarget.Machine);
+            }
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToUpperInvariant();
         }
 

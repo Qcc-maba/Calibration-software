@@ -424,7 +424,8 @@ namespace Maba.VCT.Core
         /// after seq N (absent: from its start), oldest first, ready to copy to the database: every channel of the
         /// scan with its raw value, corrected value (null when there is none), flag, sensor and units, and the
         /// scan's station time and UTC. Answered
-        /// <c>{"op":"Samples","journal":true,"session","scans":[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}],"more","lastSeq","restarted"}</c>,
+        /// <c>{"op":"Samples","journal":true,"session","scans":[{seq,logger,serial,time,utc,channels:[{ch,sensor,raw,value,units,flag}]}],"more","lastSeq","restarted","db"}</c>
+        /// (db, 6c-2: the database the session began on, PROD / STAGE, null before 6c-2),
         /// paged as GetEvents (a page naming a session that is no longer open gets the open one from its start,
         /// with <c>restarted</c>). <c>busy</c> true: the session's files are still being read - ask again shortly.
         /// <c>skipped</c> counts the rows of the page that could not be built (no configuration for them, a time
@@ -633,7 +634,8 @@ namespace Maba.VCT.Core
 
         /// <summary>
         /// MBA-1012 6c: <c>{"op":"ListSessions"}</c> - the open session and the closed ones still on disk, oldest
-        /// first. Answered <c>{"op":"Sessions","journal":true,"open","sessions":[{session,closedAt,closeReason,lastSampleSeq,confirmedUpTo}]}</c>;
+        /// first. Answered <c>{"op":"Sessions","journal":true,"open","sessions":[{session,closedAt,closeReason,lastSampleSeq,confirmedUpTo,db}]}</c>
+        /// (db, 6c-2: PROD / STAGE, null for a session begun before 6c-2);
         /// a session whose confirmedUpTo is below its lastSampleSeq still has samples to copy (GetSamples naming it).
         /// </summary>
         private void SendSessions(WebSocketDeviceHost client)

@@ -279,6 +279,33 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ASessionBegunBefore6c2_IsNotContinuedOnceTheDatabaseIsKnown()
+        {
+            // review of #135: a session with no database recorded would mix the scans of two databases
+            string old;
+            using (var j = NewJournal())
+            {
+                int r = StartWithLogger(j); // no DatabaseTarget: as before 6c-2
+                Assert.IsTrue(j.RecordScan(r, T0.AddSeconds(30), null, new double?[] { 1, 2 }, null));
+                old = j.SessionId;
+                Assert.IsNull(j.DatabaseOf(old));
+            }
+            using (var j = NewJournal())
+            {
+                j.DatabaseTarget = StationDatabase.Stage;
+                Assert.IsNull(j.OpenLatest());
+                var listed = j.ListClosedSessions().Single();
+                Assert.AreEqual(old, (string)listed["session"]);
+                StringAssert.StartsWith((string)listed["closeReason"], "database not recorded");
+            }
+            using (var j = NewJournal())
+            {
+                // and a station whose database is not known goes on as before
+                Assert.IsNull(j.OpenLatest(), "already closed");
+            }
+        }
+
+        [TestMethod]
         public void StationDatabase_NamesTheTarget_AndSwitchesOnlyATestBuildToStage()
         {
             Assert.AreEqual(StationDatabase.Prod, StationDatabase.TargetOf("Server=x;Database=CalibratorProd;User Id=u;Password=p;"));

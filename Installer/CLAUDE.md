@@ -28,14 +28,19 @@ the duration of the compile and puts STAGE back. Never commit it pointing at PRO
 - **A test build** (`Build-Station-Installer.ps1 -IncludeStage`) also ships:
   - `REMOTE_DATABASE_URL_STAGE` in the `.exe.config` (the committed `App.config`'s STAGE string);
   - `REMOTE_DATABASE_URL_STAGE` in the `.env` (from `app\.env`).
-- **Switching a test bench:** `setx /M MABA_DB_TARGET STAGE`, then restart the station.
+- **Switching a test bench:** `setx /M MABA_DB_TARGET STAGE` (or `PROD`, or delete it), then restart the station
+  software. The ComServer runs as a service, so it reads the **machine** value (the registry, current), not the
+  environment the service inherited at boot: no Windows reboot needed.
+- **A test build is named `CalibrationSoftware-Setup-v<version>-TEST.exe`,** records `includeStage: true` in its
+  build-info, and `Tag-StationRelease.ps1` refuses it. It never overwrites the production installer of its version.
   - The ComServer re-points `REMOTE_DATABASE_URL` at startup (`StationDatabase.Apply`, logged as
     `[STARTUP] Database: ...`).
   - `start-webapp.ps1` picks `_STAGE` and exports `MABA_DB_TARGET`, which `env.js` follows.
 - **On a production build,** `MABA_DB_TARGET=STAGE` makes the web app refuse to start ("not found in
   .env"), and the ComServer logs an ERROR and stays on PROD.
 - **Each journal session records the database it began on** (`SessionStarted.db`) and is copied only to
-  that one. A session resumed after a switch is closed ("database changed to ...").
+  that one. A session resumed after a switch is closed ("database changed to ..."), and so is one begun before
+  6c-2, which records none.
 
 Things that cost a day each and will not be obvious:
 

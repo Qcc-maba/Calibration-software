@@ -211,15 +211,7 @@ namespace Maba.VCT.Core.Journal
                     if (state != null && !state.Closed)
                     {
                         var resumed = Resume(dir, state);
-                        // MBA-1012 6c-2: the station was switched to the other database since; that session's scans
-                        // belong to the database it began on - it is closed, and the next scan starts one for this one
-                        if (resumed != null && state.Db != null && DatabaseTarget != null
-                            && !string.Equals(state.Db, DatabaseTarget, StringComparison.Ordinal))
-                        {
-                            CloseSessionLocked("database changed to " + DatabaseTarget, carryLoggers: false);
-                            return null;
-                        }
-                        return resumed;
+                        return resumed != null && CloseIfOtherDatabaseLocked(state) ? null : resumed;
                     }
                 }
                 return null;
@@ -253,8 +245,10 @@ namespace Maba.VCT.Core.Journal
                         if (resumed != null && !resumed.Closed)
                         {
                             var resumedId = Resume(resumeDir, resumed);
-                            if (resumedId != null || _resumeDir != null) return resumedId;
-                            // Given up just now: fall through to a new session.
+                            // review of #135: a session resumed late (its files were locked at start-up) is checked too
+                            if (resumedId != null && !CloseIfOtherDatabaseLocked(resumed)) return resumedId;
+                            if (resumedId == null && _resumeDir != null) return null;
+                            // Given up just now, or closed for its database: fall through to a new session.
                         }
                         _resumeDir = null;
                     }
@@ -408,6 +402,22 @@ namespace Maba.VCT.Core.Journal
                 // When it cannot open now, the next record opens it and the carry is written then.
                 EnsureSession(reason == "idle" ? "after idle" : "after " + reason);
             }
+        }
+
+        /// <summary>
+        /// MBA-1012 6c-2: closes the session just resumed when it does not belong to this run's database - the station
+        /// was switched since - so its scans stay with the database it began on and the next record starts a session for
+        /// this one. A session begun before 6c-2 records no database (review of #135): with this run's known, it is
+        /// closed too, so scans of two databases never share one session. True when it closed it. Under _lock.
+        /// </summary>
+        private bool CloseIfOtherDatabaseLocked(SessionState resumed)
+        {
+            if (DatabaseTarget == null || _state == null || !ReferenceEquals(_state, resumed)) return false;
+            if (string.Equals(resumed.Db, DatabaseTarget, StringComparison.Ordinal)) return false;
+            CloseSessionLocked(resumed.Db == null
+                ? "database not recorded (begun before 6c-2), now " + DatabaseTarget
+                : "database changed to " + DatabaseTarget, carryLoggers: false);
+            return true;
         }
 
         /// <summary>
@@ -1457,7 +1467,7 @@ namespace Maba.VCT.Core.Journal
 
         /// <summary>
         /// MBA-1012 6c: the closed sessions still on disk, oldest first: <c>{session, closedAt, closeReason,
-        /// lastSampleSeq, confirmedUpTo}</c>. A session closed before 6c has no lastSampleSeq; its lastSeq stands in.
+        /// lastSampleSeq, confirmedUpTo, db}</c> (db: PROD / STAGE, null for a session begun before 6c-2). A session closed before 6c has no lastSampleSeq; its lastSeq stands in.
         /// </summary>
         public IList<JObject> ListClosedSessions()
         {
