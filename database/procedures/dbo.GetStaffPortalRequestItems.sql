@@ -74,8 +74,8 @@ BEGIN
         LEFT JOIN dbo.OrderDetails   AS xd ON xd.OrderDetailId   = x.OrderDetailId
         LEFT JOIN dbo.OrderWorkPlans AS xw ON xw.OrderWorkPlanId = xd.OrderWorkPlanId
         WHERE x.OrderDetailsItemId = i.OrderDetailsItemId
-        ORDER BY ISNULL(x.IsDeleted, 0),
-                 CASE WHEN xw.CustomerId = req.CustomerId THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN xw.CustomerId = req.CustomerId THEN 0 ELSE 1 END,
+                 ISNULL(x.IsDeleted, 0),
                  CASE WHEN x.MbaReportNumber = i.MbaReportNumber THEN 0 ELSE 1 END,
                  x.OrderDetailId DESC
     ) AS it
