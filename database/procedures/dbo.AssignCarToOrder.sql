@@ -49,6 +49,8 @@
 --      RemoveCarAssignment's job. Optional and last, so existing callers keep the merge.
 --      A slot change is silent in both modes: nobody on the car-day is notified (adding
 --      slots never notified either). Announcing changed hours would be a new notification.
+--   5. MBA-1046 (2026-12-15): the back-fill below runs only when this call creates the car-day.
+--      An existing car-day is left with exactly who is on it (an emptied car-day is now kept).
 --   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
 --      adopted whatever their date (they carry the order's start date, never NULL), and a
 --      car-day with nobody on it copies from the order's earliest day on any car when this car
@@ -154,6 +156,12 @@ BEGIN TRY
 		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
 				AND cto.AssignDate = @Date AND cto.IsDeleted = 0
 
+		/* MBA-1046 (2026-12-15): only a car-day created by this call takes in the order's equipment
+		   and calibrators below. An existing car-day keeps exactly who is on it, including nobody:
+		   a coordinator who emptied it (dbo.AssignCalibratorsToOrder rule 5 keeps the car-day now)
+		   must not see the removed people come back on the next change to its hours. */
+		DECLARE @IsNewCarDay BIT = IIF(@exists IS NULL, 1, 0)
+
 		IF @exists IS NULL
 
 		INSERT [dbo].[CarsToOrder](CarId,OrderWorkPlanId,AssignDate,AssignQuater0,AssignQuater1,AssignQuater2,AssignQuater3,UpdateUserID)
@@ -179,6 +187,8 @@ BEGIN TRY
 		WHERE CarId = @CarID AND OrderWorkPlanId = @OrderWorkPlanId
 				AND AssignDate = @Date AND IsDeleted = 0
 
+		IF @IsNewCarDay = 1
+		BEGIN
 		/* MBA-1046: bring the order's equipment and calibrators onto this car-day.
 		   1. Adopt the rows that are on no car yet. dbo.AssignCalibratorsToOrder writes a
 		      calibrator with the order's start date and no car, so the old test "CarId and
@@ -289,6 +299,7 @@ BEGIN TRY
 				                WHERE busy.CalibratorId = src.CalibratorId AND busy.AssigmentDate = @Date
 				                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
 			ORDER BY IIF(src.CarId = @CarID, 0, 1), src.AssigmentDate, src.CarId
+		END
 
 	COMMIT
 END TRY

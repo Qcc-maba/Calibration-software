@@ -12,7 +12,7 @@
       ClientConfirmationStatus  — current status, ENG ('New' when the column is NULL)
       IsCancelled
       IsInHouse                 — 1 when the order has no live external line; see below
-      PlacementDate             — תאריך שיבוץ: earliest CalibratorsToWorkPlan.AssigmentDate
+      PlacementDate             — תאריך שיבוץ: first live CarsToOrder day (MBA-1046), else earliest calibrator date
       SiteAddress               — אתר הלקוח (first non-empty site on the order lines)
       CalibrationRange          — תחומי הכיול, comma separated MainCategories (Priority: תחום כיול)
       ContactName / ContactEmail / ContactPhone — the recipient of the e-mail
@@ -122,10 +122,17 @@ BEGIN
                                  AND od.IsInHouse = 0)
                   THEN 0 ELSE 1 END AS BIT)        AS IsInHouse,
 
-        (SELECT MIN(ctwp.AssigmentDate)
-         FROM dbo.CalibratorsToWorkPlan AS ctwp
-         WHERE ctwp.OrderWorkPlanId = wp.OrderWorkPlanId
-           AND ctwp.IsDeleted = 0)                 AS PlacementDate,
+        /* MBA-1046 (2026-12-15): the first live car-day; the earliest calibrator date only when the
+           order has no car-day. Calibrators on no car have no date any more, and a car-day can
+           now stand with nobody on it. */
+        COALESCE((SELECT MIN(cto.AssignDate)
+                  FROM dbo.CarsToOrder AS cto
+                  WHERE cto.OrderWorkPlanId = wp.OrderWorkPlanId
+                    AND cto.IsDeleted = 0),
+                 (SELECT MIN(ctwp.AssigmentDate)
+                  FROM dbo.CalibratorsToWorkPlan AS ctwp
+                  WHERE ctwp.OrderWorkPlanId = wp.OrderWorkPlanId
+                    AND ctwp.IsDeleted = 0))       AS PlacementDate,
 
         (SELECT TOP (1) NULLIF(LTRIM(RTRIM(cs.CustomerSiteAddress)), N'')
          FROM #OrderSites AS s

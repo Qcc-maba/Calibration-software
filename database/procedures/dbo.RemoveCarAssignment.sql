@@ -18,6 +18,10 @@
 --   3. Notify whom was removed. The list was read before the transaction and could differ
 --      from the rows the UPDATE changed; it now comes from the UPDATE's OUTPUT.
 --   4. A person's last row on the order goes back on no car instead of being deleted (PR #91).
+--   5. ...and with no date (2026-12-15, Eyal's retest, Jira 38953 / decision 39001). A row on no
+--      car is "on the order, not on a car yet" and has no day; the old date kept the person
+--      busy on a day their order no longer had a car (the calibrators dialog, GetAllCalibrators,
+--      the customer's upcoming date and the approval e-mail all read it).
 --
 -- Side effects worth knowing (unchanged, see MBA-1046):
 --   - The calibrator and equipment rows of that order, car and day leave the day too: deleted
@@ -91,6 +95,7 @@ BEGIN
 			UPDATE ca
 			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
 				CarId = IIF(p.Keep = 1, NULL, ca.CarId),
+				AssigmentDate = IIF(p.Keep = 1, NULL, ca.AssigmentDate),
 			    UpdatedDate = GETDATE(),
 				UpdateUserID = @LoggedInUserId
 			OUTPUT inserted.CalibratorId INTO @Removed(CalibratorId)
@@ -120,6 +125,7 @@ BEGIN
 			UPDATE md
 			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
 				CarId = IIF(p.Keep = 1, NULL, md.CarId),
+				AssigmentDate = IIF(p.Keep = 1, NULL, md.AssigmentDate),
 				UpdatedDate = GETDATE(),
 				UpdateUserID = @LoggedInUserId
 			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
