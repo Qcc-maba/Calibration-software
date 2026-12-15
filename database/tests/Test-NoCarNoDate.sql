@@ -10,7 +10,8 @@
         2  ...and the busy lookup for that day no longer finds the calibrator on this order
         3  dbo.AssignCalibratorsToOrder with no car adds the calibrator with no date
         4  dbo.AssignCarToOrder on a new car-day takes the dateless row and gives it the car-day's date
-        5  a move onto a car-day the order already has (empty) keeps the crew (PR #136 review)
+        5  a move (@CarryCrew = 1) onto a car-day the order already has (empty) keeps the crew
+        7  a plain assign of another slot on an emptied car-day (the scheduling grid) refills nobody
         6  dbo.AssignEquipmentToOrder with no car saves the device with no date
 
     An active order with no live calibrator rows, an active user, a car and a device, on 2030 dates,
@@ -109,7 +110,7 @@ BEGIN TRY
     /* 5: the app's move D2 -> D3 when the order already has an (empty) car-day on D3:
           AssignCarToOrder on the target, then RemoveCarAssignment on the source. */
     INSERT dbo.CarsToOrder (CarId, OrderWorkPlanId, AssignDate, AssignQuater0, UpdateUserID) VALUES (@Car, @Wp, @D3, 1, 0);
-    EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'2', @LoggedInUserEmail = @Email;
+    EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'2', @LoggedInUserEmail = @Email, @CarryCrew = 1;
     EXEC dbo.RemoveCarAssignment @OrderWorkPlanId = @Wp, @AssigmentDate = @D2, @CarId = @Car, @LoggedInUserEmail = @Email;
     SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CalibratorId IN (@Cal, @Cal2) AND IsDeleted = 0 AND CarId = @Car AND AssigmentDate = @D3;
     SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId = @Car AND AssigmentDate = @D3;
@@ -121,6 +122,15 @@ BEGIN TRY
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @DevIds, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
     SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId IS NULL AND AssigmentDate IS NULL;
     INSERT @Out VALUES (N'6 a device saved with no car has no date', N'1', CAST(@NDev AS NVARCHAR(10)), IIF(@NDev = 1, N'PASS', N'FAIL'));
+
+    /* 7: the scheduling grid ticks another slot on a car-day that was emptied on purpose. */
+    DECLARE @Ids2 NVARCHAR(40) = CONCAT(@Cal, N',', @Cal2);
+    EXEC dbo.AssignCalibratorsToOrder @OrderNumber = @Order, @StartDate = @D3, @CalibratorIDs = N'', @Note = NULL, @CarId = @Car, @LoggedInUserEmail = @Email, @ReplaceCalibrators = 1;
+    DECLARE @Emptied INT = (SELECT COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CarId = @Car AND AssigmentDate = @D3 AND IsDeleted = 0);
+    EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'3', @LoggedInUserEmail = @Email;
+    SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND CarId = @Car AND AssigmentDate = @D3 AND IsDeleted = 0;
+    INSERT @Out VALUES (N'7 ticking another slot on an emptied car-day refills nobody', N'emptied 0, after 0',
+        CONCAT(N'emptied ', @Emptied, N', after ', @N), IIF(@Emptied = 0 AND @N = 0, N'PASS', N'FAIL'));
 END TRY
 BEGIN CATCH
     SET @Err = LEFT(CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE(), N' (line ', ERROR_LINE(), N')'), 400);
