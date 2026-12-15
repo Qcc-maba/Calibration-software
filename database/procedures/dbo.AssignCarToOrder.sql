@@ -50,9 +50,17 @@
 --      A slot change is silent in both modes: nobody on the car-day is notified (adding
 --      slots never notified either). Announcing changed hours would be a new notification.
 --   4. MBA-1046: the order's equipment and calibrators follow the car. Rows on no car are
---      adopted whatever their date (they carry the order's start date, never NULL), and a
---      car-day with nobody on it copies from the order's earliest day on any car when this car
---      has none. Only live rows are read or moved. See the comment above the back-fill.
+--      adopted (they have no date since 2026-12-15; older ones carried one), and a car-day with
+--      nobody on it copies from the order's earliest day on any car when this car has none.
+--      Only live rows are read or moved. See the comment above the back-fill.
+--   5. MBA-1046 (2026-12-15, PR #136): a car-day this call CREATES takes the crew in (adopt and
+--      copy below). An EXISTING car-day keeps exactly who is on it, including nobody - a car-day
+--      emptied on purpose is kept (decision 39001) and no later call may refill it, whether an
+--      hours edit or a slot ticked in the scheduling grid - unless the caller says it is a move:
+--      @CarryCrew = 1, sent only by the app's car / day edit (this call on the target, then
+--      dbo.RemoveCarAssignment on the source), so a move onto a car-day the order already has
+--      still carries its crew. A plain assign cannot be told apart from a move, hence the flag.
+--      Optional and last; without it existing car-days are never back-filled.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @CarID INT,
@@ -60,7 +68,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignCarToOrder]
 @Date DATE,
 @QuartersOfDay NVARCHAR(10),
 @LoggedInUserEmail NVARCHAR(100) = NULL,
-@ReplaceQuarters BIT = 0   -- MBA-1046: 1 = @QuartersOfDay is the car-day's exact set (note 3)
+@ReplaceQuarters BIT = 0,  -- MBA-1046: 1 = @QuartersOfDay is the car-day's exact set (note 3)
+@CarryCrew BIT = 0         -- MBA-1046: 1 = a move; an existing car-day takes the crew in too (note 5)
 --EXEC dbo.AssignCarToOrder @CarID = 3,@OrderNumber = 'LA25101669',@Date = '2025-04-11',@QuartersOfDay ='0,1,2,3'
 
 AS
@@ -154,6 +163,13 @@ BEGIN TRY
 		WHERE cto.CarId = @CarID AND cto.OrderWorkPlanId = @OrderWorkPlanId
 				AND cto.AssignDate = @Date AND cto.IsDeleted = 0
 
+		/* MBA-1046 (2026-12-15, note 5): only a car-day created here, or a move (@CarryCrew = 1),
+		   takes the crew in. An existing car-day otherwise keeps exactly who is on it, including
+		   nobody: a coordinator who emptied it (dbo.AssignCalibratorsToOrder rule 5 keeps it now)
+		   must not see the removed people come back on an hours edit or a slot ticked in the grid
+		   (PR #136 review, round 2). */
+		DECLARE @ShouldBackFill BIT = IIF(@exists IS NULL OR @CarryCrew = 1, 1, 0)
+
 		IF @exists IS NULL
 
 		INSERT [dbo].[CarsToOrder](CarId,OrderWorkPlanId,AssignDate,AssignQuater0,AssignQuater1,AssignQuater2,AssignQuater3,UpdateUserID)
@@ -179,11 +195,12 @@ BEGIN TRY
 		WHERE CarId = @CarID AND OrderWorkPlanId = @OrderWorkPlanId
 				AND AssignDate = @Date AND IsDeleted = 0
 
+		IF @ShouldBackFill = 1
+		BEGIN
 		/* MBA-1046: bring the order's equipment and calibrators onto this car-day.
-		   1. Adopt the rows that are on no car yet. dbo.AssignCalibratorsToOrder writes a
-		      calibrator with the order's start date and no car, so the old test "CarId and
-		      AssigmentDate both NULL" never matched one (STAGE 2026-12-03: 0 such rows, but
-		      17 calibrator and 8 equipment rows with a date and no car). A no-car row means "on the
+		   1. Adopt the rows that are on no car yet, whatever their date: since 2026-12-15 a no-car
+		      row has none, but older ones carried the order's start date, so the old test "CarId
+		      and AssigmentDate both NULL" never matched them. A no-car row means "on the
 		      order, not on a car yet" (MBA-1046 decision, CS PR #91). One row per person or device
 		      is adopted; their other no-car rows are dropped once they are on this car-day.
 		   2. If nothing is on this car-day after that, copy the set of the order's earliest
@@ -289,6 +306,7 @@ BEGIN TRY
 				                WHERE busy.CalibratorId = src.CalibratorId AND busy.AssigmentDate = @Date
 				                  AND busy.CarId <> @CarID AND busy.IsDeleted = 0)
 			ORDER BY IIF(src.CarId = @CarID, 0, 1), src.AssigmentDate, src.CarId
+		END
 
 	COMMIT
 END TRY

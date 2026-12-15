@@ -32,11 +32,9 @@
 --   5. With a @CarId, the list is that car-day's exact set. A calibrator live on the car-day but
 --      not in the list leaves it. If that was their last live row on the order, the row goes
 --      back to no car, as in dbo.RemoveCarAssignment; otherwise it is soft-deleted.
---      If this call took someone off the car-day and nobody is left on it, the car-day itself
---      is retired exactly as RemoveCarAssignment does (decision 2026-12-08, PR #103 review):
---      its CarsToOrder row is soft-deleted and its equipment rows go back to no car (a device's
---      last row on the order) or are soft-deleted. A car-day left alone by the call is never
---      retired, even when it already had nobody on it.
+--      A row put back on no car loses its date too (MBA-1046, 2026-12-15).
+--      A car-day this call leaves with nobody on it is KEPT, car, date, slots and equipment
+--      (MBA-1046 decision 2026-12-15, Jira 39001, replacing the 2026-12-08 decision to retire it).
 --   6. With no @CarId, the list is the order's exact set of NO-CAR calibrators, on any date. A
 --      live no-car row whose calibrator is not in the list is soft-deleted. This is how a
 --      calibrator leaves the order. Each call is its own transaction, so 5 and 6 together are
@@ -177,7 +175,8 @@ BEGIN
         INSERT dbo.CalibratorsToWorkPlan
             (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId)
         OUTPUT inserted.CalibratorId INTO @Added (CalibratorID)
-        SELECT @WorkPlanId, c.CalibratorID, @AssignDate, @LoggedInUserId, @CarId
+        /* MBA-1046 (2026-12-15): a row on no car has no date; only a car-day gives one. */
+        SELECT @WorkPlanId, c.CalibratorID, IIF(@CarId IS NULL, NULL, @AssignDate), @LoggedInUserId, @CarId
         FROM #CalibratorIDs AS c
         WHERE NOT EXISTS (
             SELECT 1
@@ -240,6 +239,7 @@ BEGIN
             UPDATE ca
             SET IsDeleted    = IIF(p.Keep = 1, 0, 1),
                 CarId        = IIF(p.Keep = 1, NULL, ca.CarId),
+                AssigmentDate = IIF(p.Keep = 1, NULL, ca.AssigmentDate),
                 UpdatedDate  = GETDATE(),
                 UpdateUserID = @LoggedInUserId
             OUTPUT inserted.CalibratorId, inserted.IsDeleted INTO @Removed (CalibratorID, Deleted)
@@ -273,40 +273,10 @@ BEGIN
                                 AND (@CarId IS NULL
                                      OR (still.CarId IS NOT NULL AND still.AssigmentDate = @AssignDate)));
 
-            /* Rule 5: a car-day this call emptied is retired, as dbo.RemoveCarAssignment does. */
-            IF @CarId IS NOT NULL AND EXISTS (SELECT 1 FROM @Removed)
-               AND NOT EXISTS (SELECT 1 FROM dbo.CalibratorsToWorkPlan AS left_on
-                               WHERE left_on.OrderWorkPlanId = @WorkPlanId AND left_on.CarId = @CarId
-                                 AND left_on.AssigmentDate = @AssignDate AND left_on.IsDeleted = 0)
-            BEGIN
-                UPDATE dbo.CarsToOrder
-                SET IsDeleted    = 1,
-                    UpdatedDate  = GETDATE(),
-                    UpdateUserID = @LoggedInUserId
-                WHERE OrderWorkPlanId = @WorkPlanId AND CarId = @CarId AND AssignDate = @AssignDate
-                  AND IsDeleted = 0;
-
-                DELETE @Plan;
-
-                INSERT @Plan (Id, Keep)
-                SELECT md.MeasurementDevicesToOrderHeadersId,
-                       IIF(ROW_NUMBER() OVER (PARTITION BY md.MeasurementDeviceId ORDER BY md.MeasurementDevicesToOrderHeadersId) = 1
-                           AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS other
-                                           WHERE other.OrderWorkPlanId = @WorkPlanId AND other.MeasurementDeviceId = md.MeasurementDeviceId
-                                             AND other.IsDeleted = 0
-                                             AND (other.CarId IS NULL OR other.CarId <> @CarId OR other.AssigmentDate <> @AssignDate)), 1, 0)
-                FROM dbo.MeasurementDevicesToOrderHeaders AS md
-                WHERE md.OrderWorkPlanId = @WorkPlanId AND md.CarId = @CarId AND md.AssigmentDate = @AssignDate
-                  AND md.IsDeleted = 0;
-
-                UPDATE md
-                SET IsDeleted    = IIF(p.Keep = 1, 0, 1),
-                    CarId        = IIF(p.Keep = 1, NULL, md.CarId),
-                    UpdatedDate  = GETDATE(),
-                    UpdateUserID = @LoggedInUserId
-                FROM dbo.MeasurementDevicesToOrderHeaders AS md
-                JOIN @Plan AS p ON p.Id = md.MeasurementDevicesToOrderHeadersId;
-            END;
+            /* MBA-1046 (2026-12-15, decision 39001, Eyal overrules the 2026-12-08 decision): a car-day
+               this call emptied is KEPT - the car and its date stay on the order with nobody on it,
+               and the app shows that no calibrator is assigned. dbo.AssignCarToOrder no longer
+               refills an existing car-day, so the removal sticks. */
         END;
 
         COMMIT TRAN;
