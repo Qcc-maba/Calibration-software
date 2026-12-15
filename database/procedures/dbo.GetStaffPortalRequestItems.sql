@@ -16,7 +16,9 @@ GO
     (one item - the calibrator's /report-update/<item> link); one of them is required (52041).
     customerPortalRequestId and requestType are returned so the link can tell which request it is.
 
-    OrderDetailsItemId alone is not unique (database/CLAUDE.md), so the live row is taken.
+    OrderDetailsItemId alone is not unique (database/CLAUDE.md): the live row on the request's
+    customer's order is taken, then the one carrying the request's report number - the same choice
+    as dbo.DecideReportUpdateRequest.
 
     52040  the caller is not an active MBA user
     52041  neither a request nor an item was named
@@ -54,7 +56,11 @@ BEGIN
         ,it.ActualCalibrationDate                                     AS calibrationDate
         ,it.MainCalibratorId                                          AS originalCalibratorId
         ,LTRIM(CONCAT(orig.FirstName, N' ', orig.LastName))           AS originalCalibratorName
-        ,CAST(ISNULL(orig.IsActive, 0) AS BIT)                        AS isOriginalCalibratorActive
+        /* active AND able to open the calibration wizard - dbo.DecideReportUpdateRequest's rule */
+        ,CAST(CASE WHEN orig.IsActive = 1
+                    AND origRole.UserRoleName IN (N'Calibrator', N'TeamLeader', N'LogisticsManager',
+                                                  N'OperationManager', N'SuperAdmin')
+                   THEN 1 ELSE 0 END AS BIT)                          AS isOriginalCalibratorActive
         ,i.AssignedCalibratorId                                       AS assignedCalibratorId
         ,LTRIM(CONCAT(asg.FirstName, N' ', asg.LastName))             AS assignedCalibratorName
     FROM dbo.CustomerPortalRequestItem AS i
@@ -65,12 +71,18 @@ BEGIN
         SELECT TOP (1) x.OrderDetailId, x.MbaReportNumber, x.SerialNumber, x.ActualCalibrationDate,
                        x.MainCalibratorId
         FROM dbo.OrderDetailsItems AS x
+        LEFT JOIN dbo.OrderDetails   AS xd ON xd.OrderDetailId   = x.OrderDetailId
+        LEFT JOIN dbo.OrderWorkPlans AS xw ON xw.OrderWorkPlanId = xd.OrderWorkPlanId
         WHERE x.OrderDetailsItemId = i.OrderDetailsItemId
-        ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC
+        ORDER BY ISNULL(x.IsDeleted, 0),
+                 CASE WHEN xw.CustomerId = req.CustomerId THEN 0 ELSE 1 END,
+                 CASE WHEN x.MbaReportNumber = i.MbaReportNumber THEN 0 ELSE 1 END,
+                 x.OrderDetailId DESC
     ) AS it
     LEFT JOIN dbo.OrderDetails   AS od   ON od.OrderDetailId   = it.OrderDetailId
     LEFT JOIN dbo.OrderWorkPlans AS wp   ON wp.OrderWorkPlanId = od.OrderWorkPlanId
     LEFT JOIN dbo.Users          AS orig ON orig.ID            = it.MainCalibratorId
+    LEFT JOIN dbo.UserRoles      AS origRole ON origRole.UserRoleId = orig.UserRoleId
     LEFT JOIN dbo.Users          AS asg  ON asg.ID             = i.AssignedCalibratorId
     WHERE (@CustomerPortalRequestId     IS NULL OR i.CustomerPortalRequestId     = @CustomerPortalRequestId)
       AND (@CustomerPortalRequestItemId IS NULL OR i.CustomerPortalRequestItemId = @CustomerPortalRequestItemId)

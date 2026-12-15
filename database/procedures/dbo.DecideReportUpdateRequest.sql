@@ -48,6 +48,18 @@ GO
         52035  a chosen calibrator is not an active MBA user
         52036  @CalibratorAssignments names a report that is not in this request, or is not valid JSON
         52037  the notification type is missing - run data/Seed-ReportUpdateNotificationType.sql
+        52044  the request names no report
+
+    Review of PR #132 (2026-12-15):
+      - A request with no reports is refused (52044) instead of "decided" with nobody notified.
+      - A calibrator - original or chosen - must be an active user whose role can open the
+        calibration wizard (Calibrator, TeamLeader, LogisticsManager, OperationManager, SuperAdmin,
+        as the app's viewCalibrationWizard permission): a driver or customer-support user would get
+        a task whose link the wizard turns away. An original calibrator without such a role counts
+        as missing (52034); a chosen one is refused (52035). The same report chosen twice is 52036.
+      - The report row is the one on the request's customer's order (then the one with the request's
+        report number): OrderDetailsItemId alone is not unique, and the highest OrderDetailId could
+        belong to another customer's order.
 
     Returns one row: id, status, updateCause, isBillable, notifiedCalibratorCount.
 */
@@ -102,8 +114,13 @@ BEGIN
 
     BEGIN TRANSACTION;
 
-    DECLARE @Status NVARCHAR(20), @Reason NVARCHAR(1000);
-    SELECT @Status = r.Status, @Reason = r.Reason
+    /* roles that can open the calibration wizard (the app's viewCalibrationWizard) */
+    DECLARE @WizardRoles TABLE (UserRoleName NVARCHAR(100) PRIMARY KEY);
+    INSERT @WizardRoles (UserRoleName)
+    VALUES (N'Calibrator'), (N'TeamLeader'), (N'LogisticsManager'), (N'OperationManager'), (N'SuperAdmin');
+
+    DECLARE @Status NVARCHAR(20), @Reason NVARCHAR(1000), @CustomerId INT;
+    SELECT @Status = r.Status, @Reason = r.Reason, @CustomerId = r.CustomerId
     FROM dbo.CustomerPortalRequest AS r WITH (UPDLOCK, HOLDLOCK)
     WHERE r.CustomerPortalRequestId = @CustomerPortalRequestId
       AND r.RequestType = N'ReportUpdate'
@@ -135,14 +152,23 @@ BEGIN
     FROM dbo.CustomerPortalRequestItem AS i
     OUTER APPLY
     (
-        /* OrderDetailsItemId alone is not unique (database/CLAUDE.md): take the live row */
+        /* OrderDetailsItemId alone is not unique (database/CLAUDE.md): the live row on this
+           customer's order, then the one carrying the request's report number */
         SELECT TOP (1) x.OrderDetailId, x.MbaReportNumber, x.MainCalibratorId
         FROM dbo.OrderDetailsItems AS x
+        LEFT JOIN dbo.OrderDetails   AS xd ON xd.OrderDetailId   = x.OrderDetailId
+        LEFT JOIN dbo.OrderWorkPlans AS xw ON xw.OrderWorkPlanId = xd.OrderWorkPlanId
         WHERE x.OrderDetailsItemId = i.OrderDetailsItemId
-        ORDER BY ISNULL(x.IsDeleted, 0), x.OrderDetailId DESC
+        ORDER BY ISNULL(x.IsDeleted, 0),
+                 CASE WHEN xw.CustomerId = @CustomerId THEN 0 ELSE 1 END,
+                 CASE WHEN x.MbaReportNumber = i.MbaReportNumber THEN 0 ELSE 1 END,
+                 x.OrderDetailId DESC
     ) AS it
     LEFT JOIN dbo.OrderDetails AS od ON od.OrderDetailId = it.OrderDetailId
     WHERE i.CustomerPortalRequestId = @CustomerPortalRequestId;
+
+    IF NOT EXISTS (SELECT 1 FROM @Items)
+        THROW 52044, 'This request names no report.', 1;
 
     /* Operations' choices */
     IF @CalibratorAssignments IS NOT NULL
@@ -160,34 +186,38 @@ BEGIN
                                      WHERE i.CustomerPortalRequestItemId = c.CustomerPortalRequestItemId))
             THROW 52036, 'A calibrator was chosen for a report that is not in this request.', 1;
 
+        IF EXISTS (SELECT 1 FROM @Chosen GROUP BY CustomerPortalRequestItemId HAVING COUNT(*) > 1)
+            THROW 52036, 'The same report was given two calibrators.', 1;
+
         IF EXISTS (SELECT 1 FROM @Chosen AS c
                    WHERE c.CalibratorId IS NULL
                       OR NOT EXISTS (SELECT 1 FROM dbo.Users AS u
                                      INNER JOIN dbo.UserRoles AS ur ON ur.UserRoleId = u.UserRoleId
-                                     WHERE u.ID = c.CalibratorId AND u.IsActive = 1
-                                       AND ur.UserRoleName <> N'Customer'))
-            THROW 52035, 'A chosen calibrator is not an active MBA user.', 1;
+                                     INNER JOIN @WizardRoles AS wr ON wr.UserRoleName = ur.UserRoleName
+                                     WHERE u.ID = c.CalibratorId AND u.IsActive = 1))
+            THROW 52035, 'A chosen calibrator is not an active user who can open the calibration wizard.', 1;
 
         UPDATE i
         SET ChosenCalibratorId = c.CalibratorId
         FROM @Items AS i
-        INNER JOIN (SELECT CustomerPortalRequestItemId, MAX(CalibratorId) AS CalibratorId
-                    FROM @Chosen GROUP BY CustomerPortalRequestItemId) AS c
-            ON c.CustomerPortalRequestItemId = i.CustomerPortalRequestItemId;
+        INNER JOIN @Chosen AS c ON c.CustomerPortalRequestItemId = i.CustomerPortalRequestItemId;
     END
 
     UPDATE i
     SET CalibratorId = COALESCE(i.ChosenCalibratorId, orig.ID)
     FROM @Items AS i
-    LEFT JOIN dbo.Users AS orig ON orig.ID = i.OriginalCalibratorId AND orig.IsActive = 1;
+    LEFT JOIN (dbo.Users AS orig
+               INNER JOIN dbo.UserRoles AS ou ON ou.UserRoleId = orig.UserRoleId
+               INNER JOIN @WizardRoles AS owr ON owr.UserRoleName = ou.UserRoleName)
+        ON orig.ID = i.OriginalCalibratorId AND orig.IsActive = 1;
 
     IF EXISTS (SELECT 1 FROM @Items WHERE CalibratorId IS NULL)
     BEGIN
-        DECLARE @Missing NVARCHAR(400) =
-            (SELECT STRING_AGG(COALESCE(MbaReportNumber, CAST(CustomerPortalRequestItemId AS NVARCHAR(20))), N', ')
+        DECLARE @Missing NVARCHAR(MAX) =
+            (SELECT STRING_AGG(CAST(COALESCE(MbaReportNumber, CAST(CustomerPortalRequestItemId AS NVARCHAR(20))) AS NVARCHAR(MAX)), N', ')
              FROM @Items WHERE CalibratorId IS NULL);
-        DECLARE @MissingMsg NVARCHAR(600) =
-            CONCAT(N'These reports have no active calibrator; choose one: ', @Missing);
+        DECLARE @MissingMsg NVARCHAR(2000) =
+            LEFT(CONCAT(N'These reports have no active calibrator; choose one: ', @Missing), 2000);
         THROW 52034, @MissingMsg, 1;
     END
 

@@ -68,7 +68,9 @@ BEGIN
     OUTER APPLY
     (
         SELECT COUNT(*) AS ItemCount,
-               STRING_AGG(i.MbaReportNumber, N', ') WITHIN GROUP (ORDER BY i.MbaReportNumber) AS ReportNumbers
+               /* NVARCHAR(MAX): over NVARCHAR(100) STRING_AGG stops at 8000 bytes (error 9829) and
+                  one large request would fail the whole list (review of PR #132) */
+               STRING_AGG(CAST(i.MbaReportNumber AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY i.MbaReportNumber) AS ReportNumbers
         FROM dbo.CustomerPortalRequestItem AS i
         WHERE i.CustomerPortalRequestId = r.CustomerPortalRequestId
     ) AS itm
