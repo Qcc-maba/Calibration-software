@@ -27,6 +27,10 @@ npm run verify
 | http | every route answers, `/api/trpc` compiles |
 | browser | signs in, walks every screen, every tab and every dialog; fails on placeholder text or a console error |
 
+**Before wrap-up, run `npm run verify -- --ui`.** That skips the code section: lint and tests run
+only once, when the user wraps the PR up (GIT_ROOT `CLAUDE.md`, "Lint and tests run only at
+wrap-up"). The full `npm run verify` belongs to that wrap-up run.
+
 It reports **"the dev server stopped answering"** separately from "this screen is broken". Believe
 that distinction — it exists because a dead dev server was blamed on screens more than once. A step
 that cannot run reports instead of throwing, so one flaky interaction does not hide the other checks.

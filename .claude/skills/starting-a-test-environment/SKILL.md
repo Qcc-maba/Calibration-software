@@ -1,6 +1,6 @@
 ---
 name: starting-a-test-environment
-description: Bring up a complete local environment to test an app-repo branch or PR by hand - a throwaway git worktree, the Next app, a real or simulated VCT WebSocket, the local or staging database, and the portal sign-in API - then report what is actually wired and tear it all down afterwards. Use when asked to test, try, reproduce or review a PR in a browser rather than by reading the diff, or when someone needs a working copy of the whole system on their machine.
+description: Bring up a complete local environment to test an app-repo branch or PR by hand - a throwaway git worktree, the Next app, a real or simulated VCT WebSocket, the local test database (CalibratorStageTest), and the portal sign-in API - then report what is actually wired and tear it all down afterwards. Use when asked to test, try, reproduce or review a PR in a browser rather than by reading the diff, or when someone needs a working copy of the whole system on their machine.
 ---
 
 # Starting a test environment
@@ -68,16 +68,24 @@ second copy of `node_modules`.
 
 ## 3. Pick the database
 
-### Staging (the default)
+### Local `CalibratorStageTest` (the default, and the only one for testing a ticket)
 
-Nothing to do. `.env` already carries `REMOTE_DATABASE_URL_STAGE`, and `src/env.js` resolves it for
-every non-production build. It is a shared server, not a sandbox - normal reads and ordinary app
-writes are fine, bulk or destructive work is not.
+Tests run against the local Docker container, never against the shared STAGE or PROD servers. The
+container `calibrator-test-sql` (`localhost,14330`) holds two copies of STAGE:
 
-### Local Docker
+| Database | What it is |
+|---|---|
+| `CalibratorStage` | The **baseline**: a full copy of STAGE. Nobody tests on it or changes it. |
+| `CalibratorStageTest` | The **test copy**, restored from the baseline. Tickets are tested here. |
+
+On the user's machine, `C:\Users\skulas\dev\local-scripts` holds the scripts behind them:
+`Reset-CalibratorStageTest.ps1` restores the test copy from the baseline (everything done in it is
+lost). The scheduled task "Sync CalibratorStage local" runs `Sync-CalibratorStageLocal.ps1` every
+Saturday at 21:00: it rebuilds the baseline from STAGE, keeps the old one if the copy fails, then
+resets the test copy. Neither copy has a Priority linked server.
 
 ```powershell
-docker start calibrator-test-sql        # port 14330, database CalibratorTest
+docker start calibrator-test-sql
 docker logs calibrator-test-sql | Select-String 'SQL Server is now ready for client connections'
 ```
 
@@ -85,8 +93,16 @@ Then point the worktree's `.env` at it - the login is `calib_test`, password `CA
 from `DBA\.env` in this repo:
 
 ```
-REMOTE_DATABASE_URL_STAGE="sqlserver://localhost:14330;database=CalibratorTest;user=calib_test;password=<CALIB_TEST_PASSWORD>;encrypt=true;trustServerCertificate=true"
+REMOTE_DATABASE_URL_STAGE="sqlserver://localhost:14330;database=CalibratorStageTest;user=calib_test;password=<CALIB_TEST_PASSWORD>;encrypt=true;trustServerCertificate=true"
 ```
+
+Apply the PR's SQL objects to `CalibratorStageTest` (as `sa`, with `-f 65001`) before testing.
+Other sessions may be testing in the same database, so check before resetting it.
+
+### Local `CalibratorTest` (PROD-derived)
+
+The same container also holds `CalibratorTest`, a copy of PROD with scrambled e-mails, built by
+`DBA/docker`. Use it only when the user asks for PROD-shaped data. The notes below are about it.
 
 **What works and what does not** (verified 2026-09-23 against the container as it stands):
 
@@ -240,8 +256,8 @@ so no hosts file and no admin rights. To the app it is an unknown external host,
 Before handing over, say in a few lines what the environment actually is. Whoever tests next cannot
 see the flags that were chosen, and a wrong assumption here invalidates the result:
 
-- which **database**, by name and host - staging `Calibrator` on the shared server, or local
-  `CalibratorTest` in Docker
+- which **database**, by name and host - normally local `CalibratorStageTest` in Docker, and when
+  it was last reset from the baseline (the `ResetFromBaseline` extended property)
 - which **WebSocket** - simulated, or a real VCT, and whether a logger is attached
 - whether the **portal API** is running, and that **mail is disabled**
 - **how to sign in** to each side

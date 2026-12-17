@@ -142,8 +142,10 @@ a lint that passed before.
 ## Getting past the app repo's hook
 
 `lint-staged` reverts the entire commit when eslint fails. Do not reach for `--no-verify` — the hook
-is the only thing keeping that repository lint-clean. Run `npx eslint <the files you added>` first;
-it is far faster than driving the hook. The rules that bite new files are in `app-lint-traps.md`.
+is the only thing keeping that repository lint-clean. Do not run eslint by hand before committing:
+lint and tests run once, when the user wraps the PR up (GIT_ROOT `CLAUDE.md`, "Lint and tests run
+only at wrap-up"). When the hook fails, fix what it names and commit again. The rules that bite new
+files are in `app-lint-traps.md`; write the code to them from the start.
 
 ## Pushing
 

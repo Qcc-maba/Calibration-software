@@ -1,7 +1,8 @@
 # The app repo's lint rules that reject new files
 
 `lint-staged` runs eslint on staged files and **reverts the whole commit** when it fails, then
-`tsc --noEmit` runs. Run `npx eslint <files>` before committing. All of these were hit in one sitting.
+`tsc --noEmit` runs. Don't lint by hand before committing (lint runs only at wrap-up); write new
+files to these rules so the hook passes. All of these were hit in one sitting.
 
 ## `playwright/no-standalone-expect` fires on vitest tests
 
