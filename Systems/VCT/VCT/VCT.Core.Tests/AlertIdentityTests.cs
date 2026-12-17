@@ -364,6 +364,22 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual(0, Alerts(client).Count);
         }
 
+        /// <summary>MBA-1107: a Fluke claimed by the Hydra2 BL, the only live family, as on the bench.</summary>
+        private static HardwareDeviceHost ClaimedFluke(ServerCore server, out MockComLayer com)
+        {
+            HardwareBL_Settings.RegisterActiveFamily("Hydra2");
+            var fluke = IdentifiedFluke(server.MainEventsBus, out com);
+            fluke.BL = new MockDeviceBL { SettingsFamily = "Hydra2" };
+            return fluke;
+        }
+
+        private static void AddToServer(ServerCore server, HardwareDeviceHost host)
+        {
+            var f = typeof(ServerCore).GetField("DeviceHost_Slim", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var hosts = (Accessories.MyReaderWriterLockSlim<System.Collections.Concurrent.ConcurrentDictionary<string, HardwareDeviceHost>>)f.GetValue(server);
+            hosts.MyWriteLock(d => d.TryAdd(host.SN, host));
+        }
+
         [TestMethod]
         public void MBA1107_AnIdentifiedLoggerLearnsItsMabaIdBeforeItsFirstScan()
         {
@@ -371,7 +387,7 @@ namespace Maba.VCT.Core.Tests
             // journaled before any broadcast had taught the host its id - so it was copied as FLUKE,2625A@...
             var server = new ServerCore();
             ConfiguredClient(server);
-            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+            var fluke = ClaimedFluke(server, out _);
             Assert.IsNull(fluke.LastKnownLoggerId, "test setup: nothing has broadcast yet");
 
             server.LearnLoggerIdFromClients(fluke, "identified");
@@ -384,7 +400,7 @@ namespace Maba.VCT.Core.Tests
         {
             var server = new ServerCore();
             server.RegisterWebSocketClient("WS", new WebSocketDeviceHost(new EventsBus(), new MockComLayer(), "WS"));
-            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+            var fluke = ClaimedFluke(server, out _);
 
             server.LearnLoggerIdFromClients(fluke, "identified");
 
@@ -397,11 +413,61 @@ namespace Maba.VCT.Core.Tests
             var server = new ServerCore();
             var client = ConfiguredClient(server);
             client.IsConnected = false;
-            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+            var fluke = ClaimedFluke(server, out _);
 
             server.LearnLoggerIdFromClients(fluke, "identified");
 
             Assert.IsNull(fluke.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void MBA1107_ALoggerOfAnotherFamilyIsNotNamedByTheConfirm()
+        {
+            // Review of #142: the browser named only 21-337 (a Fluke on Hydra2); a DAQ-9600 beside it must not
+            // be journaled as 21-337 too.
+            var server = new ServerCore();
+            ConfiguredClient(server);
+            ClaimedFluke(server, out _);
+            HardwareBL_Settings.RegisterActiveFamily("Daq9600");
+            var daq = IdentifiedFluke(server.MainEventsBus, out _);
+            daq.BL = new MockDeviceBL { SettingsFamily = "Daq9600" };
+
+            server.LearnLoggerIdFromClients(daq, "identified");
+
+            Assert.IsNull(daq.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void MBA1107_TwoClientsThatNameItDifferentlyLeaveItToTheBroadcast()
+        {
+            // Review of #142: no last-client-wins - the journal would bind it back and forth.
+            var server = new ServerCore();
+            ConfiguredClient(server);
+            var other = new MockComLayer();
+            server.RegisterWebSocketClient("WS2", new WebSocketDeviceHost(new EventsBus(), other, "WS2"));
+            other.SimulateStringDataReceived("CMD:\"LoggerConfiguration\", LoggerID:\"21-142\", Rate:\"slow\", Interval:\"30\", BatchChannels:\"1\", DeviceID:\"0\"");
+            var fluke = ClaimedFluke(server, out _);
+
+            server.LearnLoggerIdFromClients(fluke, "identified");
+
+            Assert.IsNull(fluke.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void MBA1107_AConfirmNamesAConnectedLoggerBeforeItsNextScan()
+        {
+            // Review of #142: the path a real Confirm takes - the LoggerConfiguration reaches ServerCore through the
+            // events bus, and the logger already in the device list learns its id there.
+            var server = new ServerCore();
+            var fluke = ClaimedFluke(server, out _);
+            AddToServer(server, fluke);
+            var com = new MockComLayer();
+            server.RegisterWebSocketClient("WS", new WebSocketDeviceHost(server.MainEventsBus, com, "WS"));
+            Assert.IsNull(fluke.LastKnownLoggerId, "test setup: nothing has named it yet");
+
+            com.SimulateStringDataReceived("CMD:\"LoggerConfiguration\", LoggerID:\"" + Logger + "\", Rate:\"slow\", Interval:\"30\", BatchChannels:\"1,2\", DeviceID:\"0\"");
+
+            Assert.AreEqual(Logger, fluke.LastKnownLoggerId);
         }
     }
 }
