@@ -12,24 +12,27 @@ was **91 conflicting paths**.
 
 Resolving those one by one is the wrong instinct. Measure first, then decide once.
 
-`Eliran` was the working branch then, and belonged to a developer who has since left. Work now
-integrates on **`develop`** through feature branches and PRs (see `committing-work`), so read the
-branch names below as a worked example. The procedure applies to any long-diverged pair — including
-`Eliran` itself, which held commits never merged into `develop` when it was retired.
+`Eliran` was the working branch then, and belonged to a developer who has since left; it has since
+been deleted from the remote. Work now integrates on **`develop`** through feature branches and PRs
+(see `committing-work`), so read `master`/`Eliran` below as a worked example. The commands take the
+two branches as variables and apply to any long-diverged pair.
 
 ## Measure before you merge
 
 ```bash
+STALE=origin/master        # the branch that stopped moving
+WORK=origin/<working>      # the branch where the work actually happened
+
 # how far apart, in commits
-git rev-list --left-right --count origin/master...origin/Eliran
+git rev-list --left-right --count "$STALE"..."$WORK"
 
 # what the merge would actually do, without touching anything
-git merge-tree --write-tree --messages origin/master origin/Eliran > /tmp/mt.txt; echo $?
+git merge-tree --write-tree --messages "$STALE" "$WORK" > /tmp/mt.txt; echo $?
 awk 'NR>1 && NF>=4 {print $NF}' /tmp/mt.txt | sort -u | wc -l    # conflicting paths
 
 # what the stale branch has that the working branch does not
-comm -13 <(git ls-tree -r --name-only origin/Eliran | sort) \
-         <(git ls-tree -r --name-only origin/master | sort)
+comm -13 <(git ls-tree -r --name-only "$WORK" | sort) \
+         <(git ls-tree -r --name-only "$STALE" | sort)
 ```
 
 Then group that last list by top-level directory and **check whether each one was relocated rather
@@ -48,17 +51,17 @@ Build the merge commit with plumbing. Nothing is checked out, the working tree n
 900-file churn hits OneDrive:
 
 ```bash
-TREE=$(git rev-parse origin/Eliran^{tree})
-COMMIT=$(git commit-tree "$TREE" -p origin/master -p origin/Eliran -m "…why…")
+TREE=$(git rev-parse "$WORK^{tree}")
+COMMIT=$(git commit-tree "$TREE" -p "$STALE" -p "$WORK" -m "…why…")
 ```
 
 Verify the commit **before** pushing:
 
 ```bash
-git diff --stat "$COMMIT" origin/Eliran          # empty = tree identical
-git merge-base --is-ancestor origin/master "$COMMIT" && echo fast-forward-safe
-git ls-tree -r --name-only "$COMMIT" -- Systems/XCI-Group | wc -l   # 0 = stayed deleted
-git push origin "$COMMIT":refs/heads/master
+git diff --stat "$COMMIT" "$WORK"                 # empty = tree identical
+git merge-base --is-ancestor "$STALE" "$COMMIT" && echo fast-forward-safe
+git ls-tree -r --name-only "$COMMIT" -- Systems/XCI-Group | wc -l   # 0 = stayed deleted (pick a path you expect gone)
+git push origin "$COMMIT":refs/heads/master       # the stale branch's name
 ```
 
 The push is a fast-forward, so no force and no rewritten history. Afterwards update the local ref
