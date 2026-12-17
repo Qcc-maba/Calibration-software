@@ -418,5 +418,9 @@ customer-analysis/local-scripts/_*.mjs
 # starting-a-test-environment/SKILL.md points at this file; create it from the template beside it.
 .claude/skills/**/credentials.local.md
 
+# What test-in-browser runs learned on this machine; read at the start of the next run, promoted
+# into SKILL.md through a ticket. Template: test-in-browser/learnings.local.example.md.
+.claude/skills/**/learnings.local.md
+
 # Byte-identical stray copy of docs/DATABASES.en.pdf, which is itself generated.
 /DATABASES.en.pdf

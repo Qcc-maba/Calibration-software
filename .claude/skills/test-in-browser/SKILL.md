@@ -1,6 +1,6 @@
 ---
 name: test-in-browser
-description: Test the ticket in context by clicking through its scenarios in a dedicated Claude in Chrome tab - turn the ticket and the review of its changes into scenarios, prepare the local Docker database so each scenario can happen (start Docker Desktop and the container if they are down, apply the ticket's DB objects, set up accounts and data), run the PR head against it, read the console and network after every step, report pass/fail per scenario, and tear it all down on request. Use when asked to "test in browser", "test the ticket", "click through it", or to check a reviewed PR end to end rather than by reading the diff.
+description: Test the ticket in context by clicking through its scenarios in a dedicated Claude in Chrome tab - turn the ticket and the review of its changes into scenarios, prepare the local Docker database so each scenario can happen (start Docker Desktop and the container if they are down, apply the ticket's DB objects, set up accounts and data), run the PR head against it, read the console and network after every step, report pass/fail per scenario, and tear it all down on request. Reads what earlier runs learned from learnings.local.md at the start and adds this run's discoveries at the end. Use when asked to "test in browser", "test the ticket", "click through it", or to check a reviewed PR end to end rather than by reading the diff.
 ---
 
 # Testing a ticket in the browser
@@ -17,6 +17,17 @@ repo's traps are **`working-on-the-app-repo`**. Read those for anything not repe
 **Local database only.** Every change this skill makes to data goes into the local Docker container.
 Never STAGE, never PROD, not even a read-back "to restore something". Getting an object to STAGE is
 **`changing-a-database`**, and that is a different task.
+
+## 0. Read what earlier runs learned
+
+Open **`learnings.local.md`** beside this file before anything else. Earlier runs on this machine
+added what they found there: a role that cannot reach a screen, a toast that closes too fast, an
+account that is wired for one feature, a trap in the local data. Apply every entry that touches this
+ticket's screens, procedures or roles, and say in the scenario list which ones you used.
+
+If the file is missing, create it from `learnings.local.example.md`. It is gitignored (like
+`credentials.local.md`), so it holds this machine's experience and never needs a ticket to grow.
+Section 6b says what goes in and how it gets promoted into this skill.
 
 ## 1. Turn the ticket into scenarios - before touching anything
 
@@ -47,14 +58,15 @@ toast, a bundle size).
 
 ```bash
 docker info >/dev/null 2>&1 || "/c/Program Files/Docker/Docker/Docker Desktop.exe" &   # engine down -> start Docker Desktop
-# wait until `docker info` succeeds (it takes 30-90 s), then:
-docker start calibrator-test-sql
+# wait until `docker info` succeeds (it takes 30-90 s), then, from Calibration-software:
+(cd DBA/docker && docker compose up -d)      # NEVER `down -v`: it wipes every local database
 docker logs calibrator-test-sql 2>&1 | grep -c 'SQL Server is now ready for client connections'
 ```
 
-If the container does not exist, it is built by `DBA/docker/docker-compose.yml`
-(see `DBA/docker/README.md`). Remember whether **you** started the engine or the container: teardown
-stops only what this session started.
+`DBA/docker/docker-compose.yml` brings up the SQL container and Mailpit (see `DBA/docker/README.md`).
+Mail the app sends while testing lands in Mailpit at `http://localhost:8025`, which is also where a
+scenario that sends mail is checked. Remember whether **you** started the engine or the container:
+teardown stops only what this session started.
 
 Test in **`CalibratorStageTest`**, the test copy of STAGE. Never change `CalibratorStage`: it is
 the baseline the test copy is restored from (see **`starting-a-test-environment`** section 3).
@@ -84,7 +96,14 @@ When something is missing:
    `SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.<Name>'))` with `-y 0` (unlimited width).
 2. Apply the objects from the CS branch the ticket names, or `origin/develop` once merged
    (`git show origin/develop:database/procedures/<file>.sql`), **in the order the ticket or STATUS.md
-   gives** (a function before the procedure that reads it).
+   gives** (a function before the procedure that reads it). On the user's machine the helper is
+   `C:\Users\skulas\dev\local-scripts\Invoke-CalibratorStageLocalSqlFile.ps1 -Path <file> -Database CalibratorStageTest`.
+   **Always pass `-Database CalibratorStageTest`**, because the script defaults to the
+   `CalibratorStage` baseline, which nobody may change. Without the script, use `sqlcmd` as `sa` with
+   `-f 65001` as above.
+   The copies have no Priority linked server. If the ticket needs an object that cannot exist here,
+   say so rather than working around it. Refreshing the copy from STAGE between the weekly runs
+   (`Sync-CalibratorStageLocal.ps1`) needs the user's OK.
 3. Run the ticket's own test file from `database/tests/` if it has one. It proves the DB side before
    you blame the UI.
 
@@ -214,6 +233,36 @@ such, and **unverified** where it is. End with what was changed locally and is s
 
 Report failures with the evidence: the request, its status and payload, and the console line. A
 scenario that could not run is "not run" with the reason, never a pass.
+
+## 6b. Record what this run learned
+
+Before the report goes out, add to `learnings.local.md` everything the next run would otherwise
+have to discover again. That covers anything that cost a detour, a wrong turn or a second attempt:
+
+- a role, account or row that does or does not reach a screen, and why;
+- data the local copy lacks or holds in an unexpected shape (scrambled e-mails, missing objects,
+  ids that differ from STAGE);
+- a UI behaviour that misleads a check (a toast that closes, a filter that persists between users,
+  a page that redirects);
+- a tool or command trap (an extension quirk, a script default, a path rewrite);
+- a mistake made in this run and what prevents it.
+
+One entry per lesson, at the top of its section. Use this format:
+
+```
+- 2026-12-17 MBA-927 [verified] CustomerSupport only has the dashboard, which never calls
+  GetWorkPlanData: use a TeamLeader or Coordinator for coordinator-orders scenarios.
+```
+
+Mark an entry `[verified]` only when this run proved it, otherwise `[unverified]`. When an
+existing entry turned out wrong, correct it in place and add the date, rather than adding a second
+entry that contradicts it. Never write a secret: no passwords, keys or tokens, only where they
+are kept.
+
+Say in the report which entries were added or corrected. **Promote** an entry when it has held in
+two runs, or clearly applies to every ticket: suggest moving it into this `SKILL.md`. That change
+goes through a ticket and a PR like any other, and it is how the lesson reaches other developers.
+Then delete it from the local file.
 
 ## 7. Tear down, when asked
 
