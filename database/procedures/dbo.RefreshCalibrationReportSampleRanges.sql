@@ -13,7 +13,12 @@ GO
     loggers and channels a sensor was on are in the samples.
       - the windows: at Send (@Replace = 1), the device's live cycles, converted to UTC by
         dbo.fnStationWindowUtc (Israel time, the repeated hour covered at both edges); afterwards, the
-        windows that Send stored in dbo.CalibrationReportSampleLinks.Windows;
+        windows that Send stored in dbo.CalibrationReportSampleLinks.Windows. MBA-1107 (decided by Ezequiel,
+        Jira 39060): a cycle with live markers is linked over its markers, one window per marker with a range,
+        from its first line to its last (Time1 to Time3, else Time2) - since MBA-1065 the cycle's result comes
+        from its Calibration pair and the report prints every marker's results, while the cycle row keeps its
+        default span. A one-line General marker has no range and adds no window. A cycle with no live marker
+        that has a range keeps its own start-end span;
       - the sensors: at Send, the devices on the device's live measurement points, by their MABA number and
         by the old numbers of a merged device (MBA-1019); afterwards, the ones the Send stored (Sensors);
       - for each logger whose samples carry one of those sensors inside a window, one range: the window
@@ -75,13 +80,29 @@ BEGIN
 
     IF @Replace = 1
     BEGIN
+        /* MBA-1107: a cycle's live markers with a range, else the cycle's own span */
         INSERT INTO #Windows (FromUtc, ToUtc)
         SELECT DISTINCT w.FromUtc, w.ToUtc
+        FROM dbo.CalibrationCycles AS c
+        JOIN dbo.CalibrationCycleMarkers AS m
+          ON m.OrderDetailsItemId = c.OrderDetailsItemId
+         AND m.CalibrationCycleStartDate = c.CalibrationCycleStartDate
+         AND m.IsDeleted = 0
+        CROSS APPLY dbo.fnStationWindowUtc(m.Time1, COALESCE(m.Time3, m.Time2)) AS w
+        WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
+          AND COALESCE(m.Time3, m.Time2) IS NOT NULL
+        UNION
+        SELECT w.FromUtc, w.ToUtc
         FROM dbo.CalibrationCycles AS c
         CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
                                            CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
         WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
-          AND c.CalibrationCycleEndDate >= c.CalibrationCycleStartDate;
+          AND c.CalibrationCycleEndDate >= c.CalibrationCycleStartDate
+          AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationCycleMarkers AS m
+                          WHERE m.OrderDetailsItemId = c.OrderDetailsItemId
+                            AND m.CalibrationCycleStartDate = c.CalibrationCycleStartDate
+                            AND m.IsDeleted = 0
+                            AND COALESCE(m.Time3, m.Time2) IS NOT NULL);
 
         INSERT INTO #SensorNumbers (MabaID)
         SELECT DISTINCT LTRIM(RTRIM(n.MabaID))
