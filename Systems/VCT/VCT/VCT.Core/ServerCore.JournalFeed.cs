@@ -75,29 +75,21 @@ namespace Maba.VCT.Core
                     RecordBrowserEvent(client, message);
                     return;
                 }
-                if (string.Equals(op, "GetSetup", StringComparison.OrdinalIgnoreCase))
+                // MBA-634 (review of #143, round 3): these read or change what the events wrote, so they wait for the
+                // events queued before them (and run at once when none is)
+                Action read = null;
+                if (string.Equals(op, "GetSetup", StringComparison.OrdinalIgnoreCase)) read = () => SendSetup(client);
+                else if (string.Equals(op, "GetEvents", StringComparison.OrdinalIgnoreCase)) read = () => SendEvents(client, message);
+                else if (string.Equals(op, "GetSamples", StringComparison.OrdinalIgnoreCase)) read = () => SendSamples(client, message);
+                else if (string.Equals(op, "ListSessions", StringComparison.OrdinalIgnoreCase)) read = () => SendSessions(client);
+                else if (string.Equals(op, "ConfirmSamples", StringComparison.OrdinalIgnoreCase)) read = () => ConfirmSamples(client, message);
+                if (read != null)
                 {
-                    SendSetup(client);
-                    return;
-                }
-                if (string.Equals(op, "GetEvents", StringComparison.OrdinalIgnoreCase))
-                {
-                    SendEvents(client, message);
-                    return;
-                }
-                if (string.Equals(op, "GetSamples", StringComparison.OrdinalIgnoreCase))
-                {
-                    SendSamples(client, message);
-                    return;
-                }
-                if (string.Equals(op, "ListSessions", StringComparison.OrdinalIgnoreCase))
-                {
-                    SendSessions(client);
-                    return;
-                }
-                if (string.Equals(op, "ConfirmSamples", StringComparison.OrdinalIgnoreCase))
-                {
-                    ConfirmSamples(client, message);
+                    RunInEventQueue(false, read, ex =>
+                    {
+                        Libs.Trace.Tracer.Info("[WS RX] #{0} envelope '{1}' failed: {2}", client.SN, op, ex.Message);
+                        Reply(client, new JObject { ["op"] = "Error", ["error"] = ex.Message, ["for"] = op });
+                    });
                     return;
                 }
                 Libs.Trace.Tracer.Info("[WS RX] #{0} unknown envelope op '{1}'", client.SN, op);
@@ -201,22 +193,33 @@ namespace Maba.VCT.Core
                 return;
             }
 
-            // MBA-634 (review of #143): a client's events are journaled in the order it sent them; manual readings and their
-            // deletes off its message thread - a reading may wait for its master's certificate from the database
+            // MBA-634 (review of #143): events are journaled in the order they came; manual readings and their deletes off
+            // the message thread - a reading may wait for its master's certificate, fetched from now on beside the queue
             var isManualReading = string.Equals(type, ManualReadingEvent, StringComparison.Ordinal);
             var isManualEvent = isManualReading || string.Equals(type, ManualReadingDeletedEvent, StringComparison.Ordinal);
-            RunInClientQueue(client, id, isManualEvent, () =>
+            var prefetched = isManualReading && !journal.HasBrowserEvent(id) ? PrefetchManualCertificate(journal, data) : null;
+            RunInEventQueue(isManualEvent, () =>
             {
                 // a closed session's manual copy is recorded in its folder, without opening a session for it
-                if (string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal)
-                    && journal.ConfirmClosedManual((string)data["session"], (long)data["upToSeq"]))
+                if (string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal))
                 {
-                    Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = 0, ["session"] = (string)data["session"] });
-                    return;
+                    var confirmed = journal.ConfirmClosedManual((string)data["session"], (long)data["upToSeq"]);
+                    if (confirmed == Journal.SessionJournal.ClosedConfirmResult.Written)
+                    {
+                        Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = 0, ["session"] = (string)data["session"] });
+                        return;
+                    }
+                    if (confirmed == Journal.SessionJournal.ClosedConfirmResult.Failed)
+                    {
+                        // review of #143, round 3: never answered saved (the page would not send it again), never written
+                        // into a session opened for it
+                        Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = id, ["error"] = "the copy could not be recorded", ["retry"] = true });
+                        return;
+                    }
                 }
-                if (isManualReading) RecordManualReading(client, journal, id, data);
+                if (isManualReading) RecordManualReading(client, journal, id, data, prefetched);
                 else RecordAndAnswer(client, journal, id, type, data, false, null);
-            });
+            }, RejectOnError(client, id));
         }
 
         /// <summary>
@@ -239,7 +242,18 @@ namespace Maba.VCT.Core
                     var saved = new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = seq, ["session"] = sessionId };
                     if (isManualReading) AddManualReadingAnswer(journal, id, saved);
                     Reply(client, saved);
-                    if (result == Journal.SessionJournal.BrowserEventResult.Saved) ActOnBrowserEvent(type, data);
+                    if (result == Journal.SessionJournal.BrowserEventResult.Saved)
+                    {
+                        // review of #143, round 3: answered already - a failure here is logged, never a second answer
+                        try
+                        {
+                            ActOnBrowserEvent(type, data);
+                        }
+                        catch (Exception ex)
+                        {
+                            Libs.Trace.Tracer.Info("[Journal] acting on browser event {0} '{1}' failed: {2}", type, id, ex.Message);
+                        }
+                    }
                     break;
                 default:
                     Reply(client, new JObject

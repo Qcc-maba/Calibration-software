@@ -76,57 +76,55 @@ namespace Maba.VCT.Core
         private static readonly Regex PlainLocalTime =
             new Regex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?$", RegexOptions.CultureInvariant);
 
-        /// <summary>One client's browser events still being journaled, in the order it sent them.</summary>
-        private sealed class ClientEventQueue
+        /// <summary>The browser events (and the reads that must see them) still being handled, in the order they came.</summary>
+        private sealed class EventQueue
         {
             public readonly object Lock = new object();
             public Task Tail = Task.CompletedTask;
             public int Pending;
         }
 
-        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebSocketDeviceHost, ClientEventQueue> _eventQueues =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<WebSocketDeviceHost, ClientEventQueue>();
+        private readonly EventQueue _eventQueue = new EventQueue();
 
-        /// <summary>The client's browser events still being journaled; completes when none is left (tests wait on it).</summary>
+        /// <summary>The browser events still being journaled; completes when none is left (tests wait on it).</summary>
         internal Task EventQueueOf(WebSocketDeviceHost client)
         {
-            var queue = _eventQueues.GetOrCreateValue(client);
-            lock (queue.Lock) return queue.Tail;
+            lock (_eventQueue.Lock) return _eventQueue.Tail;
         }
 
         /// <summary>
-        /// MBA-634 (review of #143): a client's browser events are journaled in the order it sent them. A manual reading
-        /// may wait for its master's certificate, so manual events always run on the client's queue, on the thread pool;
-        /// any other event joins the queue while something is still in it (a ReportSent never overtakes a reading sent
-        /// before it), and otherwise runs at once on the message thread, as before. One queue per client: a slow
-        /// certificate holds up that tab only. Work that throws still answers the event (EventRejected, retry).
+        /// MBA-634 (review of #143, rounds 1-3): browser events are journaled in the order they reached VCT, across every
+        /// client - one journal, one order, which a tab's reconnect cannot break (a per-connection queue lost it). A manual
+        /// event always goes on the queue, on the thread pool; anything else joins it while it holds something (so a
+        /// ReportSent, a LoggerSetup or a GetSetup never overtakes a reading sent before it) and otherwise runs at once on
+        /// the message thread, as before. A reading's certificate is fetched as soon as it arrives, beside the queue, so the
+        /// queue only waits for what is really slow. Work that throws is handed to <paramref name="onError"/>.
         /// </summary>
-        private void RunInClientQueue(WebSocketDeviceHost client, string eventId, bool mustQueue, Action work)
+        private void RunInEventQueue(bool mustQueue, Action work, Action<Exception> onError)
         {
-            var queue = _eventQueues.GetOrCreateValue(client);
-            lock (queue.Lock)
+            lock (_eventQueue.Lock)
             {
-                if (mustQueue || queue.Pending > 0)
+                if (mustQueue || _eventQueue.Pending > 0)
                 {
-                    queue.Pending++;
-                    queue.Tail = queue.Tail.ContinueWith(_ =>
+                    _eventQueue.Pending++;
+                    _eventQueue.Tail = _eventQueue.Tail.ContinueWith(_ =>
                     {
                         try
                         {
-                            RunAnswering(client, eventId, work);
+                            RunGuarded(work, onError);
                         }
                         finally
                         {
-                            lock (queue.Lock) queue.Pending--;
+                            lock (_eventQueue.Lock) _eventQueue.Pending--;
                         }
                     }, TaskScheduler.Default);
                     return;
                 }
             }
-            RunAnswering(client, eventId, work);
+            RunGuarded(work, onError);
         }
 
-        private static void RunAnswering(WebSocketDeviceHost client, string eventId, Action work)
+        internal static void RunGuarded(Action work, Action<Exception> onError)
         {
             try
             {
@@ -134,16 +132,38 @@ namespace Maba.VCT.Core
             }
             catch (Exception ex)
             {
-                Libs.Trace.Tracer.Info("[Journal] browser event '{0}' failed: {1}", eventId, ex.Message);
                 try
                 {
-                    Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = eventId, ["error"] = "not written: " + ex.Message, ["retry"] = true });
+                    onError(ex);
                 }
-                catch (Exception replyError)
+                catch (Exception answerError)
                 {
-                    Libs.Trace.Tracer.Info("[Journal] could not answer browser event '{0}': {1}", eventId, replyError.Message);
+                    Libs.Trace.Tracer.Info("[Journal] could not answer a failed browser message: {0}", answerError.Message);
                 }
             }
+        }
+
+        /// <summary>The answer to a browser event whose handling threw: not written, send it again.</summary>
+        internal static Action<Exception> RejectOnError(WebSocketDeviceHost client, string eventId)
+        {
+            return ex =>
+            {
+                Libs.Trace.Tracer.Info("[Journal] browser event '{0}' failed: {1}", eventId, ex.Message);
+                Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = eventId, ["error"] = "not written: " + ex.Message, ["retry"] = true });
+            };
+        }
+
+        /// <summary>
+        /// MBA-634 (review of #143, round 3): starts loading the master's certificate when the reading arrives, beside the
+        /// ordered queue. Null when the open session holds one for the master already (or nothing to load).
+        /// </summary>
+        private static Task<JArray> PrefetchManualCertificate(Journal.SessionJournal journal, JObject data)
+        {
+            var master = data["master"]?.Type == JTokenType.String ? ((string)data["master"]).Trim() : null;
+            if (string.IsNullOrEmpty(master) || ManualCertificateSource == null) return null;
+            var held = journal.CertificateOf(master);
+            if (held != null && (!(held is JArray table) || table.Count > 0)) return null;
+            return Task.Run(() => LoadManualCertificate(master));
         }
 
         /// <summary>How many times a reading is prepared again when its session changed before it was written.</summary>
@@ -153,12 +173,20 @@ namespace Maba.VCT.Core
         /// MBA-634 (review of #143): prepares a manual reading and journals it in the session its certificate is in - the
         /// write refuses another session, and the reading is prepared again in the open one. Answers it.
         /// </summary>
-        private void RecordManualReading(WebSocketDeviceHost client, Journal.SessionJournal journal, string id, JObject data)
+        private void RecordManualReading(WebSocketDeviceHost client, Journal.SessionJournal journal, string id, JObject data,
+            Task<JArray> prefetched)
         {
             for (int attempt = 0; attempt < ManualSessionAttempts; attempt++)
             {
                 // a retry of one already saved needs only its answer: no certificate lookup, nothing journaled again
-                string preparedIn = journal.HasBrowserEvent(id) ? null : PrepareManualReading(journal, data);
+                bool isRetry = journal.HasBrowserEvent(id);
+                string preparedIn = isRetry ? null : PrepareManualReading(journal, data, prefetched);
+                if (!isRetry && preparedIn == null)
+                {
+                    // no session can be opened: written later with its certificate, never now without it (round 3)
+                    Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = id, ["error"] = "no session can be opened yet", ["retry"] = true });
+                    return;
+                }
                 var result = RecordAndAnswer(client, journal, id, ManualReadingEvent, data, true, preparedIn);
                 if (result != Journal.SessionJournal.BrowserEventResult.SessionChanged) return;
             }
@@ -236,7 +264,7 @@ namespace Maba.VCT.Core
         /// the journal's lock: the certificate may come from the database.
         /// </summary>
         /// <returns>The session the reading must be written in (where its certificate is), or null when none is open.</returns>
-        internal string PrepareManualReading(Journal.SessionJournal journal, JObject data)
+        internal string PrepareManualReading(Journal.SessionJournal journal, JObject data, Task<JArray> prefetched = null)
         {
             var master = ((string)data["master"]).Trim();
             data["master"] = master;
@@ -269,7 +297,8 @@ namespace Maba.VCT.Core
             }
             else if (table == null || table.Count == 0)
             {
-                var loaded = LoadManualCertificate(master);
+                // loaded when the reading arrived, beside the queue (review of #143, round 3); else now
+                var loaded = prefetched != null ? prefetched.GetAwaiter().GetResult() : LoadManualCertificate(master);
                 var recordedIn = loaded != null && loaded.Count > 0 ? journal.RecordCertificateIn(master, loaded) : null;
                 if (recordedIn != null)
                 {

@@ -904,18 +904,30 @@ namespace Maba.VCT.Core.Journal
         /// <summary>
         /// MBA-634 (review of #143): the browsers copied a closed session's manual readings to the database up to
         /// <paramref name="upToSeq"/> - kept in that session's <see cref="ConfirmedFile"/> without opening a session for
-        /// it (the copy of a closed session often runs when none is open). False when it is not a closed session here.
+        /// it (the copy of a closed session often runs when none is open).
         /// </summary>
-        public bool ConfirmClosedManual(string sessionId, long upToSeq)
+        public ClosedConfirmResult ConfirmClosedManual(string sessionId, long upToSeq)
         {
             lock (_lock)
             {
-                if (string.IsNullOrEmpty(sessionId) || (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal)))
+                if (string.IsNullOrEmpty(sessionId) || (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal))
+                    || ClosedSessionDir(sessionId) == null)
                 {
-                    return false;
+                    return ClosedConfirmResult.NotClosed;
                 }
-                return ConfirmClosedLocked(sessionId, upToSeq, ManualConfirmedField);
+                return ConfirmClosedLocked(sessionId, upToSeq, ManualConfirmedField) ? ClosedConfirmResult.Written : ClosedConfirmResult.Failed;
             }
+        }
+
+        /// <summary>MBA-634 (review of #143, round 3): what <see cref="ConfirmClosedManual"/> did.</summary>
+        public enum ClosedConfirmResult
+        {
+            /// <summary>Not a closed session on this station (the open one, or unknown): handled as an ordinary event.</summary>
+            NotClosed,
+            /// <summary>Recorded in the closed session's folder.</summary>
+            Written,
+            /// <summary>A closed session, but the file could not be written: send it again later.</summary>
+            Failed,
         }
 
         /// <summary>Any other event (ScanStarted, ScanStopped, LoggerRemoved, browser events ...).</summary>

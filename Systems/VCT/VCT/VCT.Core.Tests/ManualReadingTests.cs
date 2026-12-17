@@ -320,6 +320,45 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ASessionClosedWhileTheCertificateLoads_GetsTheReadingAndItsCertificateTogether()
+        {
+            using (var s = Start())
+            {
+                var first = s.Journal.EnsureSession("test");
+                var closedOnce = 0;
+                ServerCore.ManualCertificateSource = master =>
+                {
+                    // a rule closes the session (and opens the next) while the certificate is read
+                    if (System.Threading.Interlocked.Exchange(ref closedOnce, 1) == 0) s.Journal.CloseSession("reports sent", carryLoggers: true);
+                    _loads++;
+                    return (JArray)Certificate.DeepClone();
+                };
+
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+
+                Assert.AreNotEqual(first, s.Journal.SessionId, "the session changed meanwhile");
+                Assert.AreEqual(s.Journal.SessionId, (string)s.LastReply("EventSaved")["session"]);
+                var certificate = EventsOf(s.Journal, "CertificateLoaded").Single();
+                var reading = EventsOf(s.Journal, "ManualReading").Single();
+                Assert.IsTrue((long)certificate["seq"] < (long)reading["seq"], "the open session holds the certificate before the reading");
+                Assert.AreEqual("certificate", (string)reading["data"]["correction"]);
+            }
+        }
+
+        [TestMethod]
+        public void WorkThatThrows_IsAnsweredRejectedForARetry()
+        {
+            using (var s = Start())
+            {
+                ServerCore.RunGuarded(() => throw new InvalidOperationException("disk"), ServerCore.RejectOnError(s.Client, "e-9"));
+                var rejected = s.LastReply("EventRejected");
+                Assert.AreEqual("e-9", (string)rejected["id"]);
+                Assert.AreEqual(true, (bool)rejected["retry"]);
+                StringAssert.Contains((string)rejected["error"], "disk");
+            }
+        }
+
+        [TestMethod]
         public void WithNoCertificateSource_AReadingIsKept_Unavailable()
         {
             ServerCore.ManualCertificateSource = null;
