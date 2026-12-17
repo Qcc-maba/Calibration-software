@@ -56,9 +56,9 @@ If the container does not exist, it is built by `DBA/docker/docker-compose.yml`
 (see `DBA/docker/README.md`). Remember whether **you** started the engine or the container: teardown
 stops only what this session started.
 
-The container can hold more than one database. `CalibratorTest` is PROD-derived with scrambled
-e-mails. Some machines also have `CalibratorStage`, a local copy of STAGE. Use the one the user names. If
-they name none, use the one an existing local test worktree's `.env` points at, and say which.
+Test in **`CalibratorStageTest`**, the test copy of STAGE. Never change `CalibratorStage`: it is
+the baseline the test copy is restored from (see **`starting-a-test-environment`** section 3).
+`CalibratorTest` (PROD-derived, scrambled e-mails) is used only when the user asks for it.
 
 ### Querying it from Git Bash
 
@@ -226,6 +226,10 @@ Offer it when the testing is over, and do it in this order:
    `CREATE OR ALTER` and apply them. Verify the thing you tested for in 2 is gone again.
 3. **Restore the rows** from the backup table in one transaction, then `DROP` the backup table. It
    holds copies of real passwords. Report anything that could not be restored.
+
+   Instead of steps 2 and 3, the whole test copy can be reset from the baseline
+   (`Reset-CalibratorStageTest.ps1`). That drops every other session's changes too, so do it only
+   when the user agrees that nobody else is testing in `CalibratorStageTest`.
 4. **Remove the worktree:** `git worktree remove`, then `git worktree prune`. A `.next` folder can
    survive the removal, so delete the leftover folder too. Its `.env`, with the test password, goes
    with it.
