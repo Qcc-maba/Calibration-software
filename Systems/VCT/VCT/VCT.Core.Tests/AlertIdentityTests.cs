@@ -363,5 +363,45 @@ namespace Maba.VCT.Core.Tests
 
             Assert.AreEqual(0, Alerts(client).Count);
         }
+
+        [TestMethod]
+        public void MBA1107_AnIdentifiedLoggerLearnsItsMabaIdBeforeItsFirstScan()
+        {
+            // The bench, 2026-12-17: Confirm named 21-337, Start identified the Fluke, and its first scan was
+            // journaled before any broadcast had taught the host its id - so it was copied as FLUKE,2625A@...
+            var server = new ServerCore();
+            ConfiguredClient(server);
+            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+            Assert.IsNull(fluke.LastKnownLoggerId, "test setup: nothing has broadcast yet");
+
+            server.LearnLoggerIdFromClients(fluke, "identified");
+
+            Assert.AreEqual(Logger, fluke.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void MBA1107_ALoggerNoClientNamesKeepsNoMabaId()
+        {
+            var server = new ServerCore();
+            server.RegisterWebSocketClient("WS", new WebSocketDeviceHost(new EventsBus(), new MockComLayer(), "WS"));
+            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+
+            server.LearnLoggerIdFromClients(fluke, "identified");
+
+            Assert.IsNull(fluke.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void MBA1107_AClientWhoseLinkIsDownNamesNoLogger()
+        {
+            var server = new ServerCore();
+            var client = ConfiguredClient(server);
+            client.IsConnected = false;
+            var fluke = IdentifiedFluke(server.MainEventsBus, out _);
+
+            server.LearnLoggerIdFromClients(fluke, "identified");
+
+            Assert.IsNull(fluke.LastKnownLoggerId);
+        }
     }
 }

@@ -179,6 +179,27 @@ namespace Maba.VCT.Core
                 }
             }
 
+            // MBA-1107: a Confirm names the logger; the loggers already connected learn it now, before their next
+            // scan is journaled, rather than when that scan is broadcast.
+            if (e.Device is Device.WebSocketDeviceHost namingClient
+                && (e.Packet is Common.Protocol_Parser.WebSocketMessage.LoggerConfigurationMessage
+                    || e.Packet is Common.Protocol_Parser.WebSocketMessage.SensorsAssociationMessage))
+            {
+                var connected = new List<Device.HardwareDeviceHost>();
+                DeviceHost_Slim.MyReadLock(list => connected.AddRange(list.Values));
+                foreach (var hw in connected)
+                {
+                    try
+                    {
+                        if (hw.IsConnected) ResolveAndRememberLoggerId(namingClient, hw);
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} the logger's MABA id was not resolved (configuration): {1}", hw.SN, ex.Message);
+                    }
+                }
+            }
+
             if (e.Device is Device.WebSocketDeviceHost && e.Packet is Common.Protocol_Parser.WebSocketMessage.StatusMessage statusMsg)
             {
                 if (string.Equals(statusMsg.Value, "Stop", StringComparison.OrdinalIgnoreCase))
@@ -628,6 +649,37 @@ namespace Maba.VCT.Core
                 known.Count > 1 ? (Func<string, string>)(id => HardwareBL_Settings.Read().ResolveLiveFamilyKey(id)) : null);
             if (loggerId != null) device.LastKnownLoggerId = loggerId.Trim();
             return loggerId;
+        }
+
+        /// <summary>
+        /// MBA-1107: <see cref="ResolveAndRememberLoggerId"/> for <paramref name="device"/> and every connected
+        /// client - what the device's first broadcast would do, done before its first scan is journaled. Until
+        /// then the MABA id was learnt only while a scan was broadcast, after the BL had journaled it, so the
+        /// first scan after Start went into the session under the logger's serial and without units.
+        /// </summary>
+        internal void LearnLoggerIdFromClients(Device.HardwareDeviceHost device, string reason)
+        {
+            if (device == null) return;
+            var before = device.LastKnownLoggerId;
+            WSDeviceHost_Slim.MyReadLock(list =>
+            {
+                foreach (var wsHost in list.Values)
+                {
+                    try
+                    {
+                        var com = wsHost.InternalComLayer;
+                        if (com == null || !com.IsConnected) continue;
+                        ResolveAndRememberLoggerId(wsHost, device);
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] #{0} the logger's MABA id was not resolved ({1}): {2}", device.SN, reason, ex.Message);
+                    }
+                }
+            });
+            var after = device.LastKnownLoggerId;
+            if (!string.IsNullOrEmpty(after) && after != before)
+                Libs.Trace.Tracer.Info("[Journal] #{0} is {1} ({2})", device.SN, after, reason);
         }
 
         /// <summary>
@@ -2372,6 +2424,10 @@ namespace Maba.VCT.Core
                     }
                     var _connectionEventArgs = new Events.DeviceConnectionEventArgs(_DeviceHost);
                     MainEventsBus.Fire_DeviceConnection(this, _connectionEventArgs);
+
+                    // MBA-1107: the MABA id the browsers name this logger by, once its BL claimed it (its family
+                    // decides between several ids) and before its first scan is journaled.
+                    if (_connectionEventArgs.Handled) LearnLoggerIdFromClients(_DeviceHost, "identified");
 
                     if (!_connectionEventArgs.Handled)
                     {
