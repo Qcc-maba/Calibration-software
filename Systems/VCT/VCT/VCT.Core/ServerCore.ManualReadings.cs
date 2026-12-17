@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Maba.DAL.BaseDAL.Records;
+using Maba.VCT.Core.Device;
 using Newtonsoft.Json.Linq;
 
 namespace Maba.VCT.Core
@@ -75,32 +76,93 @@ namespace Maba.VCT.Core
         private static readonly Regex PlainLocalTime =
             new Regex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?$", RegexOptions.CultureInvariant);
 
-        private readonly object _manualQueueLock = new object();
-        private Task _manualQueue = Task.CompletedTask;
-
-        /// <summary>The manual events still being journaled, in order; completes when none is left (tests wait on it).</summary>
-        internal Task ManualQueue
+        /// <summary>One client's browser events still being journaled, in the order it sent them.</summary>
+        private sealed class ClientEventQueue
         {
-            get { lock (_manualQueueLock) return _manualQueue; }
+            public readonly object Lock = new object();
+            public Task Tail = Task.CompletedTask;
+            public int Pending;
         }
 
-        /// <summary>Runs <paramref name="work"/> after every manual event queued before it, on the thread pool.</summary>
-        private void RunInManualQueue(Action work)
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WebSocketDeviceHost, ClientEventQueue> _eventQueues =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<WebSocketDeviceHost, ClientEventQueue>();
+
+        /// <summary>The client's browser events still being journaled; completes when none is left (tests wait on it).</summary>
+        internal Task EventQueueOf(WebSocketDeviceHost client)
         {
-            lock (_manualQueueLock)
+            var queue = _eventQueues.GetOrCreateValue(client);
+            lock (queue.Lock) return queue.Tail;
+        }
+
+        /// <summary>
+        /// MBA-634 (review of #143): a client's browser events are journaled in the order it sent them. A manual reading
+        /// may wait for its master's certificate, so manual events always run on the client's queue, on the thread pool;
+        /// any other event joins the queue while something is still in it (a ReportSent never overtakes a reading sent
+        /// before it), and otherwise runs at once on the message thread, as before. One queue per client: a slow
+        /// certificate holds up that tab only. Work that throws still answers the event (EventRejected, retry).
+        /// </summary>
+        private void RunInClientQueue(WebSocketDeviceHost client, string eventId, bool mustQueue, Action work)
+        {
+            var queue = _eventQueues.GetOrCreateValue(client);
+            lock (queue.Lock)
             {
-                _manualQueue = _manualQueue.ContinueWith(_ =>
+                if (mustQueue || queue.Pending > 0)
                 {
-                    try
+                    queue.Pending++;
+                    queue.Tail = queue.Tail.ContinueWith(_ =>
                     {
-                        work();
-                    }
-                    catch (Exception ex)
-                    {
-                        Libs.Trace.Tracer.Info("[Journal] manual reading event failed: {0}", ex.Message);
-                    }
-                }, TaskScheduler.Default);
+                        try
+                        {
+                            RunAnswering(client, eventId, work);
+                        }
+                        finally
+                        {
+                            lock (queue.Lock) queue.Pending--;
+                        }
+                    }, TaskScheduler.Default);
+                    return;
+                }
             }
+            RunAnswering(client, eventId, work);
+        }
+
+        private static void RunAnswering(WebSocketDeviceHost client, string eventId, Action work)
+        {
+            try
+            {
+                work();
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] browser event '{0}' failed: {1}", eventId, ex.Message);
+                try
+                {
+                    Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = eventId, ["error"] = "not written: " + ex.Message, ["retry"] = true });
+                }
+                catch (Exception replyError)
+                {
+                    Libs.Trace.Tracer.Info("[Journal] could not answer browser event '{0}': {1}", eventId, replyError.Message);
+                }
+            }
+        }
+
+        /// <summary>How many times a reading is prepared again when its session changed before it was written.</summary>
+        private const int ManualSessionAttempts = 3;
+
+        /// <summary>
+        /// MBA-634 (review of #143): prepares a manual reading and journals it in the session its certificate is in - the
+        /// write refuses another session, and the reading is prepared again in the open one. Answers it.
+        /// </summary>
+        private void RecordManualReading(WebSocketDeviceHost client, Journal.SessionJournal journal, string id, JObject data)
+        {
+            for (int attempt = 0; attempt < ManualSessionAttempts; attempt++)
+            {
+                // a retry of one already saved needs only its answer: no certificate lookup, nothing journaled again
+                string preparedIn = journal.HasBrowserEvent(id) ? null : PrepareManualReading(journal, data);
+                var result = RecordAndAnswer(client, journal, id, ManualReadingEvent, data, true, preparedIn);
+                if (result != Journal.SessionJournal.BrowserEventResult.SessionChanged) return;
+            }
+            Reply(client, new JObject { ["op"] = "EventRejected", ["id"] = id, ["error"] = "the session kept changing", ["retry"] = true });
         }
 
         /// <summary>The fields VCT reads from a ManualReading; null when they are all there and right.</summary>
@@ -173,7 +235,8 @@ namespace Maba.VCT.Core
         /// time with its UTC. Whatever the browser sent in those fields is replaced. Runs on the manual queue, outside
         /// the journal's lock: the certificate may come from the database.
         /// </summary>
-        internal void PrepareManualReading(Journal.SessionJournal journal, JObject data)
+        /// <returns>The session the reading must be written in (where its certificate is), or null when none is open.</returns>
+        internal string PrepareManualReading(Journal.SessionJournal journal, JObject data)
         {
             var master = ((string)data["master"]).Trim();
             data["master"] = master;
@@ -191,10 +254,10 @@ namespace Maba.VCT.Core
             {
                 data["corrected"] = JValue.CreateNull();
                 data["correction"] = "unavailable";
-                return;
+                return null;
             }
 
-            var held = journal.CertificateOf(master);
+            var held = journal.CertificateOf(master, out var session);
             JArray table = held as JArray;
             string status = null;
             if (held != null && table == null)
@@ -207,15 +270,17 @@ namespace Maba.VCT.Core
             else if (table == null || table.Count == 0)
             {
                 var loaded = LoadManualCertificate(master);
-                if (loaded != null && loaded.Count > 0)
+                var recordedIn = loaded != null && loaded.Count > 0 ? journal.RecordCertificateIn(master, loaded) : null;
+                if (recordedIn != null)
                 {
-                    journal.RecordCertificate(master, loaded);
                     table = loaded;
+                    session = recordedIn;
                 }
                 else
                 {
                     table = null;
-                    status = loaded == null ? "unavailable" : "noCertificate";
+                    // loaded but not journaled (no session, a write failure): uncorrected, as a failed read
+                    status = loaded == null || loaded.Count > 0 ? "unavailable" : "noCertificate";
                 }
             }
 
@@ -223,6 +288,7 @@ namespace Maba.VCT.Core
             var corrected = table == null ? (double?)null : CorrectManualReading(table, value);
             data["corrected"] = corrected.HasValue ? new JValue(corrected.Value) : JValue.CreateNull();
             data["correction"] = corrected.HasValue ? "certificate" : (status ?? "unavailable");
+            return session;
         }
 
         /// <summary>

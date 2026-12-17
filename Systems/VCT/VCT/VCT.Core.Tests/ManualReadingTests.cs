@@ -55,12 +55,19 @@ namespace Maba.VCT.Core.Tests
             public ServerCore Server;
             public SessionJournal Journal;
             public MockComLayer Link;
+            public WebSocketDeviceHost Client;
 
             /// <summary>Sends one message and waits until the manual events it queued are journaled and answered.</summary>
             public void Send(string json)
             {
                 Link.SimulateStringDataReceived(json);
-                Assert.IsTrue(Server.ManualQueue.Wait(TimeSpan.FromSeconds(10)), "the manual queue finished");
+                WaitForEvents();
+            }
+
+            /// <summary>Waits until every browser event this client queued is journaled and answered.</summary>
+            public void WaitForEvents()
+            {
+                Assert.IsTrue(Server.EventQueueOf(Client).Wait(TimeSpan.FromSeconds(10)), "the client's events finished");
             }
 
             public JObject LastReply(string op) =>
@@ -77,7 +84,7 @@ namespace Maba.VCT.Core.Tests
             var link = new MockComLayer();
             var client = new WebSocketDeviceHost(new EventsBus(), link, "c");
             server.RegisterWebSocketClient("c", client);
-            return new Station { Server = server, Journal = journal, Link = link };
+            return new Station { Server = server, Journal = journal, Link = link, Client = client };
         }
 
         private static string Event(string id, string type, JObject data) =>
@@ -250,6 +257,65 @@ namespace Maba.VCT.Core.Tests
                 listed = s.Journal.ListClosedSessions().Single(x => (string)x["session"] == closed);
                 Assert.AreEqual(lastManual, (long)listed["manualConfirmedUpTo"], "kept in the closed session's confirmed.json");
                 Assert.AreEqual(0, (long)listed["confirmedUpTo"], "the samples' own confirmation is left as it was");
+            }
+        }
+
+        [TestMethod]
+        public void AnEventSentAfterAReading_IsJournaledAfterIt_EvenWhileTheCertificateLoads()
+        {
+            ServerCore.ManualCertificateSource = master =>
+            {
+                System.Threading.Thread.Sleep(300);
+                _loads++;
+                return (JArray)Certificate.DeepClone();
+            };
+            using (var s = Start())
+            {
+                s.Link.SimulateStringDataReceived(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                s.Link.SimulateStringDataReceived(Event("e-2", "CycleAdded", new JObject { ["cycleId"] = "c-1" }));
+                s.WaitForEvents();
+
+                var reading = EventsOf(s.Journal, "ManualReading").Single();
+                var cycle = EventsOf(s.Journal, "CycleAdded").Single();
+                Assert.IsTrue((long)reading["seq"] < (long)cycle["seq"], "the tab's later event did not overtake the reading");
+                Assert.AreEqual("certificate", (string)reading["data"]["correction"]);
+            }
+        }
+
+        [TestMethod]
+        public void AClosedSessionsManualConfirmation_OpensNoSession()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                var closed = s.Journal.SessionId;
+                var lastManual = (long)s.LastReply("EventSaved")["seq"];
+                s.Journal.CloseSession("test");
+                Assert.IsNull(s.Journal.SessionId);
+
+                s.Send(Event("e-2", "ManualReadingsConfirmed", new JObject { ["session"] = closed, ["upToSeq"] = lastManual }));
+                var saved = s.LastReply("EventSaved");
+                Assert.AreEqual("e-2", (string)saved["id"]);
+                Assert.AreEqual(closed, (string)saved["session"]);
+                Assert.IsNull(s.Journal.SessionId, "no session was opened just to hold the confirmation");
+                var listed = s.Journal.ListClosedSessions().Single(x => (string)x["session"] == closed);
+                Assert.AreEqual(lastManual, (long)listed["manualConfirmedUpTo"]);
+            }
+        }
+
+        [TestMethod]
+        public void ARetryAnsweredFromTheSessionJustClosed_CarriesTheCorrection()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                s.Journal.CloseSession("reports sent", carryLoggers: true);
+
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                var retry = s.LastReply("EventSaved");
+                Assert.AreEqual("e-1", (string)retry["id"]);
+                Assert.AreEqual(19.82, (double)retry["corrected"], 1e-9);
+                Assert.AreEqual("certificate", (string)retry["correction"]);
             }
         }
 

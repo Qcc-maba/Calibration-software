@@ -201,30 +201,37 @@ namespace Maba.VCT.Core
                 return;
             }
 
-            // MBA-634: manual readings and their deletes are journaled in the order they came, off this client's message
-            // thread - a reading may wait for its master's certificate from the database (review of #143)
+            // MBA-634 (review of #143): a client's events are journaled in the order it sent them; manual readings and their
+            // deletes off its message thread - a reading may wait for its master's certificate from the database
             var isManualReading = string.Equals(type, ManualReadingEvent, StringComparison.Ordinal);
-            if (isManualReading || string.Equals(type, ManualReadingDeletedEvent, StringComparison.Ordinal))
+            var isManualEvent = isManualReading || string.Equals(type, ManualReadingDeletedEvent, StringComparison.Ordinal);
+            RunInClientQueue(client, id, isManualEvent, () =>
             {
-                RunInManualQueue(() =>
+                // a closed session's manual copy is recorded in its folder, without opening a session for it
+                if (string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal)
+                    && journal.ConfirmClosedManual((string)data["session"], (long)data["upToSeq"]))
                 {
-                    // a retry of one already saved needs only its answer: no certificate lookup, nothing journaled again
-                    if (isManualReading && !journal.HasBrowserEvent(id)) PrepareManualReading(journal, data);
-                    RecordAndAnswer(client, journal, id, type, data, isManualReading);
-                });
-                return;
-            }
-
-            RecordAndAnswer(client, journal, id, type, data, false);
+                    Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = 0, ["session"] = (string)data["session"] });
+                    return;
+                }
+                if (isManualReading) RecordManualReading(client, journal, id, data);
+                else RecordAndAnswer(client, journal, id, type, data, false, null);
+            });
         }
 
-        /// <summary>Journals one checked browser event and answers it (EventSaved / EventRejected).</summary>
-        private void RecordAndAnswer(WebSocketDeviceHost client, Journal.SessionJournal journal, string id, string type, JObject data,
-            bool isManualReading)
+        /// <summary>
+        /// Journals one checked browser event and answers it (EventSaved / EventRejected). With
+        /// <paramref name="expectedSession"/>, nothing is written or answered when another session is open
+        /// (<see cref="Journal.SessionJournal.BrowserEventResult.SessionChanged"/>): the caller prepares it again.
+        /// </summary>
+        private Journal.SessionJournal.BrowserEventResult RecordAndAnswer(WebSocketDeviceHost client, Journal.SessionJournal journal,
+            string id, string type, JObject data, bool isManualReading, string expectedSession)
         {
-            var result = journal.RecordBrowserEvent(id, type, data, out var seq, out var sessionId);
+            var result = journal.RecordBrowserEvent(id, type, data, expectedSession, out var seq, out var sessionId);
             switch (result)
             {
+                case Journal.SessionJournal.BrowserEventResult.SessionChanged:
+                    return result;
                 case Journal.SessionJournal.BrowserEventResult.Saved:
                 case Journal.SessionJournal.BrowserEventResult.AlreadySaved:
                     Libs.Trace.Tracer.Info("[Journal] #{0} browser event {1} '{2}' {3} at seq {4}", client.SN, type, id,
@@ -244,6 +251,7 @@ namespace Maba.VCT.Core
                     });
                     break;
             }
+            return result;
         }
 
         /// <summary>The fields VCT itself relies on, for the event types it reads; any other type is kept as sent.</summary>

@@ -108,6 +108,8 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         private string _lastClosedId;
         private Dictionary<string, long> _lastClosedEvents;
+        /// <summary>MBA-634: the manual readings of the session a rule just closed, as they stood.</summary>
+        private List<JObject> _lastClosedManualReadings;
 
         /// <summary>MBA-1012 6c: when the open session last had a scan (or opened, or was resumed): the idle rule's clock.</summary>
         private DateTimeOffset _lastScanAt;
@@ -391,6 +393,8 @@ namespace Maba.VCT.Core.Journal
             {
                 _lastClosedId = _state.SessionId;
                 _lastClosedEvents = new Dictionary<string, long>(_state.BrowserEvents, StringComparer.Ordinal);
+                // MBA-634 (review of #143): so a retry answered from it still carries the reading's correction
+                _lastClosedManualReadings = _state.ManualReadings.Values.Select(r => (JObject)r.DeepClone()).ToList();
             }
             _carry = carryLoggers ? _state : null;
             _state = null;
@@ -561,6 +565,11 @@ namespace Maba.VCT.Core.Journal
             NoSession,
             /// <summary>The write failed: retry later.</summary>
             NotWritten,
+            /// <summary>
+            /// MBA-634 (review of #143): the open session is not the one the event was prepared in - nothing written. A
+            /// manual reading is prepared again in the open one, so its certificate is journaled in the same session.
+            /// </summary>
+            SessionChanged,
         }
 
         /// <summary>
@@ -581,6 +590,15 @@ namespace Maba.VCT.Core.Journal
         /// written again. Opens a session when none is open, as a logger's first record does.
         /// </summary>
         public BrowserEventResult RecordBrowserEvent(string eventId, string type, JObject data, out long seq, out string sessionId)
+        {
+            return RecordBrowserEvent(eventId, type, data, null, out seq, out sessionId);
+        }
+
+        /// <inheritdoc cref="RecordBrowserEvent(string, string, JObject, out long, out string)"/>
+        /// <param name="expectedSession">MBA-634: when set, the event is written only in that session (else
+        /// <see cref="BrowserEventResult.SessionChanged"/>, nothing written) - checked under the same lock as the write.</param>
+        public BrowserEventResult RecordBrowserEvent(string eventId, string type, JObject data, string expectedSession,
+            out long seq, out string sessionId)
         {
             seq = 0;
             sessionId = null;
@@ -606,6 +624,10 @@ namespace Maba.VCT.Core.Journal
                 {
                     seq = existing;
                     return BrowserEventResult.AlreadySaved;
+                }
+                if (expectedSession != null && !string.Equals(expectedSession, _state.SessionId, StringComparison.Ordinal))
+                {
+                    return BrowserEventResult.SessionChanged;
                 }
 
                 var copy = (JObject)(data ?? new JObject()).DeepClone();
@@ -799,15 +821,26 @@ namespace Maba.VCT.Core.Journal
         /// <summary>The certificate used to correct a sensor. Written only when it differs from the last one recorded.</summary>
         public void RecordCertificate(string sensor, JToken certificate)
         {
+            RecordCertificateIn(sensor, certificate);
+        }
+
+        /// <summary>
+        /// <see cref="RecordCertificate"/>, saying which session now holds it (MBA-634, review of #143: a manual reading is
+        /// written only into that same session). Null when no session is open, or the write failed.
+        /// </summary>
+        public string RecordCertificateIn(string sensor, JToken certificate)
+        {
             lock (_lock)
             {
-                if (_state == null || string.IsNullOrEmpty(sensor)) return;
+                if (_state == null || string.IsNullOrEmpty(sensor)) return null;
                 JToken last;
                 if (_state.Certificates.TryGetValue(sensor, out last) && JToken.DeepEquals(last, certificate))
                 {
-                    return;
+                    return _state.SessionId;
                 }
-                AppendEventLocked("CertificateLoaded", new JObject { ["sensor"] = sensor, ["certificate"] = certificate });
+                return AppendEventLocked("CertificateLoaded", new JObject { ["sensor"] = sensor, ["certificate"] = certificate }) > 0
+                    ? _state?.SessionId
+                    : null;
             }
         }
 
@@ -817,8 +850,15 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public JToken CertificateOf(string sensor)
         {
+            return CertificateOf(sensor, out _);
+        }
+
+        /// <summary><see cref="CertificateOf(string)"/>, with the session it was read from (null when none is open).</summary>
+        public JToken CertificateOf(string sensor, out string sessionId)
+        {
             lock (_lock)
             {
+                sessionId = _state?.SessionId;
                 if (_state == null || string.IsNullOrEmpty(sensor)) return null;
                 return _state.Certificates.TryGetValue(sensor, out var certificate) ? certificate?.DeepClone() : null;
             }
@@ -848,11 +888,33 @@ namespace Maba.VCT.Core.Journal
             reading = null;
             lock (_lock)
             {
-                if (_state == null || string.IsNullOrEmpty(eventId)) return false;
-                var found = _state.ManualReadings.Values.FirstOrDefault(r => string.Equals((string)r["eventId"], eventId, StringComparison.Ordinal));
+                if (string.IsNullOrEmpty(eventId)) return false;
+                Func<JObject, bool> isIt = r => string.Equals((string)r["eventId"], eventId, StringComparison.Ordinal);
+                // the open session first; then the one a rule just closed, whose retries are answered from it (review of #143)
+                var found = _state?.ManualReadings.Values.FirstOrDefault(isIt)
+                    ?? (_lastClosedEvents != null && _lastClosedEvents.ContainsKey(eventId)
+                        && (_state == null || !_state.BrowserEvents.ContainsKey(eventId))
+                        ? _lastClosedManualReadings?.FirstOrDefault(isIt) : null);
                 if (found == null) return false;
                 reading = (JObject)found.DeepClone();
                 return true;
+            }
+        }
+
+        /// <summary>
+        /// MBA-634 (review of #143): the browsers copied a closed session's manual readings to the database up to
+        /// <paramref name="upToSeq"/> - kept in that session's <see cref="ConfirmedFile"/> without opening a session for
+        /// it (the copy of a closed session often runs when none is open). False when it is not a closed session here.
+        /// </summary>
+        public bool ConfirmClosedManual(string sessionId, long upToSeq)
+        {
+            lock (_lock)
+            {
+                if (string.IsNullOrEmpty(sessionId) || (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal)))
+                {
+                    return false;
+                }
+                return ConfirmClosedLocked(sessionId, upToSeq, ManualConfirmedField);
             }
         }
 
@@ -1531,11 +1593,11 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
-        private static long ConfirmedIn(string dir, JObject snapshot)
+        /// <param name="confirmedFile">The session's <see cref="ConfirmedFile"/>, read once by the caller (review of #143), or null.</param>
+        private static long ConfirmedIn(JObject confirmedFile, JObject snapshot, string snapshotField, string fileField)
         {
-            long confirmed = (long?)snapshot?["confirmedUpTo"] ?? 0;
-            var after = ReadJson(Path.Combine(dir, ConfirmedFile));
-            return Math.Max(confirmed, (long?)after?["upToSeq"] ?? 0);
+            long confirmed = (long?)snapshot?[snapshotField] ?? 0;
+            return Math.Max(confirmed, (long?)confirmedFile?[fileField] ?? 0);
         }
 
         /// <summary>
@@ -1553,6 +1615,8 @@ namespace Maba.VCT.Core.Journal
                 if (open != null && string.Equals(Path.GetFullPath(dir), open, StringComparison.OrdinalIgnoreCase)) continue;
                 var snapshot = ClosedSnapshot(dir);
                 if (snapshot == null) continue;
+                // read once (review of #143): both copies' confirmations come from the same contents
+                var confirmedFile = ReadJson(Path.Combine(dir, ConfirmedFile));
                 result.Add(new JObject
                 {
                     ["session"] = Path.GetFileName(dir),
@@ -1560,11 +1624,10 @@ namespace Maba.VCT.Core.Journal
                     ["closeReason"] = snapshot["closeReason"],
                     ["db"] = snapshot["db"],
                     ["lastSampleSeq"] = (long?)snapshot["lastSampleSeq"] ?? (long?)snapshot["lastSeq"] ?? 0,
-                    ["confirmedUpTo"] = ConfirmedIn(dir, snapshot),
+                    ["confirmedUpTo"] = ConfirmedIn(confirmedFile, snapshot, "confirmedUpTo", SamplesConfirmedField),
                     // MBA-634: manual readings copy separately; 0 / 0 for a session from before
                     ["lastManualSeq"] = (long?)snapshot["lastManualSeq"] ?? 0,
-                    ["manualConfirmedUpTo"] = Math.Max((long?)snapshot["manualConfirmedUpTo"] ?? 0,
-                        (long?)ReadJson(Path.Combine(dir, ConfirmedFile))?[ManualConfirmedField] ?? 0),
+                    ["manualConfirmedUpTo"] = ConfirmedIn(confirmedFile, snapshot, "manualConfirmedUpTo", ManualConfirmedField),
                 });
             }
             return result;

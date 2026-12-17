@@ -96,9 +96,9 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   `correction`. They are not samples on purpose: the samples file is append-only with a per-logger
   duplicate rule, so typed times out of order and edits would be refused, and a sparse "manual logger"
   would show as power gaps.
-  - They are journaled on their own ordered queue (`ServerCore.RunInManualQueue`), never on the client's
+  - They are journaled on the client's own ordered queue (`ServerCore.RunInClientQueue`; any other event of that client joins it while it is busy, so a ReportSent never overtakes a reading), never on the client's
     message thread: a certificate may take up to 15 s to load, and an edit must not overtake its earlier
-    version. Tests wait on `ServerCore.ManualQueue`. A retry (`HasBrowserEvent`) skips the lookup.
+    version. Tests wait on `ServerCore.EventQueueOf(client)`. A retry (`HasBrowserEvent`) skips the lookup. A reading is written only in the session its certificate went into (`RecordBrowserEvent` expectedSession, `SessionChanged` = prepare again).
   - A session certificate that is not a table (a DAQ-9600 sensor's ITS-90 coefficients) is never overwritten;
     manual readings of that master stay uncorrected (`noCertificate`).
   - Copy to the database: `ManualReadingsConfirmed {session, upToSeq}` - for a closed session it goes into
