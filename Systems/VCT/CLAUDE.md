@@ -259,6 +259,13 @@ legacy       CMD:"Alert", DeviceID:"FLUKE,2625A", LoggerID:"FLUKE,2625A", BatchI
   as FLUKE,2625A, which the app does not pair. A client's own naming always wins, and a client naming
   several it cannot tell apart still gets the serial (the remembered id came from another connection).
   The host outlives its links (reused per serial), so the id survives a USB replug too.
+- **It is also learnt before the first scan is journaled (MBA-1107)**, by `ServerCore.LearnLoggerIdFromClients`:
+  when a logger is identified (after its BL claims it) and when a browser sends LoggerConfiguration or
+  SensorsAssociation. The id is journaled as `LoggerBound`, so this path is stricter than the alerts'
+  rule: only an id routed to the device's own family counts (`ResolveLoggerIdForFamily`, even when the
+  client names one), and only when every connected client that names one agrees. Otherwise it learns
+  nothing, and the broadcast path above decides, as before. Learnt only at broadcast, the first scan
+  after Start was journaled before its binding and copied as `FLUKE,2625A@...` without units.
 - **No MABA id** (no client ever named the logger, or several loggers that cannot be told apart):
   the pre-MBA-967 line — serial, serial, the client's batch or `LIVE`.
 - `{logger}` (`DeviceAlertEventArgs.LoggerNameToken`) in a message becomes the MABA id, or the serial.

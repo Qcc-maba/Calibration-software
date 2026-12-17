@@ -11,7 +11,8 @@ GO
       - records the request in dbo.CalibrationReportSampleLinks (the report number replaced when sent again);
       - replaces the device's ranges in dbo.CalibrationReportSampleRanges, worked out by
         dbo.RefreshCalibrationReportSampleRanges: the loggers whose samples carry one of the device's
-        sensors inside its cycles, each over the cycle window in UTC.
+        sensors inside its cycles, each over the cycle's marker windows in UTC (MBA-1107; the cycle's own
+        span when it has no marker with a range).
     The Send freezes the windows and sensors it used (review of #131, decided by Ezequiel). A station that
     copies its samples after the Send (offline, slow) is still linked: when dbo.SaveCalibrationSamples stores
     scans inside those windows, it adds their loggers' ranges, never removing any. So no rows now means "none
