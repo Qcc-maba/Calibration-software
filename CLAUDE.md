@@ -43,7 +43,6 @@ The branches you will find:
 |---|---|
 | `develop` | The integration branch. Every PR targets it. |
 | `master` | GitHub's default branch, but it **lags** — an ancestor of `develop`, not moved by the PR flow. Do not branch from it. |
-| `Eliran` | The working branch of a developer who has since left. Not a trunk: do not branch from it or commit to it. It held commits never merged into `develop` when it was retired — measure with `git log origin/develop..origin/Eliran` before merging or deleting it. |
 
 One-off personal helper scripts are kept outside the repository, not left untracked inside it.
 

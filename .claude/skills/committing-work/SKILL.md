@@ -27,8 +27,7 @@ In `Calibration-software` every change follows the same path, and the root `CLAU
 4. A PR into `develop` titled `MBA-<num>: <summary>`, linking the ticket — pushed and opened only when
    asked.
 
-Never commit directly to `develop`, `master` or `main`. The `Eliran` branch belonged to a developer
-who has left: do not branch from it or commit to it.
+Never commit directly to `develop`, `master` or `main`.
 
 **Read the PR's state before pushing to its branch.** A commit pushed after the PR merged does not
 reopen or extend it — it lands on a branch nothing will merge again, while the PR page goes on

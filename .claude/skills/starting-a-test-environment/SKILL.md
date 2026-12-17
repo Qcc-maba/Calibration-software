@@ -290,7 +290,7 @@ history.
 | Where | How |
 |---|---|
 | Internal app, `localhost:3000/sign-in` | the username field is a dropdown of every user email in the database - pick one, then the shared password from `credentials.local.md` |
-| Customer portal, `/customer/sign-in` | any real portal contact - `eliran_ha@mba.co.il` resolves on staging; the one-time code is in the same file |
+| Customer portal, `/customer/sign-in` | any active portal contact whose customer has devices - `ezequiel_lo@mba.co.il` (contact 59696, customer 545) is one kept on staging for testing; the one-time code is in the same file |
 
 The portal one-time code is the one value safe to write down, and the example file carries it: when
 the API runs in Development from a loopback caller it forces **every** code to a fixed value and logs
