@@ -620,6 +620,13 @@ namespace Maba.VCT.Core.Journal
                 {
                     ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"]);
                 }
+                // MBA-634 (review of #143): and so is one for a closed session's manual readings
+                if (string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal)
+                    && copy["session"]?.Type == JTokenType.String && copy["upToSeq"]?.Type == JTokenType.Integer
+                    && !string.Equals((string)copy["session"], _state.SessionId, StringComparison.Ordinal))
+                {
+                    ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"], ManualConfirmedField);
+                }
                 // MBA-1012 6c (Jira 38973): the last report of the session's devices ends it, and so does deleting the last
                 // cycle not sent yet (review of #133); the loggers go on
                 if ((string.Equals(type, "ReportSent", StringComparison.Ordinal) || string.Equals(type, "CycleDeleted", StringComparison.Ordinal))
@@ -818,6 +825,20 @@ namespace Maba.VCT.Core.Journal
         }
 
         /// <summary>
+        /// MBA-634 (review of #143): an event with this browser id is in the open session already, or in the session a
+        /// rule just closed - its retry needs no preparing, only the answer.
+        /// </summary>
+        public bool HasBrowserEvent(string eventId)
+        {
+            lock (_lock)
+            {
+                if (string.IsNullOrEmpty(eventId)) return false;
+                return (_state != null && _state.BrowserEvents.ContainsKey(eventId))
+                    || (_lastClosedEvents != null && _lastClosedEvents.ContainsKey(eventId));
+            }
+        }
+
+        /// <summary>
         /// MBA-634: the manual reading the browser event <paramref name="eventId"/> saved, as it stands now in the
         /// open session (a copy) - what VCT answers a retry with. False when the session no longer holds it (an edit
         /// or a delete came after it, or it is from another session).
@@ -1008,6 +1029,27 @@ namespace Maba.VCT.Core.Journal
                 cap = _state?.LastSeq ?? 0;
                 sessionId = _state?.SessionId;
             }
+            return ReadEventsIn(dir, cap, afterSeq, types, limit, maxChars, out more, out lastSeq);
+        }
+
+        /// <summary>
+        /// MBA-634 (review of #143): <see cref="ReadEvents"/> for a closed session still on disk, so the page can copy
+        /// the manual readings of a session that closed before they were all in the database. Null when
+        /// <paramref name="sessionId"/> is not a closed session here.
+        /// </summary>
+        public IList<JObject> ReadClosedEvents(string sessionId, long afterSeq, ICollection<string> types, int limit, int maxChars,
+            out bool more, out long lastSeq)
+        {
+            more = false;
+            lastSeq = afterSeq;
+            var dir = ClosedSessionDir(sessionId);
+            if (dir == null) return null;
+            return ReadEventsIn(dir, long.MaxValue, afterSeq, types, limit, maxChars, out more, out lastSeq);
+        }
+
+        private IList<JObject> ReadEventsIn(string dir, long cap, long afterSeq, ICollection<string> types, int limit, int maxChars,
+            out bool more, out long lastSeq)
+        {
             more = false;
             lastSeq = afterSeq;
             var result = new List<JObject>();
@@ -1521,7 +1563,8 @@ namespace Maba.VCT.Core.Journal
                     ["confirmedUpTo"] = ConfirmedIn(dir, snapshot),
                     // MBA-634: manual readings copy separately; 0 / 0 for a session from before
                     ["lastManualSeq"] = (long?)snapshot["lastManualSeq"] ?? 0,
-                    ["manualConfirmedUpTo"] = (long?)snapshot["manualConfirmedUpTo"] ?? 0,
+                    ["manualConfirmedUpTo"] = Math.Max((long?)snapshot["manualConfirmedUpTo"] ?? 0,
+                        (long?)ReadJson(Path.Combine(dir, ConfirmedFile))?[ManualConfirmedField] ?? 0),
                 });
             }
             return result;
@@ -1570,17 +1613,27 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
-        private bool ConfirmClosedLocked(string sessionId, long upToSeq)
+        /// <summary>The field of <see cref="ConfirmedFile"/> that says how far a closed session's samples are copied.</summary>
+        internal const string SamplesConfirmedField = "upToSeq";
+        /// <summary>MBA-634: the field that says how far a closed session's manual readings are copied.</summary>
+        internal const string ManualConfirmedField = "manualUpToSeq";
+
+        /// <param name="field">Which copy it records: <see cref="SamplesConfirmedField"/> or <see cref="ManualConfirmedField"/>.
+        /// The other one is kept as it is.</param>
+        private bool ConfirmClosedLocked(string sessionId, long upToSeq, string field = SamplesConfirmedField)
         {
             var dir = ClosedSessionDir(sessionId);
             if (dir == null) return false;
             var path = Path.Combine(dir, ConfirmedFile);
             var current = ReadJson(path);
-            if (((long?)current?["upToSeq"] ?? 0) >= upToSeq) return true;
+            if (((long?)current?[field] ?? 0) >= upToSeq) return true;
+            var updated = current != null ? (JObject)current.DeepClone() : new JObject();
+            updated[field] = upToSeq;
+            updated["at"] = _clock.Now.ToString("o", CultureInfo.InvariantCulture);
             var temp = path + ".tmp";
             try
             {
-                File.WriteAllText(temp, new JObject { ["upToSeq"] = upToSeq, ["at"] = _clock.Now.ToString("o", CultureInfo.InvariantCulture) }.ToString(), Encoding.UTF8);
+                File.WriteAllText(temp, updated.ToString(), Encoding.UTF8);
                 if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
                 return true;
             }

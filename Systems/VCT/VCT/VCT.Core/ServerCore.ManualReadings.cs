@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Maba.DAL.BaseDAL.Records;
 using Newtonsoft.Json.Linq;
@@ -19,13 +19,18 @@ namespace Maba.VCT.Core
     /// An edit is a newer ManualReading with the same readingId; nothing is deleted from the journal.
     /// <para>
     /// The value is the instrument's raw reading. VCT corrects it as it corrects a logger's: with the master's
-    /// certificate, through <see cref="CorrectionMath"/>. The session pins the certificate (MBA-1012 decision 1, Jira
-    /// 38696): the first reading of a master the session has no certificate for loads it from the database
-    /// (<see cref="ManualCertificateSource"/>) and journals it as CertificateLoaded, before the reading. VCT writes
-    /// into the reading's data what it decided - <c>corrected</c> (the number, or null), <c>correction</c>
-    /// (<c>certificate</c>, <c>noCertificate</c>: none on file, <c>unavailable</c>: the database could not be read),
-    /// <c>time</c> as station local time and <c>utc</c> - so the browsers, the resume and the database copy all read
-    /// the same answer, and the raw value with the journaled certificate can always recompute it.
+    /// certificate table, through <see cref="CorrectionMath"/>. The session pins the certificate (MBA-1012 decision 1,
+    /// Jira 38696): the first reading of a master the session has no certificate for loads it from the database
+    /// (<see cref="ManualCertificateSource"/>) and journals it as CertificateLoaded, before the reading. VCT writes into
+    /// the reading's data what it decided - <c>corrected</c> (the number, or null), <c>correction</c>
+    /// (<c>certificate</c>, <c>noCertificate</c>: no certificate table on file, <c>unavailable</c>: the database could
+    /// not be read), <c>time</c> as station local time and <c>utc</c> - so the browsers, the resume and the database
+    /// copy all read the same answer, and the raw value with the journaled certificate can always recompute it.
+    /// </para>
+    /// <para>
+    /// Review of #143: these events are journaled one after another on their own queue, never on the client's message
+    /// thread - a certificate may take up to <see cref="ManualCertificateTimeout"/> to load, and an edit must never be
+    /// journaled before the version it replaces.
     /// </para>
     /// </summary>
     public partial class ServerCore
@@ -48,8 +53,15 @@ namespace Maba.VCT.Core
         /// </summary>
         internal static TimeSpan ManualCertificateRetry = TimeSpan.FromMinutes(5);
 
-        private static readonly ConcurrentDictionary<string, DateTime> ManualCertificateMisses =
-            new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>A master that had no certificate: when, and whether the database said so (else the read failed).</summary>
+        private struct CertificateMiss
+        {
+            public DateTime At;
+            public bool NoneOnFile;
+        }
+
+        private static readonly ConcurrentDictionary<string, CertificateMiss> ManualCertificateMisses =
+            new ConcurrentDictionary<string, CertificateMiss>(StringComparer.OrdinalIgnoreCase);
 
         internal const int MaxManualTextLength = 64;
         internal const int MaxManualPointLength = 100;
@@ -59,22 +71,56 @@ namespace Maba.VCT.Core
         internal const string ManualReadingEvent = "ManualReading";
         internal const string ManualReadingDeletedEvent = "ManualReadingDeleted";
 
+        /// <summary>Station local time as the contract has it: no offset, no Z (review of #143).</summary>
+        private static readonly Regex PlainLocalTime =
+            new Regex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?$", RegexOptions.CultureInvariant);
+
+        private readonly object _manualQueueLock = new object();
+        private Task _manualQueue = Task.CompletedTask;
+
+        /// <summary>The manual events still being journaled, in order; completes when none is left (tests wait on it).</summary>
+        internal Task ManualQueue
+        {
+            get { lock (_manualQueueLock) return _manualQueue; }
+        }
+
+        /// <summary>Runs <paramref name="work"/> after every manual event queued before it, on the thread pool.</summary>
+        private void RunInManualQueue(Action work)
+        {
+            lock (_manualQueueLock)
+            {
+                _manualQueue = _manualQueue.ContinueWith(_ =>
+                {
+                    try
+                    {
+                        work();
+                    }
+                    catch (Exception ex)
+                    {
+                        Libs.Trace.Tracer.Info("[Journal] manual reading event failed: {0}", ex.Message);
+                    }
+                }, TaskScheduler.Default);
+            }
+        }
+
         /// <summary>The fields VCT reads from a ManualReading; null when they are all there and right.</summary>
         internal static string ValidateManualReading(JObject data)
         {
             if (!IsShortText(data["readingId"], MaxManualTextLength)) return "ManualReading needs readingId (text, up to " + MaxManualTextLength + ")";
-            if (data["orderDetailsItemId"]?.Type != JTokenType.Integer || (long)data["orderDetailsItemId"] <= 0)
-                return "ManualReading needs orderDetailsItemId";
+            if (!IsWholeNumber(data["orderDetailsItemId"], 1, int.MaxValue)) return "ManualReading needs orderDetailsItemId";
             if (!IsShortText(data["master"], MaxManualTextLength)) return "ManualReading needs master (the Master Instrument's MABA id)";
-            if (data["channel"]?.Type != JTokenType.Integer || (long)data["channel"] < 1 || (long)data["channel"] > MaxManualChannel)
+            if (!IsWholeNumber(data["channel"], 1, MaxManualChannel))
                 return "ManualReading channel must be a whole number from 1 to " + MaxManualChannel;
             if (!IsOptionalText(data["point"], MaxManualPointLength)) return "ManualReading point must be text up to " + MaxManualPointLength;
             if (!IsOptionalText(data["units"], MaxManualUnitsLength)) return "ManualReading units must be text up to " + MaxManualUnitsLength;
-            if (ParseLocalTime(data["time"]) == null) return "ManualReading time must be a time like 2026-12-17T08:30:00";
+            if (!IsPlainLocalTime(data["time"]) || ParseLocalTime(data["time"]) == null)
+                return "ManualReading time must be station local time like 2026-12-17T08:30:00, without an offset";
             // Empty and non-numeric values are refused here too (MBA-634 criterion 8), not only on the page.
             var value = data["value"];
             if (value == null || (value.Type != JTokenType.Integer && value.Type != JTokenType.Float)) return "ManualReading value must be a number";
-            var number = (double)value;
+            double number;
+            try { number = (double)value; }
+            catch (OverflowException) { return "ManualReading value must be a number"; }
             if (double.IsNaN(number) || double.IsInfinity(number)) return "ManualReading value must be a number";
             return null;
         }
@@ -83,9 +129,32 @@ namespace Maba.VCT.Core
         internal static string ValidateManualReadingDeleted(JObject data)
         {
             if (!IsShortText(data["readingId"], MaxManualTextLength)) return "ManualReadingDeleted needs readingId";
-            if (data["orderDetailsItemId"]?.Type != JTokenType.Integer || (long)data["orderDetailsItemId"] <= 0)
-                return "ManualReadingDeleted needs orderDetailsItemId";
+            if (!IsWholeNumber(data["orderDetailsItemId"], 1, int.MaxValue)) return "ManualReadingDeleted needs orderDetailsItemId";
             return null;
+        }
+
+        /// <summary>A whole number from <paramref name="min"/> to <paramref name="max"/> - also when it is too big for a long.</summary>
+        internal static bool IsWholeNumber(JToken token, long min, long max)
+        {
+            // Newtonsoft keeps a JSON integer as a long, and one too big for a long as a BigInteger
+            if (!(token is JValue value) || token.Type != JTokenType.Integer || !(value.Value is long number)) return false;
+            return number >= min && number <= max;
+        }
+
+        /// <summary>
+        /// The time as the browser sent it is station local time: plain text without an offset, or what Newtonsoft made
+        /// of such text (a Date of unspecified kind). One with Z or an offset is refused - it would be read on the
+        /// machine's zone here and on the station's for its UTC (review of #143).
+        /// </summary>
+        private static bool IsPlainLocalTime(JToken token)
+        {
+            if (token == null) return false;
+            if (token.Type == JTokenType.String) return PlainLocalTime.IsMatch(((string)token).Trim());
+            if (token.Type == JTokenType.Date && token is JValue date)
+            {
+                return date.Value is DateTime time && time.Kind == DateTimeKind.Unspecified;
+            }
+            return false;
         }
 
         private static bool IsShortText(JToken token, int max)
@@ -101,8 +170,8 @@ namespace Maba.VCT.Core
         /// <summary>
         /// MBA-634: what VCT adds to a ManualReading before it is journaled - the master's certificate in the session
         /// (loaded and journaled first when the session has none), the corrected value, and the time as station local
-        /// time with its UTC. Whatever the browser sent in those fields is replaced. Runs outside the journal's lock:
-        /// the certificate may come from the database.
+        /// time with its UTC. Whatever the browser sent in those fields is replaced. Runs on the manual queue, outside
+        /// the journal's lock: the certificate may come from the database.
         /// </summary>
         internal void PrepareManualReading(Journal.SessionJournal journal, JObject data)
         {
@@ -117,26 +186,41 @@ namespace Maba.VCT.Core
             data["utc"] = ToStationUtc(time).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
             // A reading may open the session (as a logger's first record does): the certificate must be in that one.
-            journal.EnsureSession("manual reading");
-            var certificate = journal.CertificateOf(master) as JArray;
+            // No session can be opened: the reading is refused for a retry anyway, so nothing is loaded for it.
+            if (journal.EnsureSession("manual reading") == null)
+            {
+                data["corrected"] = JValue.CreateNull();
+                data["correction"] = "unavailable";
+                return;
+            }
+
+            var held = journal.CertificateOf(master);
+            JArray table = held as JArray;
             string status = null;
-            if (certificate == null || certificate.Count == 0)
+            if (held != null && table == null)
+            {
+                // Review of #143: the session corrects this sensor otherwise (a logger's ITS-90 coefficients). Never
+                // overwrite that with a table; a typed reading in °C has no table to be corrected with here.
+                Libs.Trace.Tracer.Info("[Journal] master '{0}' has a certificate in the session that is not a table: manual readings uncorrected", master);
+                status = "noCertificate";
+            }
+            else if (table == null || table.Count == 0)
             {
                 var loaded = LoadManualCertificate(master);
                 if (loaded != null && loaded.Count > 0)
                 {
                     journal.RecordCertificate(master, loaded);
-                    certificate = loaded;
+                    table = loaded;
                 }
                 else
                 {
-                    certificate = null;
+                    table = null;
                     status = loaded == null ? "unavailable" : "noCertificate";
                 }
             }
 
             var value = (double)data["value"];
-            var corrected = certificate == null ? (double?)null : CorrectManualReading(certificate, value);
+            var corrected = table == null ? (double?)null : CorrectManualReading(table, value);
             data["corrected"] = corrected.HasValue ? new JValue(corrected.Value) : JValue.CreateNull();
             data["correction"] = corrected.HasValue ? "certificate" : (status ?? "unavailable");
         }
@@ -167,13 +251,17 @@ namespace Maba.VCT.Core
         /// <summary>
         /// The master's certificate rows from the database, waiting at most <see cref="ManualCertificateTimeout"/>.
         /// Null when it could not be read; empty when there is none on file. A master that had none is not asked
-        /// again for <see cref="ManualCertificateRetry"/>.
+        /// again for <see cref="ManualCertificateRetry"/> - and keeps its answer meanwhile: "none on file" stays
+        /// that, never turned into a failed read (review of #143).
         /// </summary>
         private static JArray LoadManualCertificate(string master)
         {
             var source = ManualCertificateSource;
             if (source == null) return null;
-            if (ManualCertificateMisses.TryGetValue(master, out var missedAt) && DateTime.UtcNow - missedAt < ManualCertificateRetry) return null;
+            if (ManualCertificateMisses.TryGetValue(master, out var miss) && DateTime.UtcNow - miss.At < ManualCertificateRetry)
+            {
+                return miss.NoneOnFile ? new JArray() : null;
+            }
 
             JArray rows = null;
             try
@@ -188,7 +276,7 @@ namespace Maba.VCT.Core
                 rows = null;
             }
 
-            if (rows == null || rows.Count == 0) ManualCertificateMisses[master] = DateTime.UtcNow;
+            if (rows == null || rows.Count == 0) ManualCertificateMisses[master] = new CertificateMiss { At = DateTime.UtcNow, NoneOnFile = rows != null };
             else ManualCertificateMisses.TryRemove(master, out _);
             return rows;
         }

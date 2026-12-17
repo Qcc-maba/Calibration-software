@@ -201,10 +201,27 @@ namespace Maba.VCT.Core
                 return;
             }
 
-            // MBA-634: a manual reading gets its master's certificate, its corrected value and its station times first
+            // MBA-634: manual readings and their deletes are journaled in the order they came, off this client's message
+            // thread - a reading may wait for its master's certificate from the database (review of #143)
             var isManualReading = string.Equals(type, ManualReadingEvent, StringComparison.Ordinal);
-            if (isManualReading) PrepareManualReading(journal, data);
+            if (isManualReading || string.Equals(type, ManualReadingDeletedEvent, StringComparison.Ordinal))
+            {
+                RunInManualQueue(() =>
+                {
+                    // a retry of one already saved needs only its answer: no certificate lookup, nothing journaled again
+                    if (isManualReading && !journal.HasBrowserEvent(id)) PrepareManualReading(journal, data);
+                    RecordAndAnswer(client, journal, id, type, data, isManualReading);
+                });
+                return;
+            }
 
+            RecordAndAnswer(client, journal, id, type, data, false);
+        }
+
+        /// <summary>Journals one checked browser event and answers it (EventSaved / EventRejected).</summary>
+        private void RecordAndAnswer(WebSocketDeviceHost client, Journal.SessionJournal journal, string id, string type, JObject data,
+            bool isManualReading)
+        {
             var result = journal.RecordBrowserEvent(id, type, data, out var seq, out var sessionId);
             switch (result)
             {
@@ -275,7 +292,7 @@ namespace Maba.VCT.Core
                     return ValidateManualReadingDeleted(data);
                 case "ManualReadingsConfirmed":
                     // MBA-634: how far a session's manual readings are in the database; retention waits for it
-                    if (data["session"]?.Type != JTokenType.String || data["upToSeq"]?.Type != JTokenType.Integer)
+                    if (data["session"]?.Type != JTokenType.String || !IsWholeNumber(data["upToSeq"], 0, long.MaxValue))
                         return "ManualReadingsConfirmed needs session and upToSeq";
                     return null;
                 case "SensorRemoved":
@@ -392,12 +409,32 @@ namespace Maba.VCT.Core
             var askedSession = message["session"]?.Type == JTokenType.String ? (string)message["session"] : null;
 
             var typeSet = new HashSet<string>(types, StringComparer.Ordinal);
-            var found = journal.ReadEvents(fromSeq, typeSet, limit, MaxEventsAnswerChars, out var sessionId, out var more, out var lastSeq);
+            IList<JObject> found;
+            string sessionId;
+            bool more;
+            long lastSeq;
             bool restarted = false;
-            if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
+            // MBA-634 (review of #143): "closedSession" reads a closed session still on disk instead of the open one, so
+            // the page can copy the manual readings of a session that closed before they were all in the database.
+            var closedSession = message["closedSession"]?.Type == JTokenType.String ? (string)message["closedSession"] : null;
+            if (closedSession != null)
             {
-                restarted = true;
-                found = journal.ReadEvents(0, typeSet, limit, MaxEventsAnswerChars, out sessionId, out more, out lastSeq);
+                found = journal.ReadClosedEvents(closedSession, fromSeq, typeSet, limit, MaxEventsAnswerChars, out more, out lastSeq);
+                if (found == null)
+                {
+                    Reply(client, new JObject { ["op"] = "Error", ["error"] = "no closed session " + closedSession + " on this station", ["for"] = "GetEvents" });
+                    return;
+                }
+                sessionId = closedSession;
+            }
+            else
+            {
+                found = journal.ReadEvents(fromSeq, typeSet, limit, MaxEventsAnswerChars, out sessionId, out more, out lastSeq);
+                if (askedSession != null && fromSeq > 0 && !string.Equals(askedSession, sessionId, StringComparison.Ordinal))
+                {
+                    restarted = true;
+                    found = journal.ReadEvents(0, typeSet, limit, MaxEventsAnswerChars, out sessionId, out more, out lastSeq);
+                }
             }
             var events = new JArray();
             foreach (var evt in found)
@@ -422,6 +459,7 @@ namespace Maba.VCT.Core
                 ["more"] = more,
                 ["lastSeq"] = lastSeq,
                 ["restarted"] = restarted,
+                ["closed"] = closedSession != null,
             });
         }
 

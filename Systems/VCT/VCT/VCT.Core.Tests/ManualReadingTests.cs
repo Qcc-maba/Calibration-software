@@ -56,7 +56,12 @@ namespace Maba.VCT.Core.Tests
             public SessionJournal Journal;
             public MockComLayer Link;
 
-            public void Send(string json) => Link.SimulateStringDataReceived(json);
+            /// <summary>Sends one message and waits until the manual events it queued are journaled and answered.</summary>
+            public void Send(string json)
+            {
+                Link.SimulateStringDataReceived(json);
+                Assert.IsTrue(Server.ManualQueue.Wait(TimeSpan.FromSeconds(10)), "the manual queue finished");
+            }
 
             public JObject LastReply(string op) =>
                 Link.SentStrings.Where(s => s.StartsWith("{", StringComparison.Ordinal)).Select(JObject.Parse)
@@ -151,6 +156,100 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual(2, _loads, "a master that had none is not asked again at once");
                 Assert.AreEqual(0, EventsOf(s.Journal, "CertificateLoaded").Length);
                 Assert.AreEqual(3, EventsOf(s.Journal, "ManualReading").Length, "the readings are kept all the same");
+            }
+        }
+
+        [TestMethod]
+        public void AMasterWithNoCertificateOnFile_StaysNoCertificate_WhileItsAnswerIsCached()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0, master: "31-00")));
+                s.Send(Event("e-2", "ManualReading", Reading("r-2", 21.0, master: "31-00")));
+                Assert.AreEqual(1, _loads, "asked once");
+                Assert.AreEqual("noCertificate", (string)s.LastReply("EventSaved")["correction"], "the cached answer is not taken for a failed read");
+            }
+        }
+
+        [TestMethod]
+        public void ARetryOfASavedReading_LoadsNoCertificate_AndIsAnsweredWithTheSavedOne()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0, master: "99-99")));
+                ServerCore.ResetManualCertificateMisses();
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0, master: "99-99")));
+                Assert.AreEqual(1, _loads, "the retry asked nothing of the database");
+                Assert.AreEqual(1, EventsOf(s.Journal, "ManualReading").Length);
+            }
+        }
+
+        [TestMethod]
+        public void ASessionCertificateThatIsNotATable_IsNeverOverwritten()
+        {
+            using (var s = Start())
+            {
+                var its90 = new JObject { ["its90"] = new JObject { ["RTP"] = 100.0 } };
+                s.Journal.EnsureSession("test");
+                s.Journal.RecordCertificate("31-98", its90);
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                Assert.AreEqual(0, _loads, "no table is loaded over it");
+                Assert.AreEqual("noCertificate", (string)s.LastReply("EventSaved")["correction"]);
+                Assert.IsTrue(JToken.DeepEquals(its90, s.Journal.CertificateOf("31-98")), "the logger's certificate stays");
+            }
+        }
+
+        [TestMethod]
+        public void ATimeWithAnOffset_AndIdsOutOfRange_AreRefused()
+        {
+            using (var s = Start())
+            {
+                var utc = Reading("r-1", 20.0);
+                utc["time"] = "2026-12-17T06:30:00Z";
+                s.Send(Event("e-1", "ManualReading", utc));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "without an offset");
+
+                var offset = Reading("r-2", 20.0);
+                offset["time"] = "2026-12-17T08:30:00+02:00";
+                s.Send(Event("e-2", "ManualReading", offset));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "without an offset");
+
+                var big = Reading("r-3", 20.0);
+                big["orderDetailsItemId"] = 2147483648L;
+                s.Send(Event("e-3", "ManualReading", big));
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "orderDetailsItemId");
+
+                s.Send("{\"op\":\"Event\",\"id\":\"e-4\",\"type\":\"ManualReading\",\"data\":{\"readingId\":\"r-4\",\"orderDetailsItemId\":6231,"
+                    + "\"master\":\"31-98\",\"channel\":99999999999999999999999,\"time\":\"2026-12-17T08:30:00\",\"value\":20}}");
+                StringAssert.Contains((string)s.LastReply("EventRejected")["error"], "channel");
+                Assert.AreEqual(0, EventsOf(s.Journal, "ManualReading").Length);
+            }
+        }
+
+        [TestMethod]
+        public void AClosedSession_KeepsItsManualConfirmation_AndItsEventsCanBeRead()
+        {
+            using (var s = Start())
+            {
+                s.Send(Event("e-1", "ManualReading", Reading("r-1", 20.0)));
+                var closed = s.Journal.SessionId;
+                var lastManual = (long)s.LastReply("EventSaved")["seq"];
+                s.Journal.CloseSession("test");
+                s.Journal.EnsureSession("test");
+
+                var listed = s.Journal.ListClosedSessions().Single(x => (string)x["session"] == closed);
+                Assert.AreEqual(lastManual, (long)listed["lastManualSeq"]);
+                Assert.AreEqual(0, (long)listed["manualConfirmedUpTo"]);
+
+                var read = s.Journal.ReadClosedEvents(closed, 0, new[] { "ManualReading" }, 100, 1 << 20, out var more, out _);
+                Assert.AreEqual(1, read.Count);
+                Assert.IsFalse(more);
+                Assert.IsNull(s.Journal.ReadClosedEvents("no-such", 0, new[] { "ManualReading" }, 100, 1 << 20, out _, out _));
+
+                s.Send(Event("e-2", "ManualReadingsConfirmed", new JObject { ["session"] = closed, ["upToSeq"] = lastManual }));
+                listed = s.Journal.ListClosedSessions().Single(x => (string)x["session"] == closed);
+                Assert.AreEqual(lastManual, (long)listed["manualConfirmedUpTo"], "kept in the closed session's confirmed.json");
+                Assert.AreEqual(0, (long)listed["confirmedUpTo"], "the samples' own confirmation is left as it was");
             }
         }
 
