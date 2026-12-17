@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -163,7 +164,29 @@ namespace Maba.VCT.Core
             if (string.IsNullOrEmpty(master) || ManualCertificateSource == null) return null;
             var held = journal.CertificateOf(master);
             if (held != null && (!(held is JArray table) || table.Count > 0)) return null;
-            return Task.Run(() => LoadManualCertificate(master));
+            return LoadManualCertificateShared(master);
+        }
+
+        /// <summary>The certificate loads still running, one per master (review of #143, round 4).</summary>
+        private static readonly ConcurrentDictionary<string, Lazy<Task<JArray>>> ManualCertificateLoads =
+            new ConcurrentDictionary<string, Lazy<Task<JArray>>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// MBA-634 (review of #143, round 4): the master's certificate load, shared by every reading that asks while it
+        /// runs - a burst of readings for one master (a reconnect resending them) makes one database read, not one each.
+        /// The entry goes once the load ends; by then the first reading puts the certificate in the session, or the
+        /// miss is cached.
+        /// </summary>
+        private static Task<JArray> LoadManualCertificateShared(string master)
+        {
+            Lazy<Task<JArray>> mine = null;
+            mine = new Lazy<Task<JArray>>(() => LoadManualCertificateAsync(master).ContinueWith(load =>
+            {
+                ((ICollection<KeyValuePair<string, Lazy<Task<JArray>>>>)ManualCertificateLoads)
+                    .Remove(new KeyValuePair<string, Lazy<Task<JArray>>>(master, mine));
+                return load.Result;
+            }, TaskContinuationOptions.ExecuteSynchronously));
+            return ManualCertificateLoads.GetOrAdd(master, mine).Value;
         }
 
         /// <summary>How many times a reading is prepared again when its session changed before it was written.</summary>
@@ -298,7 +321,7 @@ namespace Maba.VCT.Core
             else if (table == null || table.Count == 0)
             {
                 // loaded when the reading arrived, beside the queue (review of #143, round 3); else now
-                var loaded = prefetched != null ? prefetched.GetAwaiter().GetResult() : LoadManualCertificate(master);
+                var loaded = (prefetched ?? LoadManualCertificateShared(master)).GetAwaiter().GetResult();
                 var recordedIn = loaded != null && loaded.Count > 0 ? journal.RecordCertificateIn(master, loaded) : null;
                 if (recordedIn != null)
                 {
@@ -347,9 +370,10 @@ namespace Maba.VCT.Core
         /// The master's certificate rows from the database, waiting at most <see cref="ManualCertificateTimeout"/>.
         /// Null when it could not be read; empty when there is none on file. A master that had none is not asked
         /// again for <see cref="ManualCertificateRetry"/> - and keeps its answer meanwhile: "none on file" stays
-        /// that, never turned into a failed read (review of #143).
+        /// that, never turned into a failed read (review of #143). The wait holds no thread (review of #143, round 4):
+        /// only the database read itself runs on the pool.
         /// </summary>
-        private static JArray LoadManualCertificate(string master)
+        private static async Task<JArray> LoadManualCertificateAsync(string master)
         {
             var source = ManualCertificateSource;
             if (source == null) return null;
@@ -361,9 +385,17 @@ namespace Maba.VCT.Core
             JArray rows = null;
             try
             {
-                var task = Task.Run(() => source(master));
-                if (task.Wait(ManualCertificateTimeout)) rows = task.Result;
-                else Libs.Trace.Tracer.Info("[Journal] certificate of master '{0}' not read within {1} s", master, ManualCertificateTimeout.TotalSeconds);
+                var read = Task.Run(() => source(master));
+                if (await Task.WhenAny(read, Task.Delay(ManualCertificateTimeout)).ConfigureAwait(false) == read)
+                {
+                    rows = await read.ConfigureAwait(false);
+                }
+                else
+                {
+                    // a read that fails after it was given up on is observed here, never left unobserved
+                    _ = read.ContinueWith(late => late.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    Libs.Trace.Tracer.Info("[Journal] certificate of master '{0}' not read within {1} s", master, ManualCertificateTimeout.TotalSeconds);
+                }
             }
             catch (Exception ex)
             {

@@ -283,6 +283,33 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ABurstOfReadingsForOneMaster_ShareOneCertificateLoad()
+        {
+            var loads = 0;
+            ServerCore.ManualCertificateSource = master =>
+            {
+                System.Threading.Interlocked.Increment(ref loads);
+                System.Threading.Thread.Sleep(300);
+                return (JArray)Certificate.DeepClone();
+            };
+            using (var s = Start())
+            {
+                // a reconnect resending its unsaved readings: all arrive before the first load ends
+                for (var i = 1; i <= 20; i++)
+                {
+                    s.Link.SimulateStringDataReceived(Event("e-" + i, "ManualReading", Reading("r-" + i, 20.0, channel: i)));
+                }
+                s.WaitForEvents();
+
+                Assert.AreEqual(1, loads, "one database read for the whole burst");
+                Assert.AreEqual(1, EventsOf(s.Journal, "CertificateLoaded").Length);
+                var readings = EventsOf(s.Journal, "ManualReading");
+                Assert.AreEqual(20, readings.Length);
+                Assert.IsTrue(readings.All(r => (string)r["data"]["correction"] == "certificate"));
+            }
+        }
+
+        [TestMethod]
         public void AClosedSessionsManualConfirmation_OpensNoSession()
         {
             using (var s = Start())
