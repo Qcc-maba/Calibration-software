@@ -83,6 +83,11 @@ namespace Maba.VCT.Core.Journal
         public readonly Dictionary<string, JObject> ManualReadings = new Dictionary<string, JObject>(StringComparer.Ordinal);
         /// <summary>MBA-634: seq of the last ManualReading / ManualReadingDeleted written; 0 when there is none.</summary>
         public long LastManualSeq;
+        /// <summary>
+        /// MBA-634: how far the browsers confirmed this session's manual readings copied to the database
+        /// (ManualReadingsConfirmed). A closed session is not deleted while it is below <see cref="LastManualSeq"/>.
+        /// </summary>
+        public long ManualConfirmedUpTo;
 
         /// <summary>
         /// MBA-1012 6c (Jira 38973): every device that has a cycle in this session has had its report sent. A device
@@ -145,6 +150,14 @@ namespace Maba.VCT.Core.Journal
                     LastManualSeq = seq;
                     break;
                 }
+
+                case "ManualReadingsConfirmed":
+                    if (data?["session"]?.Type == JTokenType.String && string.Equals((string)data["session"], SessionId, StringComparison.Ordinal)
+                        && data["upToSeq"]?.Type == JTokenType.Integer)
+                    {
+                        ManualConfirmedUpTo = Math.Max(ManualConfirmedUpTo, (long)data["upToSeq"]);
+                    }
+                    break;
 
                 case "ManualReadingDeleted":
                 {
@@ -327,6 +340,7 @@ namespace Maba.VCT.Core.Journal
                 // MBA-634: how many manual readings stand, and where the last change to them is
                 ["manualReadings"] = ManualReadings.Count,
                 ["lastManualSeq"] = LastManualSeq,
+                ["manualConfirmedUpTo"] = ManualConfirmedUpTo,
                 ["cycleDevices"] = new JArray(CycleDevices.Values.Distinct().OrderBy(d => d)),
                 ["sentDevices"] = new JArray(SentDevices.OrderBy(d => d)),
             };

@@ -273,6 +273,11 @@ namespace Maba.VCT.Core
                     return ValidateManualReading(data);
                 case ManualReadingDeletedEvent:
                     return ValidateManualReadingDeleted(data);
+                case "ManualReadingsConfirmed":
+                    // MBA-634: how far a session's manual readings are in the database; retention waits for it
+                    if (data["session"]?.Type != JTokenType.String || data["upToSeq"]?.Type != JTokenType.Integer)
+                        return "ManualReadingsConfirmed needs session and upToSeq";
+                    return null;
                 case "SensorRemoved":
                     if (data["loggerId"] != null && data["loggerId"].Type != JTokenType.Null && data["loggerId"].Type != JTokenType.String)
                         return "SensorRemoved loggerId must be text";
@@ -661,6 +666,8 @@ namespace Maba.VCT.Core
                 ["op"] = "Sessions",
                 ["journal"] = true,
                 ["open"] = journal.SessionId,
+                // MBA-634: the open session's database, so its manual readings go only to that one (as 6c-2's samples)
+                ["openDb"] = journal.SessionId == null ? null : journal.DatabaseOf(journal.SessionId),
                 ["sessions"] = new JArray(journal.ListClosedSessions()),
             });
         }

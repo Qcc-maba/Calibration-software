@@ -224,6 +224,20 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ManualReadingsConfirmed_CountsForItsOwnSessionOnly_AndNeverGoesDown()
+        {
+            var state = new SessionState { SessionId = "s-1" };
+            state.Apply(5, "ManualReading", Reading("r-1", 20.0));
+            state.Apply(6, "ManualReadingsConfirmed", new JObject { ["session"] = "s-0", ["upToSeq"] = 5 });
+            Assert.AreEqual(0, state.ManualConfirmedUpTo, "another session's confirmation is not this one's");
+            state.Apply(7, "ManualReadingsConfirmed", new JObject { ["session"] = "s-1", ["upToSeq"] = 5 });
+            state.Apply(8, "ManualReadingsConfirmed", new JObject { ["session"] = "s-1", ["upToSeq"] = 3 });
+            Assert.AreEqual(5, state.ManualConfirmedUpTo);
+            Assert.AreEqual(5, state.LastManualSeq);
+            Assert.AreEqual(5, (long)state.ToSnapshot()["manualConfirmedUpTo"]);
+        }
+
+        [TestMethod]
         public void CorrectManualReading_SortsTheTable_AndIgnoresRowsThatAreNotNumbers()
         {
             var unsorted = new JArray(new JArray(50.0, 0.3), new JArray("x", 1.0), new JArray(0.0, 0.1));

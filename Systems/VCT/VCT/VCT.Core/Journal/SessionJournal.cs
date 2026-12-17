@@ -1519,6 +1519,9 @@ namespace Maba.VCT.Core.Journal
                     ["db"] = snapshot["db"],
                     ["lastSampleSeq"] = (long?)snapshot["lastSampleSeq"] ?? (long?)snapshot["lastSeq"] ?? 0,
                     ["confirmedUpTo"] = ConfirmedIn(dir, snapshot),
+                    // MBA-634: manual readings copy separately; 0 / 0 for a session from before
+                    ["lastManualSeq"] = (long?)snapshot["lastManualSeq"] ?? 0,
+                    ["manualConfirmedUpTo"] = (long?)snapshot["manualConfirmedUpTo"] ?? 0,
                 });
             }
             return result;
@@ -1604,6 +1607,8 @@ namespace Maba.VCT.Core.Journal
                     continue;
                 }
                 if ((long)session["confirmedUpTo"] < (long)session["lastSampleSeq"]) continue;
+                // MBA-634: nor while its manual readings are not all in the database (they exist only here and there)
+                if ((long)session["manualConfirmedUpTo"] < (long)session["lastManualSeq"]) continue;
                 if (_clock.Now - closedAt < ClosedSessionKeep) continue;
                 var id = (string)session["session"];
                 var dir = ClosedSessionDir(id);
