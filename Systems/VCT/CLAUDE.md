@@ -105,6 +105,12 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
     that folder's `confirmed.json` as `manualUpToSeq`; `DeleteRetiredSessions` waits for it.
     `GetEvents` with `closedSession` reads a closed session's events (answer `closed:true`), so the page can
     copy a session that closed before its readings were all in the database.
+- **Sensors-table rows (MBA-1094)** typed on a station are browser events too: `SensorTableState
+  {orderDetailsItemId, rows[], ...}` is one device's rows as they stand (a newer one replaces it). VCT only
+  validates and journals it; the page's uploader delivers the latest state per device to
+  `dbo.AssignMeasurmentPointsToOrderDetailsItemsV2` (delivery mode) and journals `SensorTablesConfirmed
+  {session, upToSeq}` - for a closed session into its `confirmed.json` as `sensorTablesUpToSeq`.
+  `SessionState.LastSensorTableSeq` / `SensorTablesConfirmedUpTo`; `DeleteRetiredSessions` waits for it.
 - Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
   through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
   there only, never in one path.

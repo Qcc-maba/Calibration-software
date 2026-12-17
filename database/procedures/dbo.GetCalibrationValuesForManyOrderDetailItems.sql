@@ -149,6 +149,8 @@ BEGIN
         ,combined.StabilityValue
         ,combined.[MeasurmentPointsToOrderDetailsItemId]
         ,combined.[PairId]
+        /* MBA-1094: the id the station gave a row it created, so its journal finds the row again */
+        ,combined.[ClientRowId]
         /*  MBA-950: does the master hold a correction for THIS ROW'S quantity, in its newest
             certificate? The screen allows an RH row without compensation only when this is 0 - the
             master really has nothing to compensate it with - instead of for any RH row with a master.
@@ -187,6 +189,7 @@ BEGIN
             mpo.SerialNumber,
             mpo.MbaReportNumber,
             mpo.PairId,
+            mpo.ClientRowId,
             mpo.MasterValueIsCompensated,
             COALESCE(mpo.Tolerance, evnc.Tolerance) as Tolerance,
             COALESCE(mpo.NominalValue, evnc.NominalValue) as NominalValue
