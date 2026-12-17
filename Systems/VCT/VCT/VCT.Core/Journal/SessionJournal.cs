@@ -649,6 +649,13 @@ namespace Maba.VCT.Core.Journal
                 {
                     ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"], ManualConfirmedField);
                 }
+                // MBA-1094: and one for a closed session's sensors-table states
+                if (string.Equals(type, "SensorTablesConfirmed", StringComparison.Ordinal)
+                    && copy["session"]?.Type == JTokenType.String && copy["upToSeq"]?.Type == JTokenType.Integer
+                    && !string.Equals((string)copy["session"], _state.SessionId, StringComparison.Ordinal))
+                {
+                    ConfirmClosedLocked((string)copy["session"], (long)copy["upToSeq"], SensorTablesConfirmedField);
+                }
                 // MBA-1012 6c (Jira 38973): the last report of the session's devices ends it, and so does deleting the last
                 // cycle not sent yet (review of #133); the loggers go on
                 if ((string.Equals(type, "ReportSent", StringComparison.Ordinal) || string.Equals(type, "CycleDeleted", StringComparison.Ordinal))
@@ -908,6 +915,19 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public ClosedConfirmResult ConfirmClosedManual(string sessionId, long upToSeq)
         {
+            return ConfirmClosedCopy(sessionId, upToSeq, ManualConfirmedField);
+        }
+
+        /// <summary>
+        /// MBA-1094: <see cref="ConfirmClosedManual"/> for the sensors-table states (SensorTablesConfirmed of a closed session).
+        /// </summary>
+        public ClosedConfirmResult ConfirmClosedSensorTables(string sessionId, long upToSeq)
+        {
+            return ConfirmClosedCopy(sessionId, upToSeq, SensorTablesConfirmedField);
+        }
+
+        private ClosedConfirmResult ConfirmClosedCopy(string sessionId, long upToSeq, string field)
+        {
             lock (_lock)
             {
                 if (string.IsNullOrEmpty(sessionId) || (_state != null && string.Equals(_state.SessionId, sessionId, StringComparison.Ordinal))
@@ -915,7 +935,7 @@ namespace Maba.VCT.Core.Journal
                 {
                     return ClosedConfirmResult.NotClosed;
                 }
-                return ConfirmClosedLocked(sessionId, upToSeq, ManualConfirmedField) ? ClosedConfirmResult.Written : ClosedConfirmResult.Failed;
+                return ConfirmClosedLocked(sessionId, upToSeq, field) ? ClosedConfirmResult.Written : ClosedConfirmResult.Failed;
             }
         }
 
@@ -1640,6 +1660,9 @@ namespace Maba.VCT.Core.Journal
                     // MBA-634: manual readings copy separately; 0 / 0 for a session from before
                     ["lastManualSeq"] = (long?)snapshot["lastManualSeq"] ?? 0,
                     ["manualConfirmedUpTo"] = ConfirmedIn(confirmedFile, snapshot, "manualConfirmedUpTo", ManualConfirmedField),
+                    // MBA-1094: sensors-table states deliver separately; 0 / 0 for a session from before
+                    ["lastSensorTableSeq"] = (long?)snapshot["lastSensorTableSeq"] ?? 0,
+                    ["sensorTablesConfirmedUpTo"] = ConfirmedIn(confirmedFile, snapshot, "sensorTablesConfirmedUpTo", SensorTablesConfirmedField),
                 });
             }
             return result;
@@ -1692,9 +1715,11 @@ namespace Maba.VCT.Core.Journal
         internal const string SamplesConfirmedField = "upToSeq";
         /// <summary>MBA-634: the field that says how far a closed session's manual readings are copied.</summary>
         internal const string ManualConfirmedField = "manualUpToSeq";
+        /// <summary>MBA-1094: the field that says how far a closed session's sensors-table states are delivered.</summary>
+        internal const string SensorTablesConfirmedField = "sensorTablesUpToSeq";
 
-        /// <param name="field">Which copy it records: <see cref="SamplesConfirmedField"/> or <see cref="ManualConfirmedField"/>.
-        /// The other one is kept as it is.</param>
+        /// <param name="field">Which copy it records: <see cref="SamplesConfirmedField"/>, <see cref="ManualConfirmedField"/> or
+        /// <see cref="SensorTablesConfirmedField"/>. The others are kept as they are.</param>
         private bool ConfirmClosedLocked(string sessionId, long upToSeq, string field = SamplesConfirmedField)
         {
             var dir = ClosedSessionDir(sessionId);
@@ -1737,6 +1762,8 @@ namespace Maba.VCT.Core.Journal
                 if ((long)session["confirmedUpTo"] < (long)session["lastSampleSeq"]) continue;
                 // MBA-634: nor while its manual readings are not all in the database (they exist only here and there)
                 if ((long)session["manualConfirmedUpTo"] < (long)session["lastManualSeq"]) continue;
+                // MBA-1094: nor while its sensors-table states are not all delivered (typed rows live only here until then)
+                if ((long)session["sensorTablesConfirmedUpTo"] < (long)session["lastSensorTableSeq"]) continue;
                 if (_clock.Now - closedAt < ClosedSessionKeep) continue;
                 var id = (string)session["session"];
                 var dir = ClosedSessionDir(id);

@@ -27,6 +27,24 @@
     MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a new point, or a change to a point's readings,
     master, channel, units, nominal value, pair or compensation flag - tolerance, serial and report number may change - while the report is being
     updated (an Open dbo.CalibrationReportRevision).
+
+    MBA-1094: rows typed on a calibration station are journaled there and may reach this procedure
+    later, or twice. See database/schema/dbo.MeasurmentPointsToOrderDetailsItems.ClientRowId.sql.
+    - ClientRowId (optional, per point): the id the page gave the row. Stored on INSERT. A point without
+      a stored id whose ClientRowId the device already has updates that row instead of inserting a second.
+    - "Delivery": true (per device object) marks the station's uploader sending a journaled state. Each
+      point may then carry "Base": the row's values as the station last knew them in the database (null
+      for a row the station created). Per point, the stored row decides (Ezequiel, MBA-1094):
+        Inserted      no stored row: inserted
+        AlreadyThere  the stored row already holds these values: nothing written
+        Updated       the stored row still holds Base (nobody else changed it): written
+        Conflict      someone else changed the row since: the database keeps its values
+        Gone          the row was deleted from the database: not written back
+      Values are compared at the precision this procedure reads them with (the OPENJSON types below),
+      not by UpdatedDate: the app re-sends every row of a device on each save, so UpdatedDate moves on
+      rows nobody changed. A delivery returns one result set: ClientRowId, PointId, Outcome per point.
+    - The whole save runs in one transaction under an application lock per device, so a delivery and
+      a save from the page cannot both insert the same ClientRowId.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 @LoggedInUserEmail NVARCHAR(255),
@@ -34,13 +52,15 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 AS
 BEGIN
     SET NOCOUNT ON;
+    SET XACT_ABORT ON;
 
     DECLARE @LoggedInUserId INT;
     SELECT @LoggedInUserId = ID FROM [dbo].[Users] WHERE Email = @LoggedInUserEmail;
 
     IF OBJECT_ID('tempdb..#parsedData') IS NOT NULL DROP TABLE #parsedData;
 
-    SELECT 
+    SELECT
+        IDENTITY(INT, 1, 1) AS RowNo, -- MBA-1094: which point of the payload
         d.OrderDetailsItemId,
         c.MeasurmentPointsToOrderDetailsItemId,
         c.MeasurmentPointName,
@@ -61,12 +81,17 @@ BEGIN
         c.Tolerance,
         c.NominalValue,
         TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.PairId)), N'')) AS PairId,
-        c.MasterValueIsCompensated
+        c.MasterValueIsCompensated,
+        /* MBA-1094 */
+        TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.ClientRowId)), N'')) AS ClientRowId,
+        ISNULL(d.Delivery, 0) AS Delivery,
+        c.Base
     INTO #parsedData
-    FROM OPENJSON(@Data) 
+    FROM OPENJSON(@Data)
     WITH (
         OrderDetailsItemId INT,
-        Points NVARCHAR(MAX) AS JSON
+        Points NVARCHAR(MAX) AS JSON,
+        Delivery BIT -- MBA-1094
     ) AS d
     OUTER APPLY OPENJSON(d.Points)
     WITH (
@@ -92,8 +117,117 @@ BEGIN
         NominalValue DECIMAL(18,6),
         PairId NVARCHAR(50),
         /* MBA-895: true/false, or missing (NULL) */
-        MasterValueIsCompensated BIT
+        MasterValueIsCompensated BIT,
+        /* MBA-1094 */
+        ClientRowId NVARCHAR(50),
+        Base NVARCHAR(MAX) AS JSON
     ) AS c;
+
+    /* MBA-1094: one save of a device at a time - a delivery and a save from the page must not both
+       insert the same ClientRowId. Devices are locked in id order, so two saves cannot deadlock. */
+    BEGIN TRAN;
+
+    DECLARE @LockItem INT = (SELECT MIN(OrderDetailsItemId) FROM #parsedData);
+    WHILE @LockItem IS NOT NULL
+    BEGIN
+        DECLARE @LockName NVARCHAR(255) = CONCAT(N'MeasurmentPointsToOrderDetailsItems:', @LockItem);
+        DECLARE @LockResult INT;
+        EXEC @LockResult = sys.sp_getapplock @Resource = @LockName, @LockMode = 'Exclusive',
+                                             @LockOwner = 'Transaction', @LockTimeout = 30000;
+        IF @LockResult < 0
+            THROW 51094, 'Another save of this device is still running. Try again.', 1;
+        SET @LockItem = (SELECT MIN(OrderDetailsItemId) FROM #parsedData WHERE OrderDetailsItemId > @LockItem);
+    END;
+
+    /* MBA-1094: a delivery always answers with its outcomes, even when it has none */
+    DECLARE @IsDelivery BIT = CASE WHEN EXISTS (SELECT 1 FROM #parsedData WHERE Delivery = 1) THEN 1 ELSE 0 END;
+
+    /* MBA-1094: a point without a stored id whose ClientRowId the device already has is that row. */
+    UPDATE src
+    SET src.MeasurmentPointsToOrderDetailsItemId = known.Id
+    FROM #parsedData AS src
+    CROSS APPLY (SELECT MIN(dest.MeasurmentPointsToOrderDetailsItemId) AS Id
+                 FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
+                 WHERE dest.IsDeleted = 0
+                   AND dest.OrderDetailsItemId = src.OrderDetailsItemId
+                   AND dest.ClientRowId = src.ClientRowId) AS known
+    WHERE src.MeasurmentPointsToOrderDetailsItemId IS NULL
+      AND src.ClientRowId IS NOT NULL
+      AND known.Id IS NOT NULL;
+
+    /* MBA-1094: a delivery writes a point only where nobody else changed the row (see the header). */
+    IF OBJECT_ID('tempdb..#outcome') IS NOT NULL DROP TABLE #outcome;
+    CREATE TABLE #outcome (RowNo INT PRIMARY KEY, ClientRowId UNIQUEIDENTIFIER NULL, PointId INT NULL,
+                           Outcome NVARCHAR(20) NOT NULL);
+
+    INSERT INTO #outcome (RowNo, ClientRowId, PointId, Outcome)
+    SELECT src.RowNo, src.ClientRowId, dest.MeasurmentPointsToOrderDetailsItemId,
+        CASE
+            WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL
+                 AND (src.MeasurmentPointsToOrderDetailsItemId IS NOT NULL
+                      OR EXISTS (SELECT 1 FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS gone
+                                 WHERE gone.IsDeleted = 1 AND gone.OrderDetailsItemId = src.OrderDetailsItemId
+                                   AND gone.ClientRowId = src.ClientRowId))
+                THEN N'Gone'
+            WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL THEN N'Inserted'
+            WHEN EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
+                                CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
+                                CAST(dest.AdditionalValue AS DECIMAL(10,4)), dest.AdditionalValueUnitId,
+                                CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
+                                CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
+                                CAST(dest.SerialNumber AS NVARCHAR(100)), CAST(dest.MbaReportNumber AS NVARCHAR(100)),
+                                CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId
+                         INTERSECT
+                         SELECT src.ChannelNumber, src.SensorMeasurementDeviceId,
+                                src.MasterValue, src.MasterValueUnitId,
+                                src.AdditionalValue, src.AdditionalValueUnitId,
+                                src.StabilityValue, src.UncertancyValue,
+                                src.MeasuredValue, src.MeasuredValueUnitId,
+                                src.SerialNumber, src.MbaReportNumber,
+                                src.Tolerance, src.NominalValue, COALESCE(src.PairId, dest.PairId))
+                THEN N'AlreadyThere'
+            WHEN src.Base IS NOT NULL
+                 AND EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
+                                    CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
+                                    CAST(dest.AdditionalValue AS DECIMAL(10,4)), dest.AdditionalValueUnitId,
+                                    CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
+                                    CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
+                                    CAST(dest.SerialNumber AS NVARCHAR(100)), CAST(dest.MbaReportNumber AS NVARCHAR(100)),
+                                    CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId
+                             INTERSECT
+                             SELECT b.ChannelNumber, ISNULL(b.SensorMeasurementDeviceId, 843),
+                                    b.MasterValue, b.MasterValueUnitId,
+                                    b.AdditionalValue, b.AdditionalValueUnitId,
+                                    b.StabilityValue, b.UncertancyValue,
+                                    b.MeasuredValue, b.MeasuredValueUnitId,
+                                    b.SerialNumber, b.MbaReportNumber,
+                                    b.Tolerance, b.NominalValue,
+                                    COALESCE(TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(b.PairId)), N'')), dest.PairId)
+                             FROM OPENJSON(src.Base)
+                             WITH (SensorMeasurementDeviceId INT, ChannelNumber INT,
+                                   MasterValue DECIMAL(18,6), MasterValueUnitId INT,
+                                   AdditionalValue DECIMAL(10,4), AdditionalValueUnitId INT,
+                                   StabilityValue DECIMAL(10,4), UncertancyValue DECIMAL(10,4),
+                                   MeasuredValue DECIMAL(10,4), MeasuredValueUnitId INT,
+                                   SerialNumber NVARCHAR(100), MbaReportNumber NVARCHAR(100),
+                                   Tolerance DECIMAL(18,6), NominalValue DECIMAL(18,6),
+                                   PairId NVARCHAR(50)) AS b)
+                THEN N'Updated'
+            ELSE N'Conflict'
+        END
+    FROM #parsedData AS src
+    LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
+        ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
+       AND dest.OrderDetailsItemId = src.OrderDetailsItemId
+       AND dest.IsDeleted = 0
+    WHERE src.Delivery = 1
+      /* a device sent with no points parses as one empty row */
+      AND (src.ClientRowId IS NOT NULL OR src.MeasurmentPointsToOrderDetailsItemId IS NOT NULL OR src.ChannelNumber IS NOT NULL);
+
+    DELETE src
+    FROM #parsedData AS src
+    JOIN #outcome AS o ON o.RowNo = src.RowNo
+    WHERE o.Outcome IN (N'Gone', N'AlreadyThere', N'Conflict');
 
     /* 0. MBA-802: refuse a save that would break a Temperature/RH pair, before writing anything. */
     IF EXISTS (SELECT 1 FROM #parsedData WHERE PairId IS NOT NULL AND ChannelNumber IS NULL)
@@ -208,7 +342,7 @@ BEGIN
         MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
         StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId,
         SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId,
-        MasterValueIsCompensated
+        MasterValueIsCompensated, ClientRowId
     )
     SELECT
         src.OrderDetailsItemId, src.SensorMeasurementDeviceId, src.MeasurmentPointName,
@@ -217,7 +351,9 @@ BEGIN
         src.StabilityValue, src.UncertancyValue, src.MeasuredValue, src.MeasuredValueUnitId,
         src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue, src.PairId,
         /* MBA-895 */
-        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END
+        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END,
+        /* MBA-1094 */
+        src.ClientRowId
     FROM #parsedData src
     LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] dest
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
@@ -249,5 +385,22 @@ BEGIN
            OR LTRIM(RTRIM(src.MbaReportNumber)) = LTRIM(RTRIM(own.MbaReportNumber))
         GROUP BY src.OrderDetailsItemId
     ) pd ON odi.OrderDetailsItemId = pd.OrderDetailsItemId;
+
+    /* MBA-1094: the id each inserted point got */
+    UPDATE o
+    SET o.PointId = ins.Id
+    FROM #outcome AS o
+    JOIN #parsedData AS src ON src.RowNo = o.RowNo
+    CROSS APPLY (SELECT MIN(dest.MeasurmentPointsToOrderDetailsItemId) AS Id
+                 FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
+                 WHERE dest.IsDeleted = 0
+                   AND dest.OrderDetailsItemId = src.OrderDetailsItemId
+                   AND dest.ClientRowId = src.ClientRowId) AS ins
+    WHERE o.Outcome = N'Inserted' AND src.ClientRowId IS NOT NULL;
+
+    COMMIT;
+
+    IF @IsDelivery = 1
+        SELECT ClientRowId, PointId, Outcome FROM #outcome ORDER BY RowNo;
 
 END

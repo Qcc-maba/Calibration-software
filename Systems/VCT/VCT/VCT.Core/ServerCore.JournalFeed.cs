@@ -201,9 +201,13 @@ namespace Maba.VCT.Core
             RunInEventQueue(isManualEvent, () =>
             {
                 // a closed session's manual copy is recorded in its folder, without opening a session for it
-                if (string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal))
+                // MBA-1094: and so is a closed session's sensors-table delivery
+                var isManualConfirm = string.Equals(type, "ManualReadingsConfirmed", StringComparison.Ordinal);
+                if (isManualConfirm || string.Equals(type, "SensorTablesConfirmed", StringComparison.Ordinal))
                 {
-                    var confirmed = journal.ConfirmClosedManual((string)data["session"], (long)data["upToSeq"]);
+                    var confirmed = isManualConfirm
+                        ? journal.ConfirmClosedManual((string)data["session"], (long)data["upToSeq"])
+                        : journal.ConfirmClosedSensorTables((string)data["session"], (long)data["upToSeq"]);
                     if (confirmed == Journal.SessionJournal.ClosedConfirmResult.Written)
                     {
                         Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = 0, ["session"] = (string)data["session"] });
@@ -316,6 +320,18 @@ namespace Maba.VCT.Core
                     // MBA-634: how far a session's manual readings are in the database; retention waits for it
                     if (data["session"]?.Type != JTokenType.String || !IsWholeNumber(data["upToSeq"], 0, long.MaxValue))
                         return "ManualReadingsConfirmed needs session and upToSeq";
+                    return null;
+                case "SensorTableState":
+                    // MBA-1094: one device's sensors-table rows as the station has them; retention waits for their delivery
+                    if (data["orderDetailsItemId"]?.Type != JTokenType.Integer || (long)data["orderDetailsItemId"] <= 0)
+                        return "SensorTableState needs orderDetailsItemId";
+                    if (!(data["rows"] is JArray stateRows) || stateRows.Any(r => !(r is JObject)))
+                        return "SensorTableState needs rows";
+                    return null;
+                case "SensorTablesConfirmed":
+                    // MBA-1094: how far a session's sensors-table states are in the database
+                    if (data["session"]?.Type != JTokenType.String || !IsWholeNumber(data["upToSeq"], 0, long.MaxValue))
+                        return "SensorTablesConfirmed needs session and upToSeq";
                     return null;
                 case "SensorRemoved":
                     if (data["loggerId"] != null && data["loggerId"].Type != JTokenType.Null && data["loggerId"].Type != JTokenType.String)
