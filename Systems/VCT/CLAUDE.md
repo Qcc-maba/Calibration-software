@@ -85,6 +85,17 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   Plain lines of a journaled reading carry `Seq`/`Session` too. A scan held while no session was open
   has no seq yet: it is stamped when held (`SessionJournal.HoldStamp`, kept as the row's 9th element)
   and both its plain line and its fed line carry `Held:"<stamp>"`, so the browser keys it by that.
+- **Manual chamber readings (MBA-634, Jira 39082)** are browser events, not sample rows: `ManualReading
+  {readingId, orderDetailsItemId, master, channel, point, time, value, units}` (an edit = a newer one with the
+  same `readingId`) and `ManualReadingDeleted {readingId, orderDetailsItemId}`; `SessionState.ManualReadings`
+  holds them as they stand. Before journaling one, `ServerCore.PrepareManualReading` loads the master's
+  certificate once per session through `ServerCore.ManualCertificateSource` (the host registers
+  `ManualMasterCertificates.Load`, ComServer.BL), journals it as `CertificateLoaded`, and writes `corrected`
+  (`CorrectionMath.TemperatureTable`, as a logger reading), `correction` (`certificate` / `noCertificate` /
+  `unavailable`), local `time` and `utc` into the data. `EventSaved` carries `readingId`, `corrected`,
+  `correction`. They are not samples on purpose: the samples file is append-only with a per-logger
+  duplicate rule, so typed times out of order and edits would be refused, and a sparse "manual logger"
+  would show as power gaps.
 - Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
   through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
   there only, never in one path.

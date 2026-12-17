@@ -201,6 +201,10 @@ namespace Maba.VCT.Core
                 return;
             }
 
+            // MBA-634: a manual reading gets its master's certificate, its corrected value and its station times first
+            var isManualReading = string.Equals(type, ManualReadingEvent, StringComparison.Ordinal);
+            if (isManualReading) PrepareManualReading(journal, data);
+
             var result = journal.RecordBrowserEvent(id, type, data, out var seq, out var sessionId);
             switch (result)
             {
@@ -208,7 +212,9 @@ namespace Maba.VCT.Core
                 case Journal.SessionJournal.BrowserEventResult.AlreadySaved:
                     Libs.Trace.Tracer.Info("[Journal] #{0} browser event {1} '{2}' {3} at seq {4}", client.SN, type, id,
                         result == Journal.SessionJournal.BrowserEventResult.Saved ? "saved" : "already saved", seq);
-                    Reply(client, new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = seq, ["session"] = sessionId });
+                    var saved = new JObject { ["op"] = "EventSaved", ["id"] = id, ["seq"] = seq, ["session"] = sessionId };
+                    if (isManualReading) AddManualReadingAnswer(journal, id, saved);
+                    Reply(client, saved);
                     if (result == Journal.SessionJournal.BrowserEventResult.Saved) ActOnBrowserEvent(type, data);
                     break;
                 default:
@@ -263,6 +269,10 @@ namespace Maba.VCT.Core
                     if (data["reportNumber"] != null && data["reportNumber"].Type != JTokenType.Null && data["reportNumber"].Type != JTokenType.String)
                         return "ReportSent reportNumber must be text";
                     return null;
+                case ManualReadingEvent:
+                    return ValidateManualReading(data);
+                case ManualReadingDeletedEvent:
+                    return ValidateManualReadingDeleted(data);
                 case "SensorRemoved":
                     if (data["loggerId"] != null && data["loggerId"].Type != JTokenType.Null && data["loggerId"].Type != JTokenType.String)
                         return "SensorRemoved loggerId must be text";

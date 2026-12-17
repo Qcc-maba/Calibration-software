@@ -74,6 +74,7 @@
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="ServerCore.cs" />
     <Compile Include="ServerCore.JournalFeed.cs" />
+    <Compile Include="ServerCore.ManualReadings.cs" />
     <Compile Include="Settings\DatabaseTunnels.cs" />
     <Compile Include="Settings\NetworkLoggerLoads.cs" />
     <Compile Include="Settings\DeviceSettings.cs" />

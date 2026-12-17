@@ -804,6 +804,37 @@ namespace Maba.VCT.Core.Journal
             }
         }
 
+        /// <summary>
+        /// MBA-634: the certificate the open session holds for <paramref name="sensor"/> (the last CertificateLoaded),
+        /// as a copy; null when the session has none for it, or no session is open.
+        /// </summary>
+        public JToken CertificateOf(string sensor)
+        {
+            lock (_lock)
+            {
+                if (_state == null || string.IsNullOrEmpty(sensor)) return null;
+                return _state.Certificates.TryGetValue(sensor, out var certificate) ? certificate?.DeepClone() : null;
+            }
+        }
+
+        /// <summary>
+        /// MBA-634: the manual reading the browser event <paramref name="eventId"/> saved, as it stands now in the
+        /// open session (a copy) - what VCT answers a retry with. False when the session no longer holds it (an edit
+        /// or a delete came after it, or it is from another session).
+        /// </summary>
+        public bool TryGetManualReadingByEvent(string eventId, out JObject reading)
+        {
+            reading = null;
+            lock (_lock)
+            {
+                if (_state == null || string.IsNullOrEmpty(eventId)) return false;
+                var found = _state.ManualReadings.Values.FirstOrDefault(r => string.Equals((string)r["eventId"], eventId, StringComparison.Ordinal));
+                if (found == null) return false;
+                reading = (JObject)found.DeepClone();
+                return true;
+            }
+        }
+
         /// <summary>Any other event (ScanStarted, ScanStopped, LoggerRemoved, browser events ...).</summary>
         public long AppendEvent(string type, JObject data)
         {
