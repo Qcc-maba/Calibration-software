@@ -198,6 +198,9 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
             // (logged below, once logging goes to server.log: as a service there is no console - review of #135)
             var databaseLine = Maba.VCT.Core.Journal.StationDatabase.Apply();
 
+            // MBA-634: manual chamber readings have no logger BL to load their master's certificate; VCT.Core asks this
+            Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations.ManualMasterCertificates.Register();
+
             if (args.Length > 0 && args[0].Equals("--test-db", StringComparison.OrdinalIgnoreCase))
             {
                 TestDatabaseConnection();

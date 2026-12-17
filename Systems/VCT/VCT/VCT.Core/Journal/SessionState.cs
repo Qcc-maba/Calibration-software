@@ -75,6 +75,19 @@ namespace Maba.VCT.Core.Journal
         public string CloseReason;
         /// <summary>MBA-1012 6c-2: the database (PROD / STAGE) the station worked against when the session began, else null.</summary>
         public string Db;
+        /// <summary>
+        /// MBA-634: the manual readings as they stand - reading id → its last ManualReading data (raw value, the
+        /// corrected value VCT added, and the browser's eventId), minus those deleted since. Nothing is deleted from
+        /// the journal: an edit is a newer ManualReading with the same reading id, a delete a ManualReadingDeleted.
+        /// </summary>
+        public readonly Dictionary<string, JObject> ManualReadings = new Dictionary<string, JObject>(StringComparer.Ordinal);
+        /// <summary>MBA-634: seq of the last ManualReading / ManualReadingDeleted written; 0 when there is none.</summary>
+        public long LastManualSeq;
+        /// <summary>
+        /// MBA-634: how far the browsers confirmed this session's manual readings copied to the database
+        /// (ManualReadingsConfirmed). A closed session is not deleted while it is below <see cref="LastManualSeq"/>.
+        /// </summary>
+        public long ManualConfirmedUpTo;
 
         /// <summary>
         /// MBA-1012 6c (Jira 38973): every device that has a cycle in this session has had its report sent. A device
@@ -128,6 +141,32 @@ namespace Maba.VCT.Core.Journal
                 case "ReportSent":
                     if (data?["orderDetailsItemId"]?.Type == JTokenType.Integer) SentDevices.Add((long)data["orderDetailsItemId"]);
                     break;
+
+                case "ManualReading":
+                {
+                    var readingId = data?["readingId"]?.Type == JTokenType.String ? (string)data["readingId"] : null;
+                    if (string.IsNullOrEmpty(readingId)) break;
+                    ManualReadings[readingId] = (JObject)data.DeepClone();
+                    LastManualSeq = seq;
+                    break;
+                }
+
+                case "ManualReadingsConfirmed":
+                    if (data?["session"]?.Type == JTokenType.String && string.Equals((string)data["session"], SessionId, StringComparison.Ordinal)
+                        && data["upToSeq"]?.Type == JTokenType.Integer)
+                    {
+                        ManualConfirmedUpTo = Math.Max(ManualConfirmedUpTo, (long)data["upToSeq"]);
+                    }
+                    break;
+
+                case "ManualReadingDeleted":
+                {
+                    var readingId = data?["readingId"]?.Type == JTokenType.String ? (string)data["readingId"] : null;
+                    if (string.IsNullOrEmpty(readingId)) break;
+                    ManualReadings.Remove(readingId);
+                    LastManualSeq = seq;
+                    break;
+                }
 
                 case "SamplesConfirmed":
                     // only this session's: a confirmation for a closed session is kept in that session's folder
@@ -298,6 +337,10 @@ namespace Maba.VCT.Core.Journal
                 ["closedAt"] = ClosedAt,
                 ["closeReason"] = CloseReason,
                 ["db"] = Db,
+                // MBA-634: how many manual readings stand, and where the last change to them is
+                ["manualReadings"] = ManualReadings.Count,
+                ["lastManualSeq"] = LastManualSeq,
+                ["manualConfirmedUpTo"] = ManualConfirmedUpTo,
                 ["cycleDevices"] = new JArray(CycleDevices.Values.Distinct().OrderBy(d => d)),
                 ["sentDevices"] = new JArray(SentDevices.OrderBy(d => d)),
             };

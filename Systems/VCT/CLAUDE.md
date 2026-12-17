@@ -85,6 +85,26 @@ must set it; `ServerCoreTests` calls `Start`). Design: Jira MBA-1012 comments 38
   Plain lines of a journaled reading carry `Seq`/`Session` too. A scan held while no session was open
   has no seq yet: it is stamped when held (`SessionJournal.HoldStamp`, kept as the row's 9th element)
   and both its plain line and its fed line carry `Held:"<stamp>"`, so the browser keys it by that.
+- **Manual chamber readings (MBA-634, Jira 39082)** are browser events, not sample rows: `ManualReading
+  {readingId, orderDetailsItemId, master, channel, point, time, value, units}` (an edit = a newer one with the
+  same `readingId`) and `ManualReadingDeleted {readingId, orderDetailsItemId}`; `SessionState.ManualReadings`
+  holds them as they stand. Before journaling one, `ServerCore.PrepareManualReading` loads the master's
+  certificate once per session through `ServerCore.ManualCertificateSource` (the host registers
+  `ManualMasterCertificates.Load`, ComServer.BL), journals it as `CertificateLoaded`, and writes `corrected`
+  (`CorrectionMath.TemperatureTable`, as a logger reading), `correction` (`certificate` / `noCertificate` /
+  `unavailable`), local `time` and `utc` into the data. `EventSaved` carries `readingId`, `corrected`,
+  `correction`. They are not samples on purpose: the samples file is append-only with a per-logger
+  duplicate rule, so typed times out of order and edits would be refused, and a sparse "manual logger"
+  would show as power gaps.
+  - They are journaled on one journal-wide ordered queue (`ServerCore.RunInEventQueue`; any other event, and GetSetup / GetEvents / GetSamples / ListSessions / ConfirmSamples, join it while it is busy - a per-connection queue lost the order on a reconnect), the certificate fetched beside it as the reading arrives (`PrefetchManualCertificate`), never on the client's
+    message thread: a certificate may take up to 15 s to load, and an edit must not overtake its earlier
+    version. Tests wait on `ServerCore.EventQueueOf(client)`. A retry (`HasBrowserEvent`) skips the lookup. A reading is written only in the session its certificate went into (`RecordBrowserEvent` expectedSession, `SessionChanged` = prepare again).
+  - A session certificate that is not a table (a DAQ-9600 sensor's ITS-90 coefficients) is never overwritten;
+    manual readings of that master stay uncorrected (`noCertificate`).
+  - Copy to the database: `ManualReadingsConfirmed {session, upToSeq}` - for a closed session it goes into
+    that folder's `confirmed.json` as `manualUpToSeq`; `DeleteRetiredSessions` waits for it.
+    `GetEvents` with `closedSession` reads a closed session's events (answer `closed:true`), so the page can
+    copy a session that closed before its readings were all in the database.
 - Served readings are rebuilt by `JournalReadingBuilder` with the certificate **journaled at that seq**,
   through `CorrectionMath` (BaseDAL) - the same function the live path calls. Change the correction
   there only, never in one path.
