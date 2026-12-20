@@ -37,18 +37,21 @@
       for a row the station created). Per point, the stored row decides (Ezequiel, MBA-1094):
         Inserted      no stored row: inserted
         NotSaved      no stored row, and one the INSERT below would skip (no channel / device): nothing
-                      written - the station must not take it as delivered
+                      written - the station must not take it as delivered. A row of a Temperature/RH pair
+                      without a channel is not NotSaved: the MBA-802 check refuses the save (51000)
         AlreadyThere  the stored row already holds these values: nothing written
-        Updated       the stored row still holds Base (nobody else changed it), or Base is null and the
-                      row was found by its ClientRowId - the station created it and a delivery's answer
-                      was lost, so the station never learned the stored values: written
+        Updated       the stored row still holds Base (nobody else changed it), or Base is null, the
+                      stored row carries the point's ClientRowId and was never updated since its insert
+                      (UpdatedDate NULL - only the UPDATE below sets it): the station created it and a
+                      delivery's answer was lost, so it never learned the stored values: written
         Conflict      someone else changed the row since: the database keeps its values
         Gone          the row was deleted from the database: not written back
       Values are compared at the precision this procedure reads them with (the OPENJSON types below),
       not by UpdatedDate: the app re-sends every row of a device on each save, so UpdatedDate moves on
       rows nobody changed. The compared values include the effective MasterValueIsCompensated flag
-      (as the MBA-1030 check below). A delivery returns one result set: ClientRowId, PointId, Outcome
-      per point. Two points of one save with the same ClientRowId are refused (51000).
+      (as the MBA-1030 check below; a flag missing from Base, like one missing from the point, means
+      the stored one). A delivery returns one result set: ClientRowId, PointId, Outcome per point. Two
+      points of one save that would both be inserted with the same ClientRowId are refused (51000).
       A refusal (51000, 55001) still fails the whole call; the station's uploader treats it as final,
       tells the calibrator and moves on, so it never holds the station's session back.
     - The whole save runs in one transaction under an application lock per device, so a delivery and
@@ -93,8 +96,7 @@ BEGIN
         /* MBA-1094 */
         TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.ClientRowId)), N'')) AS ClientRowId,
         ISNULL(d.Delivery, 0) AS Delivery,
-        c.Base,
-        CAST(0 AS BIT) AS ResolvedByClient -- MBA-1094: the stored id was found by ClientRowId
+        c.Base
     INTO #parsedData
     FROM OPENJSON(@Data)
     WITH (
@@ -151,15 +153,20 @@ BEGIN
     /* MBA-1094: a delivery always answers with its outcomes, even when it has none */
     DECLARE @IsDelivery BIT = CASE WHEN EXISTS (SELECT 1 FROM #parsedData WHERE Delivery = 1) THEN 1 ELSE 0 END;
 
-    /* MBA-1094: one row, one ClientRowId - two in one save would both be inserted (review of #145) */
-    IF EXISTS (SELECT 1 FROM #parsedData WHERE ClientRowId IS NOT NULL
-               GROUP BY OrderDetailsItemId, ClientRowId HAVING COUNT(*) > 1)
+    /* MBA-1094: one row, one ClientRowId - two new points with one id would both be inserted (review of #145).
+       Points that name their stored row are left out: a save of the device must never be blocked by rows it
+       already has (review round 2). */
+    IF EXISTS (SELECT 1 FROM #parsedData AS p
+               WHERE p.ClientRowId IS NOT NULL AND p.MeasurmentPointsToOrderDetailsItemId IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS known
+                                 WHERE known.IsDeleted = 0 AND known.OrderDetailsItemId = p.OrderDetailsItemId
+                                   AND known.ClientRowId = p.ClientRowId)
+               GROUP BY p.OrderDetailsItemId, p.ClientRowId HAVING COUNT(*) > 1)
         THROW 51000, 'Two rows of one save share a ClientRowId.', 1;
 
     /* MBA-1094: a point without a stored id whose ClientRowId the device already has is that row. */
     UPDATE src
-    SET src.MeasurmentPointsToOrderDetailsItemId = known.Id,
-        src.ResolvedByClient = 1
+    SET src.MeasurmentPointsToOrderDetailsItemId = known.Id
     FROM #parsedData AS src
     CROSS APPLY (SELECT MIN(dest.MeasurmentPointsToOrderDetailsItemId) AS Id
                  FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
@@ -186,7 +193,8 @@ BEGIN
                 THEN N'Gone'
             /* the INSERT below skips these (review of #145) */
             WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL
-                 AND (src.ChannelNumber IS NULL OR src.OrderDetailsItemId IS NULL) THEN N'NotSaved'
+                 AND (src.ChannelNumber IS NULL OR src.OrderDetailsItemId IS NULL)
+                 AND src.PairId IS NULL THEN N'NotSaved'
             WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL THEN N'Inserted'
             WHEN EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
                                 CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
@@ -207,8 +215,9 @@ BEGIN
                                 /* the flag the UPDATE below would store (MBA-895) */
                                 CAST(CASE WHEN src.MasterValue IS NULL THEN 0 WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated ELSE ISNULL(dest.MasterValueIsCompensated, 0) END AS BIT))
                 THEN N'AlreadyThere'
-            /* the station's own row whose insert it never heard back about (review of #145) */
-            WHEN src.Base IS NULL AND src.ResolvedByClient = 1 THEN N'Updated'
+            /* the station's own row whose insert it never heard back about, untouched since (review of #145) */
+            WHEN src.Base IS NULL AND src.ClientRowId IS NOT NULL AND dest.ClientRowId = src.ClientRowId
+                 AND dest.UpdatedDate IS NULL THEN N'Updated'
             WHEN src.Base IS NOT NULL
                  AND EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
                                     CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
@@ -227,7 +236,9 @@ BEGIN
                                     b.SerialNumber, b.MbaReportNumber,
                                     b.Tolerance, b.NominalValue,
                                     COALESCE(TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(b.PairId)), N'')), dest.PairId),
-                                    CAST(CASE WHEN b.MasterValue IS NULL THEN 0 ELSE ISNULL(b.MasterValueIsCompensated, 0) END AS BIT)
+                                    CAST(CASE WHEN b.MasterValue IS NULL THEN 0
+                                              WHEN b.MasterValueIsCompensated IS NOT NULL THEN b.MasterValueIsCompensated
+                                              ELSE ISNULL(dest.MasterValueIsCompensated, 0) END AS BIT)
                              FROM OPENJSON(src.Base)
                              WITH (SensorMeasurementDeviceId INT, ChannelNumber INT,
                                    MasterValue DECIMAL(18,6), MasterValueUnitId INT,

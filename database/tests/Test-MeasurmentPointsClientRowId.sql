@@ -10,6 +10,9 @@
     10-13 review of #145: a lost answer's row edited again (Base null) is Updated; a point without a
          channel is NotSaved, not inserted; a change of the compensation flag alone is written; two
          points with one ClientRowId are refused
+    14-17 review round 2: a lost answer's row someone edited since is Conflict; a paired point without
+         a channel still refuses the save (MBA-802); a Base without the flag over a compensated row is
+         Updated; stored rows sharing a ClientRowId do not block a save
 
     Run on the local test copy:
         Invoke-CalibratorStageLocalSqlFile.ps1 -Database CalibratorStageTest -Path database\tests\Test-MeasurmentPointsClientRowId.sql
@@ -164,7 +167,66 @@ INSERT INTO @Results SELECT N'12. compensation flag alone: Updated and stored',
     IIF(MAX(Outcome) = N'Updated' AND @Flag = 1, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N', flag ', @Flag) FROM @Out;
 DELETE FROM @Out;
 
+/* 14. Lost answer, but someone saved the row since (UpdatedDate set): Conflict, their value kept. */
+DECLARE @F UNIQUEIDENTIFIER = NEWID();
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.1,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+DELETE FROM @Out;
+UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MeasuredValue = 16.5, UpdatedDate = GETDATE()
+WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @F;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.2,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+SELECT @Value = MeasuredValue FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @F;
+INSERT INTO @Results SELECT N'14. lost answer, edited since: Conflict, DB kept',
+    IIF(MAX(Outcome) = N'Conflict' AND @Value = 16.5, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N', measured ', @Value) FROM @Out;
+DELETE FROM @Out;
+
+/* 16. Stored row compensated (flag 1), Base without the flag: Updated, not Conflict. */
+UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MasterValue = 20.3, MasterValueIsCompensated = 1 WHERE MeasurmentPointsToOrderDetailsItemId = @Id;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointsToOrderDetailsItemId":', @Id,
+                   N',"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MasterValue":20.3,"MeasuredValue":20.1,"NominalValue":20,"ClientRowId":"', @A,
+                   N'","Base":{"ChannelNumber":99,"MasterValue":20.3,"NominalValue":20}}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+INSERT INTO @Results SELECT N'16. compensated row, Base without flag: Updated',
+    IIF(MAX(Outcome) = N'Updated', N'PASS', N'FAIL'), MAX(Outcome) FROM @Out;
+DELETE FROM @Out;
+
+/* 17. Two stored rows sharing a ClientRowId (an old duplicate) do not block a page save of the device. */
+DECLARE @G UNIQUEIDENTIFIER = NEWID(), @Saved BIT = 0;
+INSERT INTO dbo.MeasurmentPointsToOrderDetailsItems (OrderDetailsItemId, SensorMeasurementDeviceId, MeasurmentPointName,
+    MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, ClientRowId)
+VALUES (@ItemId, 843, N'', 0, 0, 97, @G), (@ItemId, 843, N'', 0, 0, 96, @G);
+DECLARE @G1 INT = (SELECT MIN(MeasurmentPointsToOrderDetailsItemId) FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE ClientRowId = @G);
+DECLARE @G2 INT = (SELECT MAX(MeasurmentPointsToOrderDetailsItemId) FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE ClientRowId = @G);
+SET @Data = CONCAT(@Head, N',"Points":[{"MeasurmentPointsToOrderDetailsItemId":', @G1, N',"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":97,"MeasuredValue":3,"ClientRowId":"', @G,
+                   N'"},{"MeasurmentPointsToOrderDetailsItemId":', @G2, N',"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":96,"MeasuredValue":4,"ClientRowId":"', @G, N'"}]}]');
+BEGIN TRY
+    EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+    SET @Saved = 1;
+END TRY
+BEGIN CATCH
+    SET @Saved = 0;
+END CATCH;
+INSERT INTO @Results VALUES (N'17. stored rows sharing a ClientRowId still save', IIF(@Saved = 1, N'PASS', N'FAIL'), N'');
+
 ROLLBACK;
+
+/* 15. A paired point without a channel in a delivery still refuses the save (MBA-802), not NotSaved. */
+DECLARE @PairRefused BIT = 0, @H UNIQUEIDENTIFIER = NEWID(), @P UNIQUEIDENTIFIER = NEWID();
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"MeasuredValue":50,"ClientRowId":"', @H,
+                   N'","PairId":"', @P, N'","Base":null},{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":95,"MeasuredValue":20,"ClientRowId":"', NEWID(),
+                   N'","PairId":"', @P, N'","Base":null}]}]');
+BEGIN TRY
+    BEGIN TRAN;
+    INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    SET @PairRefused = IIF(ERROR_NUMBER() = 51000, 1, 0);
+END CATCH;
+DELETE FROM @Out;
+INSERT INTO @Results VALUES (N'15. paired point without channel refused (51000)', IIF(@PairRefused = 1, N'PASS', N'FAIL'), N'');
 
 /* 13. Two points of one save with the same ClientRowId are refused. */
 DECLARE @Refused BIT = 0, @E UNIQUEIDENTIFIER = NEWID();
