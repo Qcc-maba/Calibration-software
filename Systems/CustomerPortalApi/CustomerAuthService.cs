@@ -68,15 +68,28 @@ public sealed class CustomerAuthService(
         var code = _devLoginCode ?? OtpCode.Generate();
         var codeHash = OtpCode.Hash(_options.OtpPepper, email, code);
 
+        /* MBA-1085: ask Priority whether this address is still active, under a short timeout of its
+           own. A slow or unreachable Priority must not hold up the sign-in of a customer the mirror
+           already knows, so any failure here is logged and the request goes on with the mirror. */
+        try
+        {
+            var refresh = await repository.RefreshContactFromPriorityAsync(email, cancellationToken);
+
+            if (refresh == "Unreachable")
+            {
+                logger.LogWarning("Priority unreachable while checking {Email}; the mirror decides", email);
+            }
+        }
+        catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            logger.LogWarning(exception, "Priority check for {Email} failed or timed out; the mirror decides", email);
+        }
+
         var result = await repository.CreateOtpAsync(email, codeHash, requestIp, cancellationToken);
 
-        switch (result.Status)
+        if (ToRefusal(result) is { } refusal)
         {
-            case "EmailNotFound":
-                return RequestOtpResponse.EmailNotFound();
-
-            case "RateLimited":
-                return RequestOtpResponse.RateLimited(result.RetryAfterSeconds);
+            return refusal;
         }
 
         if (result.MatchCount > 1)
@@ -135,6 +148,28 @@ public sealed class CustomerAuthService(
         return RequestOtpResponse.Sent(_options.OtpTtlSeconds);
     }
 
+    /// <summary>
+    /// The answer for a code request dbo.CreateCustomerPortalOtp refused, or null when it issued a
+    /// code. The strings are what the web front end branches on.
+    /// </summary>
+    public static RequestOtpResponse? ToRefusal(CreateOtpResult result) => result.Status switch
+    {
+        "EmailNotFound" => RequestOtpResponse.EmailNotFound(),
+        "Inactive" => RequestOtpResponse.Inactive(),   /* MBA-1085: no code issued, no mail sent */
+        "RateLimited" => RequestOtpResponse.RateLimited(result.RetryAfterSeconds),
+        _ => null,
+    };
+
+    /// <summary>The front end's status for a dbo.VerifyCustomerPortalOtp outcome other than Verified.</summary>
+    public static string ToVerifyStatus(string databaseStatus) => databaseStatus switch
+    {
+        "Invalid" => "invalid",
+        "Expired" => "expired",
+        "TooManyAttempts" => "tooManyAttempts",
+        "Inactive" => "inactive",   /* MBA-1085: deactivated after the code was sent */
+        _ => "notFound",
+    };
+
     public async Task<(VerifyOtpResponse Response, string? SessionToken)> VerifyOtpAsync(
         string email,
         string code,
@@ -148,16 +183,10 @@ public sealed class CustomerAuthService(
 
         if (result.Status != "Verified" || result.CustomerContactId is null)
         {
-            var status = result.Status switch
-            {
-                "Invalid" => "invalid",
-                "Expired" => "expired",
-                "TooManyAttempts" => "tooManyAttempts",
-                _ => "notFound",
-            };
-
-            return (new VerifyOtpResponse(status, result.AttemptsLeft, null), null);
+            return (new VerifyOtpResponse(ToVerifyStatus(result.Status), result.AttemptsLeft, null), null);
         }
+
+        var now = DateTimeOffset.UtcNow;
 
         var session = new CustomerSession
         {
@@ -166,7 +195,8 @@ public sealed class CustomerAuthService(
             CustomerContactId = result.CustomerContactId.Value,
             ContactName = result.CustomerContactName,
             CustomerName = result.CustomerName,
-            Exp = DateTimeOffset.UtcNow.AddSeconds(_options.SessionTtlSeconds).ToUnixTimeSeconds(),
+            Exp = now.AddSeconds(_options.SessionTtlSeconds).ToUnixTimeSeconds(),
+            Iat = now.ToUnixTimeSeconds(),
         };
 
         return (new VerifyOtpResponse("verified", 0, session), sessions.Issue(session));

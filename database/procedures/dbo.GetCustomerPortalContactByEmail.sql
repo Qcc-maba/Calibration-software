@@ -86,10 +86,12 @@ BEGIN
     ELSE
     BEGIN
         /* ---------- 2. Priority fallback ---------- */
-        CREATE TABLE #PriorityContacts (PHONE INT, CUST INT, NAME NVARCHAR(100), PHONENUM NVARCHAR(50));
+        /* MBA-1085: INACTIVE comes back too, and an inactive Priority row is no identity. */
+        CREATE TABLE #PriorityContacts
+            (PHONE INT, CUST INT, NAME NVARCHAR(100), PHONENUM NVARCHAR(50), INACTIVE NVARCHAR(10));
 
         BEGIN TRY
-            INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM)
+            INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM, INACTIVE)
             EXEC dbo.GetPriorityContactsByEmail @Email = @NormalizedEmail;
         END TRY
         BEGIN CATCH
@@ -106,6 +108,7 @@ BEGIN
         INNER JOIN dbo.Customers AS c
                 ON c.CustomerIdFromSource = p.CUST
                AND c.IsDeleted = 0
+        WHERE ISNULL(p.INACTIVE, N'') <> N'Y'
         ORDER BY p.PHONE ASC;
 
         IF @PriorityPhone IS NOT NULL
@@ -116,7 +119,8 @@ BEGIN
             FROM #PriorityContacts AS p
             INNER JOIN dbo.Customers AS c
                     ON c.CustomerIdFromSource = p.CUST
-                   AND c.IsDeleted = 0;
+                   AND c.IsDeleted = 0
+            WHERE ISNULL(p.INACTIVE, N'') <> N'Y';
         END
 
         DROP TABLE #PriorityContacts;

@@ -1,5 +1,9 @@
-﻿/*
-    stg.MergeCustomersContactsData                                                     MBA-922
+﻿SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+/*
+    stg.MergeCustomersContactsData                                            MBA-922, MBA-1085
     ---------------------------------------------------------------------------------------------
     Carries IsPrimary, DoNotMail and IsActive through from staging, and fixes the match test.
     IsActive is Priority's INACTIVE flag inverted: the row is kept and updated like any other,
@@ -9,6 +13,19 @@
     field had changed at once - which never happens. One of those lines even tested for equality
     rather than difference. In practice nothing was ever updated; only inserts worked. It is an OR
     now, which is what was meant.
+
+    MBA-1085 - an EMPTY IsActive in staging means "not known", not "active"
+    ---------------------------------------------------------------------------------------------
+    Two loaders fill stg.stg_CustomerContacts. stg.LoadCustomerContactsFromPriority sets IsActive;
+    the hourly SSIS load leaves it NULL. This procedure used to read NULL as 1, so every hour it
+    re-activated the ~2,500 primary contacts the SSIS load carries - including the ones Priority
+    had deactivated - and undid whatever the flag sync had just written. NULL now keeps the row's
+    current value; a new row with NULL is still inserted active. The flag itself is kept in step
+    by stg.SyncCustomerContactsActiveFromPriority every 5 minutes.
+
+    When this merge does deactivate a row (the full loader ran) or moves an e-mail off a row
+    (Priority changed the contact's address), the old address is handed to
+    dbo.RevokeCustomerPortalAccess, which revokes its portal sessions if nothing active is left.
 */
 CREATE OR ALTER PROCEDURE [stg].[MergeCustomersContactsData]
 -- =============================================
@@ -21,6 +38,18 @@ AS
 BEGIN
 
 	SET NOCOUNT ON;
+	SET XACT_ABORT ON;
+
+	/* MBA-1085: what the merge changed, so a lost portal access can be revoked below. */
+	CREATE TABLE #MergeChanges
+	(
+		OldEmail    NVARCHAR(100) COLLATE DATABASE_DEFAULT NULL,
+		NewEmail    NVARCHAR(100) COLLATE DATABASE_DEFAULT NULL,
+		OldIsActive BIT           NULL,
+		NewIsActive BIT           NULL
+	);
+
+	BEGIN TRANSACTION;
 
 	MERGE INTO [dbo].[CustomerContacts] AS dest
 	USING (
@@ -37,8 +66,10 @@ BEGIN
 			,ISNULL(cc.[IsPrimary],0) as [IsPrimary]
 			,ISNULL(cc.[DoNotMail],0) as [DoNotMail]
 			/* Priority's INACTIVE. A contact who has left stays in both systems and keeps this
-			   flag; the portal simply will not resolve a visitor to them. */
-			,ISNULL(cc.[IsActive],1) as [IsActive]
+			   flag; the portal simply will not resolve a visitor to them.
+			   MBA-1085: left NULL here on purpose. The hourly SSIS load does not carry the flag,
+			   and NULL must keep the row's current value rather than re-activate it. */
+			,cc.[IsActive] as [IsActive]
 		FROM stg.stg_CustomerContacts as cc
 		JOIN dbo.Source as ss ON cc.SourceSystem = ss.SourceName
 		JOIN [dbo].[Customers] as c ON cc.[CustomerId] = c.[CustomerIdFromSource] AND c.[SourceId] = ss.SourceId 
@@ -56,7 +87,7 @@ BEGIN
 			 OR ISNULL(dest.[CustomerContactEmail],N'')                 <> ISNULL(source.[CustomerContactEmail],N'')
 			 OR ISNULL(dest.[IsPrimary],0)                              <> source.[IsPrimary]
 			 OR ISNULL(dest.[DoNotMail],0)                              <> source.[DoNotMail]
-			 OR ISNULL(dest.[IsActive],1)                               <> source.[IsActive])
+			 OR (source.[IsActive] IS NOT NULL AND dest.[IsActive]      <> source.[IsActive]))
 		THEN
 			UPDATE
 			SET  dest.[CustomerId] = source.[CustomerId]
@@ -68,7 +99,7 @@ BEGIN
 				,dest.[CustomerContactIdFromSource] = source.[CustomerContactIdFromSource]
 				,dest.[IsPrimary] = source.[IsPrimary]
 				,dest.[DoNotMail] = source.[DoNotMail]
-				,dest.[IsActive] = source.[IsActive]
+				,dest.[IsActive] = ISNULL(source.[IsActive], dest.[IsActive])
 				,dest.[UpdatedDate] = GETDATE()
 				,dest.[UpdateUserID] = 0
 	WHEN NOT MATCHED
@@ -99,8 +130,28 @@ BEGIN
 				,source.[UpdateUserID]
 				,source.[IsPrimary]
 				,source.[DoNotMail]
-				,source.[IsActive]
-				);
+				,ISNULL(source.[IsActive], 1)
+				)
+	OUTPUT LOWER(LTRIM(RTRIM(deleted.[CustomerContactEmail])))
+	      ,LOWER(LTRIM(RTRIM(inserted.[CustomerContactEmail])))
+	      ,deleted.[IsActive]
+	      ,inserted.[IsActive]
+	INTO #MergeChanges (OldEmail, NewEmail, OldIsActive, NewIsActive);
+
+	/* MBA-1085: an address that was just deactivated, or that Priority moved off its contact row,
+	   loses its portal sessions if it has no active row left. */
+	CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
+
+	INSERT INTO #PortalRevokeCandidates (Email)
+	SELECT DISTINCT m.OldEmail
+	FROM #MergeChanges AS m
+	WHERE m.OldEmail IS NOT NULL
+	  AND (   (m.OldIsActive = 1 AND m.NewIsActive = 0)
+	       OR m.OldEmail <> ISNULL(m.NewEmail, N''));
+
+	EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Merge';
+
+	COMMIT TRANSACTION;
 /*
 --Add customer contact as a user
 	DECLARE @UserRoleId INT

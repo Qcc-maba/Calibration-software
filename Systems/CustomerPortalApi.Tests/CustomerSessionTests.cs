@@ -93,4 +93,36 @@ public class CustomerSessionTests
         Assert.Contains("\"customerContactId\":347", payload);
         Assert.Contains("\"email\":", payload);
     }
+
+    /// <summary>
+    /// MBA-1085: the front end sends iat to dbo.CheckCustomerPortalSession, which refuses a session
+    /// issued before the contact last lost its access. The name is part of the cookie contract.
+    /// </summary>
+    [Fact]
+    public void Issue_CarriesTheIssueTimeAsIat()
+    {
+        var service = new CustomerSessionService(Secret);
+        var issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        var token = service.Issue(NewSession() with { Iat = issuedAt });
+        var payloadPart = token.Split('.')[0];
+        var payload = System.Text.Encoding.UTF8.GetString(
+            Convert.FromBase64String(payloadPart.Replace('-', '+').Replace('_', '/')
+                .PadRight(payloadPart.Length + ((4 - (payloadPart.Length % 4)) % 4), '=')));
+
+        Assert.Contains($"\"iat\":{issuedAt}", payload);
+        Assert.Equal(issuedAt, service.Read(token)?.Iat);
+    }
+
+    /// <summary>A cookie minted before MBA-1085 has no iat; it must still parse (the front end refuses it).</summary>
+    [Fact]
+    public void Read_AcceptsATokenWithoutIat()
+    {
+        var service = new CustomerSessionService(Secret);
+
+        var session = service.Read(service.Issue(NewSession()));
+
+        Assert.NotNull(session);
+        Assert.Null(session.Iat);
+    }
 }

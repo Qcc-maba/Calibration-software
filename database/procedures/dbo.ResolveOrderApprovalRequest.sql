@@ -25,7 +25,11 @@
 
     Returns one row:
       Status ∈ { 'Resolved', 'AlreadyAnswered', 'Expired', 'Invalidated', 'NotFound',
-                 'BadDecision', 'StatusMissing' }
+                 'BadDecision', 'StatusMissing', 'Inactive' }
+
+    'Inactive' (MBA-1085): the contact the link was sent to has been deactivated in Priority
+    (dbo.fnOrderApprovalContactInactive). Nothing is written and the link is not consumed - it
+    stays refused for as long as the contact is inactive.
       OrderApprovalRequestId, OrderWorkPlanId, OrderNumber, Decision, ResponseNotes
 */
 CREATE OR ALTER PROCEDURE dbo.ResolveOrderApprovalRequest
@@ -51,6 +55,22 @@ BEGIN
                CAST(NULL AS NVARCHAR(20))           AS OrderNumber,
                CAST(NULL AS NVARCHAR(10))           AS Decision,
                CAST(NULL AS NVARCHAR(1000))         AS ResponseNotes;
+        RETURN;
+    END
+
+    /* MBA-1085: a link sent to a contact who is now inactive is refused before anything is written. */
+    IF EXISTS (SELECT 1
+               FROM dbo.OrderApprovalRequest AS r
+               CROSS APPLY dbo.fnOrderApprovalContactInactive(r.CustomerContactId, r.SentToEmail) AS f
+               WHERE r.TokenHash = @TokenHash
+                 AND f.IsInactive = 1)
+    BEGIN
+        SELECT CAST(N'Inactive' AS NVARCHAR(20)) AS Status,
+               CAST(NULL AS BIGINT)              AS OrderApprovalRequestId,
+               CAST(NULL AS INT)                 AS OrderWorkPlanId,
+               CAST(NULL AS NVARCHAR(20))        AS OrderNumber,
+               CAST(NULL AS NVARCHAR(10))        AS Decision,
+               CAST(NULL AS NVARCHAR(1000))      AS ResponseNotes;
         RETURN;
     END
 

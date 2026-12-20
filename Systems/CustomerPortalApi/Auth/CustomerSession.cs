@@ -29,6 +29,15 @@ public sealed record CustomerSession
     /// <summary>Expiry, seconds since the Unix epoch.</summary>
     [JsonPropertyName("exp")]
     public long Exp { get; init; }
+
+    /// <summary>
+    /// Issue time, seconds since the Unix epoch (MBA-1085). The web front end passes it to
+    /// dbo.CheckCustomerPortalSession, which refuses a session issued before the contact last lost
+    /// its access - so a reactivated contact signs in again instead of reusing an old cookie.
+    /// Null only on cookies minted before MBA-1085; the front end refuses those once.
+    /// </summary>
+    [JsonPropertyName("iat")]
+    public long? Iat { get; init; }
 }
 
 /// <summary>

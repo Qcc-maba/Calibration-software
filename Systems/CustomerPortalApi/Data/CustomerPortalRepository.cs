@@ -36,6 +36,31 @@ public sealed class CustomerPortalRepository(IOptions<CustomerPortalOptions> opt
 {
     private readonly CustomerPortalOptions _options = options.Value;
 
+    /// <summary>
+    /// MBA-1085: copies Priority's INACTIVE onto this address's contact rows before a code is
+    /// issued. Runs under its own short command timeout, because the linked server has none short
+    /// enough; a refresh cut off by it rolls back and changes nothing. Returns the procedure's status.
+    /// </summary>
+    public async Task<string> RefreshContactFromPriorityAsync(string email, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(_options.ConnectionString);
+        await using var command = new SqlCommand("dbo.RefreshCustomerContactActiveFromPriority", connection)
+        {
+            CommandType = CommandType.StoredProcedure,
+            CommandTimeout = Math.Max(1, _options.PriorityCheckTimeoutSeconds),
+        };
+
+        command.Parameters.Add("@Email", SqlDbType.NVarChar, 100).Value = email;
+        command.Parameters.Add("@MaxPerWindow", SqlDbType.Int).Value = _options.OtpMaxPerWindow;
+        command.Parameters.Add("@WindowSeconds", SqlDbType.Int).Value = _options.OtpWindowSeconds;
+
+        await connection.OpenAsync(cancellationToken);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        return await reader.ReadAsync(cancellationToken) ? reader.GetString(reader.GetOrdinal("Status")) : "NoAnswer";
+    }
+
     public async Task<CreateOtpResult> CreateOtpAsync(
         string email,
         byte[] codeHash,

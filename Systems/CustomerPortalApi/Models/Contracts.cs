@@ -23,6 +23,12 @@ public sealed record RequestOtpResponse(
 
     public static RequestOtpResponse EmailNotFound() => new("emailNotFound", null, null);
 
+    /// <summary>
+    /// MBA-1085: the address is a known contact, but deactivated in Priority. The portal shows
+    /// "You can no longer access your account." rather than "unknown address".
+    /// </summary>
+    public static RequestOtpResponse Inactive() => new("inactive", null, null);
+
     public static RequestOtpResponse RateLimited(int? retryAfterSeconds) =>
         new("rateLimited", null, retryAfterSeconds);
 

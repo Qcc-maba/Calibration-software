@@ -27,8 +27,21 @@ GO
     Any previously issued, still-open code for the same e-mail is invalidated, so only the newest
     code can ever be redeemed.
 
+    MBA-1085 - a contact deactivated in Priority cannot sign in, from the moment it is deactivated
+    ---------------------------------------------------------------------------------------------
+    The mirror's flag is kept in step every 5 minutes (stg.SyncCustomerContactsActiveFromPriority),
+    and the portal API refreshes this one address from Priority just before calling here
+    (dbo.RefreshCustomerContactActiveFromPriority, under a short timeout of its own). This
+    procedure therefore asks Priority only when the mirror misses, as it always did - a slow or
+    hanging linked server must not hold up the sign-in of a customer the mirror already knows
+    (MBA-1085 review: the remote query timeout is 600 s).
+
+    Only ACTIVE rows can become an identity, in the mirror and from Priority. A known address with
+    nothing active left gets 'Inactive', which the portal shows as "You can no longer access your
+    account." (decided on MBA-1085). An address unknown everywhere still gets 'EmailNotFound'.
+
     Result set (always exactly 1 row):
-        Status        'Created' | 'EmailNotFound' | 'RateLimited'
+        Status        'Created' | 'EmailNotFound' | 'Inactive' | 'RateLimited'
         ExpiresAt     UTC expiry of the new code (NULL unless Created)
         RetryAfterSec seconds until the rate-limit window frees up (NULL unless RateLimited)
         IdentitySource 'Mirror' | 'Priority' | NULL
@@ -57,7 +70,13 @@ BEGIN
             @CustomerName      NVARCHAR(200),
             @PriorityPhone     INT,
             @MatchCount        INT = 0,
-            @IdentitySource    NVARCHAR(10);
+            @IdentitySource    NVARCHAR(10),
+            @PrioritySourceId  TINYINT;
+
+    /* Filled only when the mirror misses (step 2); also read by the 'Inactive' decision below. */
+    CREATE TABLE #PriorityContacts
+        (PHONE INT, CUST INT, NAME NVARCHAR(100) COLLATE DATABASE_DEFAULT, PHONENUM NVARCHAR(50) COLLATE DATABASE_DEFAULT,
+         INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
 
     /* ---------- 1. local mirror ---------- */
     /* MBA-943: this row becomes the SESSION - CustomerId and CustomerName are signed into the
@@ -95,10 +114,8 @@ BEGIN
     ELSE
     BEGIN
         /* ---------- 2. Priority fallback ---------- */
-        CREATE TABLE #PriorityContacts (PHONE INT, CUST INT, NAME NVARCHAR(100), PHONENUM NVARCHAR(50));
-
         BEGIN TRY
-            INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM)
+            INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM, INACTIVE)
             EXEC dbo.GetPriorityContactsByEmail @Email = @NormalizedEmail;
         END TRY
         BEGIN CATCH
@@ -106,15 +123,18 @@ BEGIN
             DELETE FROM #PriorityContacts;
         END CATCH
 
+        /* MBA-1085: only Priority rows that are not INACTIVE can become an identity. */
         SELECT TOP (1)
-            @PriorityPhone = p.PHONE,
-            @CustomerId    = c.CustomerId,
-            @ContactName   = LEFT(LTRIM(RTRIM(p.NAME)), 100),
-            @ContactPhone  = LEFT(LTRIM(RTRIM(p.PHONENUM)), 100)
+            @PriorityPhone    = p.PHONE,
+            @CustomerId       = c.CustomerId,
+            @PrioritySourceId = c.SourceId,
+            @ContactName      = LEFT(LTRIM(RTRIM(p.NAME)), 100),
+            @ContactPhone     = LEFT(LTRIM(RTRIM(p.PHONENUM)), 100)
         FROM #PriorityContacts AS p
         INNER JOIN dbo.Customers AS c
                 ON c.CustomerIdFromSource = p.CUST
                AND c.IsDeleted = 0
+        WHERE ISNULL(p.INACTIVE, N'') <> N'Y'
         ORDER BY p.PHONE ASC;
 
         IF @PriorityPhone IS NOT NULL
@@ -122,32 +142,56 @@ BEGIN
             FROM #PriorityContacts AS p
             INNER JOIN dbo.Customers AS c
                     ON c.CustomerIdFromSource = p.CUST
-                   AND c.IsDeleted = 0;
-
-        DROP TABLE #PriorityContacts;
+                   AND c.IsDeleted = 0
+            WHERE ISNULL(p.INACTIVE, N'') <> N'Y';
 
         IF @PriorityPhone IS NOT NULL AND @CustomerId IS NOT NULL
         BEGIN
             /* materialise so the rest of the portal can resolve this visitor */
             INSERT INTO dbo.CustomerContacts
                 (CustomerId, CustomerContactName, CustomerContactPhone, CustomerContactEmail,
-                 CustomerContactIdFromSource, SourceId, CreateDate, IsDeleted)
+                 CustomerContactIdFromSource, SourceId, CreateDate, IsDeleted, IsActive)
             SELECT @CustomerId, @ContactName, @ContactPhone, @NormalizedEmail,
-                   @PriorityPhone, 1, @Now, 0
+                   @PriorityPhone, ISNULL(@PrioritySourceId, 1), @Now, 0, 1
             WHERE NOT EXISTS (   /* another concurrent request may have just created it */
                 SELECT 1 FROM dbo.CustomerContacts AS cc
                 WHERE cc.IsDeleted = 0
-                  AND LOWER(LTRIM(RTRIM(cc.CustomerContactEmail))) = @NormalizedEmail
+                  AND cc.IsActive = 1
+                  AND cc.EmailNormalized = @NormalizedEmail
             );
 
+            /* MBA-1085: never hand back an inactive row of the same address. */
             SELECT TOP (1) @CustomerContactId = cc.CustomerContactId
             FROM dbo.CustomerContacts AS cc
             WHERE cc.IsDeleted = 0
-              AND LOWER(LTRIM(RTRIM(cc.CustomerContactEmail))) = @NormalizedEmail
+              AND cc.IsActive = 1
+              AND cc.EmailNormalized = @NormalizedEmail
             ORDER BY cc.CustomerContactId ASC;
 
             SET @IdentitySource = N'Priority';
         END
+    END
+
+    /* MBA-1085: a known address with nothing active left - deactivated, not unknown. */
+    IF @CustomerContactId IS NULL
+       AND (   EXISTS (SELECT 1 FROM dbo.CustomerContacts AS cc
+                       WHERE cc.IsDeleted = 0 AND cc.EmailNormalized = @NormalizedEmail)
+            OR EXISTS (SELECT 1 FROM #PriorityContacts AS p
+                       INNER JOIN dbo.Customers AS c
+                               ON c.CustomerIdFromSource = p.CUST
+                              AND c.IsDeleted = 0))
+    BEGIN
+        SELECT
+            CAST('Inactive' AS NVARCHAR(20)) AS Status,
+            CAST(NULL AS DATETIME2(3))       AS ExpiresAt,
+            CAST(NULL AS INT)                AS RetryAfterSec,
+            CAST(NULL AS INT)                AS CustomerId,
+            CAST(NULL AS INT)                AS CustomerContactId,
+            CAST(NULL AS NVARCHAR(100))      AS CustomerContactName,
+            CAST(NULL AS NVARCHAR(200))      AS CustomerName,
+            CAST(0 AS INT)                   AS MatchCount,
+            CAST(NULL AS NVARCHAR(10))       AS IdentitySource;
+        RETURN;
     END
 
     IF @CustomerContactId IS NULL
