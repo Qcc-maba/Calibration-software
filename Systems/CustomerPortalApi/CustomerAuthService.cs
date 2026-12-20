@@ -75,6 +75,10 @@ public sealed class CustomerAuthService(
             case "EmailNotFound":
                 return RequestOtpResponse.EmailNotFound();
 
+            case "Inactive":
+                // MBA-1085: deactivated in Priority. No code was issued and no mail is sent.
+                return RequestOtpResponse.Inactive();
+
             case "RateLimited":
                 return RequestOtpResponse.RateLimited(result.RetryAfterSeconds);
         }
@@ -153,11 +157,14 @@ public sealed class CustomerAuthService(
                 "Invalid" => "invalid",
                 "Expired" => "expired",
                 "TooManyAttempts" => "tooManyAttempts",
+                "Inactive" => "inactive",   /* MBA-1085: deactivated after the code was sent */
                 _ => "notFound",
             };
 
             return (new VerifyOtpResponse(status, result.AttemptsLeft, null), null);
         }
+
+        var now = DateTimeOffset.UtcNow;
 
         var session = new CustomerSession
         {
@@ -166,7 +173,8 @@ public sealed class CustomerAuthService(
             CustomerContactId = result.CustomerContactId.Value,
             ContactName = result.CustomerContactName,
             CustomerName = result.CustomerName,
-            Exp = DateTimeOffset.UtcNow.AddSeconds(_options.SessionTtlSeconds).ToUnixTimeSeconds(),
+            Exp = now.AddSeconds(_options.SessionTtlSeconds).ToUnixTimeSeconds(),
+            Iat = now.ToUnixTimeSeconds(),
         };
 
         return (new VerifyOtpResponse("verified", 0, session), sessions.Issue(session));
