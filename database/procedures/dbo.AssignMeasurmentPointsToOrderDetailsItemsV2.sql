@@ -36,13 +36,21 @@
       point may then carry "Base": the row's values as the station last knew them in the database (null
       for a row the station created). Per point, the stored row decides (Ezequiel, MBA-1094):
         Inserted      no stored row: inserted
+        NotSaved      no stored row, and one the INSERT below would skip (no channel / device): nothing
+                      written - the station must not take it as delivered
         AlreadyThere  the stored row already holds these values: nothing written
-        Updated       the stored row still holds Base (nobody else changed it): written
+        Updated       the stored row still holds Base (nobody else changed it), or Base is null and the
+                      row was found by its ClientRowId - the station created it and a delivery's answer
+                      was lost, so the station never learned the stored values: written
         Conflict      someone else changed the row since: the database keeps its values
         Gone          the row was deleted from the database: not written back
       Values are compared at the precision this procedure reads them with (the OPENJSON types below),
       not by UpdatedDate: the app re-sends every row of a device on each save, so UpdatedDate moves on
-      rows nobody changed. A delivery returns one result set: ClientRowId, PointId, Outcome per point.
+      rows nobody changed. The compared values include the effective MasterValueIsCompensated flag
+      (as the MBA-1030 check below). A delivery returns one result set: ClientRowId, PointId, Outcome
+      per point. Two points of one save with the same ClientRowId are refused (51000).
+      A refusal (51000, 55001) still fails the whole call; the station's uploader treats it as final,
+      tells the calibrator and moves on, so it never holds the station's session back.
     - The whole save runs in one transaction under an application lock per device, so a delivery and
       a save from the page cannot both insert the same ClientRowId.
 */
@@ -85,7 +93,8 @@ BEGIN
         /* MBA-1094 */
         TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.ClientRowId)), N'')) AS ClientRowId,
         ISNULL(d.Delivery, 0) AS Delivery,
-        c.Base
+        c.Base,
+        CAST(0 AS BIT) AS ResolvedByClient -- MBA-1094: the stored id was found by ClientRowId
     INTO #parsedData
     FROM OPENJSON(@Data)
     WITH (
@@ -142,9 +151,15 @@ BEGIN
     /* MBA-1094: a delivery always answers with its outcomes, even when it has none */
     DECLARE @IsDelivery BIT = CASE WHEN EXISTS (SELECT 1 FROM #parsedData WHERE Delivery = 1) THEN 1 ELSE 0 END;
 
+    /* MBA-1094: one row, one ClientRowId - two in one save would both be inserted (review of #145) */
+    IF EXISTS (SELECT 1 FROM #parsedData WHERE ClientRowId IS NOT NULL
+               GROUP BY OrderDetailsItemId, ClientRowId HAVING COUNT(*) > 1)
+        THROW 51000, 'Two rows of one save share a ClientRowId.', 1;
+
     /* MBA-1094: a point without a stored id whose ClientRowId the device already has is that row. */
     UPDATE src
-    SET src.MeasurmentPointsToOrderDetailsItemId = known.Id
+    SET src.MeasurmentPointsToOrderDetailsItemId = known.Id,
+        src.ResolvedByClient = 1
     FROM #parsedData AS src
     CROSS APPLY (SELECT MIN(dest.MeasurmentPointsToOrderDetailsItemId) AS Id
                  FROM [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
@@ -169,6 +184,9 @@ BEGIN
                                  WHERE gone.IsDeleted = 1 AND gone.OrderDetailsItemId = src.OrderDetailsItemId
                                    AND gone.ClientRowId = src.ClientRowId))
                 THEN N'Gone'
+            /* the INSERT below skips these (review of #145) */
+            WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL
+                 AND (src.ChannelNumber IS NULL OR src.OrderDetailsItemId IS NULL) THEN N'NotSaved'
             WHEN dest.MeasurmentPointsToOrderDetailsItemId IS NULL THEN N'Inserted'
             WHEN EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
                                 CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
@@ -176,7 +194,8 @@ BEGIN
                                 CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
                                 CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
                                 CAST(dest.SerialNumber AS NVARCHAR(100)), CAST(dest.MbaReportNumber AS NVARCHAR(100)),
-                                CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId
+                                CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId,
+                                CAST(ISNULL(dest.MasterValueIsCompensated, 0) AS BIT)
                          INTERSECT
                          SELECT src.ChannelNumber, src.SensorMeasurementDeviceId,
                                 src.MasterValue, src.MasterValueUnitId,
@@ -184,8 +203,12 @@ BEGIN
                                 src.StabilityValue, src.UncertancyValue,
                                 src.MeasuredValue, src.MeasuredValueUnitId,
                                 src.SerialNumber, src.MbaReportNumber,
-                                src.Tolerance, src.NominalValue, COALESCE(src.PairId, dest.PairId))
+                                src.Tolerance, src.NominalValue, COALESCE(src.PairId, dest.PairId),
+                                /* the flag the UPDATE below would store (MBA-895) */
+                                CAST(CASE WHEN src.MasterValue IS NULL THEN 0 WHEN src.MasterValueIsCompensated IS NOT NULL THEN src.MasterValueIsCompensated ELSE ISNULL(dest.MasterValueIsCompensated, 0) END AS BIT))
                 THEN N'AlreadyThere'
+            /* the station's own row whose insert it never heard back about (review of #145) */
+            WHEN src.Base IS NULL AND src.ResolvedByClient = 1 THEN N'Updated'
             WHEN src.Base IS NOT NULL
                  AND EXISTS (SELECT dest.ChannelNumber, dest.SensorMeasurementDeviceId,
                                     CAST(dest.MasterValue AS DECIMAL(18,6)), dest.MasterValueUnitId,
@@ -193,7 +216,8 @@ BEGIN
                                     CAST(dest.StabilityValue AS DECIMAL(10,4)), CAST(dest.UncertancyValue AS DECIMAL(10,4)),
                                     CAST(dest.MeasuredValue AS DECIMAL(10,4)), dest.MeasuredValueUnitId,
                                     CAST(dest.SerialNumber AS NVARCHAR(100)), CAST(dest.MbaReportNumber AS NVARCHAR(100)),
-                                    CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId
+                                    CAST(dest.Tolerance AS DECIMAL(18,6)), CAST(dest.NominalValue AS DECIMAL(18,6)), dest.PairId,
+                                    CAST(ISNULL(dest.MasterValueIsCompensated, 0) AS BIT)
                              INTERSECT
                              SELECT b.ChannelNumber, ISNULL(b.SensorMeasurementDeviceId, 843),
                                     b.MasterValue, b.MasterValueUnitId,
@@ -202,7 +226,8 @@ BEGIN
                                     b.MeasuredValue, b.MeasuredValueUnitId,
                                     b.SerialNumber, b.MbaReportNumber,
                                     b.Tolerance, b.NominalValue,
-                                    COALESCE(TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(b.PairId)), N'')), dest.PairId)
+                                    COALESCE(TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(b.PairId)), N'')), dest.PairId),
+                                    CAST(CASE WHEN b.MasterValue IS NULL THEN 0 ELSE ISNULL(b.MasterValueIsCompensated, 0) END AS BIT)
                              FROM OPENJSON(src.Base)
                              WITH (SensorMeasurementDeviceId INT, ChannelNumber INT,
                                    MasterValue DECIMAL(18,6), MasterValueUnitId INT,
@@ -211,7 +236,7 @@ BEGIN
                                    MeasuredValue DECIMAL(10,4), MeasuredValueUnitId INT,
                                    SerialNumber NVARCHAR(100), MbaReportNumber NVARCHAR(100),
                                    Tolerance DECIMAL(18,6), NominalValue DECIMAL(18,6),
-                                   PairId NVARCHAR(50)) AS b)
+                                   PairId NVARCHAR(50), MasterValueIsCompensated BIT) AS b)
                 THEN N'Updated'
             ELSE N'Conflict'
         END
@@ -227,7 +252,7 @@ BEGIN
     DELETE src
     FROM #parsedData AS src
     JOIN #outcome AS o ON o.RowNo = src.RowNo
-    WHERE o.Outcome IN (N'Gone', N'AlreadyThere', N'Conflict');
+    WHERE o.Outcome IN (N'Gone', N'NotSaved', N'AlreadyThere', N'Conflict');
 
     /* 0. MBA-802: refuse a save that would break a Temperature/RH pair, before writing anything. */
     IF EXISTS (SELECT 1 FROM #parsedData WHERE PairId IS NOT NULL AND ChannelNumber IS NULL)
@@ -332,6 +357,8 @@ BEGIN
     FROM [dbo].[MeasurmentPointsToOrderDetailsItems] dest
     JOIN #parsedData src
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId
+       /* review of #145: a point id of another device never rewrites that device's row */
+       AND dest.OrderDetailsItemId = src.OrderDetailsItemId
     WHERE dest.IsDeleted = 0
       AND src.MeasurmentPointsToOrderDetailsItemId IS NOT NULL;
 

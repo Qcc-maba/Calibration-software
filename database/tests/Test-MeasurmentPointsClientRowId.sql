@@ -7,6 +7,9 @@
          changed the row: the database keeps its values), Inserted (with its new id), Gone (deleted row)
     8    a delivery with no points still answers (an empty result set)
     9    the read procedures return ClientRowId
+    10-13 review of #145: a lost answer's row edited again (Base null) is Updated; a point without a
+         channel is NotSaved, not inserted; a change of the compensation flag alone is written; two
+         points with one ClientRowId are refused
 
     Run on the local test copy:
         Invoke-CalibratorStageLocalSqlFile.ps1 -Database CalibratorStageTest -Path database\tests\Test-MeasurmentPointsClientRowId.sql
@@ -126,7 +129,57 @@ SELECT @Count = COUNT(*) FROM dbo.MeasurmentPointsToOrderDetailsItems
 WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0 AND ClientRowId IS NULL AND MasterValue = 30.5;
 INSERT INTO @Results VALUES (N'8b. save without ClientRowId inserts as before', IIF(@Count = 1, N'PASS', N'FAIL'), CONCAT(@Count, N' row(s)'));
 
+/* 10. The station's own row, inserted but its answer lost: edited again with Base null -> Updated. */
+DECLARE @D UNIQUEIDENTIFIER = NEWID();
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":18.1,"NominalValue":18,"ClientRowId":"', @D, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+DELETE FROM @Out;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":18.2,"NominalValue":18,"ClientRowId":"', @D, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+SELECT @Count = COUNT(*), @Value = MAX(MeasuredValue)
+FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0 AND ClientRowId = @D;
+INSERT INTO @Results SELECT N'10. own row after a lost answer, Base null: Updated',
+    IIF(MAX(Outcome) = N'Updated' AND @Count = 1 AND @Value = 18.2, N'PASS', N'FAIL'),
+    CONCAT(MAX(Outcome), N', ', @Count, N' row(s), measured ', @Value) FROM @Out;
+DELETE FROM @Out;
+
+/* 11. A point without a channel is not inserted, and not reported as Inserted. */
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"MeasuredValue":17.5,"NominalValue":17,"ClientRowId":"', @C, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+SELECT @Count = COUNT(*) FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @C;
+INSERT INTO @Results SELECT N'11. no channel: NotSaved, nothing inserted',
+    IIF(MAX(Outcome) = N'NotSaved' AND @Count = 0, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N'; ', @Count, N' row(s)') FROM @Out;
+DELETE FROM @Out;
+
+/* 12. Only the compensation flag changes (Base as stored): written, not AlreadyThere. */
+SELECT @Id = MeasurmentPointsToOrderDetailsItemId FROM dbo.MeasurmentPointsToOrderDetailsItems
+WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0 AND ClientRowId = @A;
+UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MasterValue = 20.3, MasterValueIsCompensated = 0 WHERE MeasurmentPointsToOrderDetailsItemId = @Id;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointsToOrderDetailsItemId":', @Id,
+                   N',"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MasterValue":20.3,"NominalValue":20,"MasterValueIsCompensated":true,"ClientRowId":"', @A,
+                   N'","Base":{"ChannelNumber":99,"MasterValue":20.3,"NominalValue":20}}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+DECLARE @Flag BIT = (SELECT MasterValueIsCompensated FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE MeasurmentPointsToOrderDetailsItemId = @Id);
+INSERT INTO @Results SELECT N'12. compensation flag alone: Updated and stored',
+    IIF(MAX(Outcome) = N'Updated' AND @Flag = 1, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N', flag ', @Flag) FROM @Out;
+DELETE FROM @Out;
+
 ROLLBACK;
+
+/* 13. Two points of one save with the same ClientRowId are refused. */
+DECLARE @Refused BIT = 0, @E UNIQUEIDENTIFIER = NEWID();
+SET @Data = CONCAT(@Head, N',"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":1,"ClientRowId":"', @E,
+                   N'"},{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":98,"MeasuredValue":2,"ClientRowId":"', @E, N'"}]}]');
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK;
+    SET @Refused = IIF(ERROR_NUMBER() = 51000, 1, 0);
+END CATCH;
+INSERT INTO @Results VALUES (N'13. duplicate ClientRowId in one save refused', IIF(@Refused = 1, N'PASS', N'FAIL'), N'');
 
 /* 9. The read procedures return the column. */
 INSERT INTO @Results
