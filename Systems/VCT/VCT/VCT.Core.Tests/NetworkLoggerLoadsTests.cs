@@ -340,6 +340,44 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void TheCalibratorWhoComesBackAfterAFailedSignInIsPublishedAgain()
+        {
+            // review of #147 (round 2): A (no loggers), B whose read fails, A again with the same empty list
+            loads.Loaded(settings, A, Loggers());
+            signedIn = B;
+            loads.Failed(settings, B, "timeout");
+            var published = Published();
+            signedIn = A;
+
+            Assert.IsTrue(loads.Loaded(settings, A, Loggers()));
+
+            var list = published.Single();
+            Assert.AreEqual(A, list.Calibrator);
+            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, list.Why);
+            Assert.AreSame(list, loads.Current);
+
+            loads.Loaded(settings, A, Loggers());
+            Assert.AreEqual(1, published.Count, "the next refresh is quiet again");
+        }
+
+        [TestMethod]
+        public void TheCalibratorWhoComesBackKeepsTheirTunnels()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var tunnel = settings.Tunnels.Single(DatabaseTunnels.IsFromDatabase);
+            // a failure published for A itself (the first read after a restart could fail, then succeed)
+            new PrivateObject(loads).SetField("published",
+                new NetworkLoggerList(9, A, NetworkLoggerList.WhyLoadFailed, null, null, null, "timeout"));
+            var published = Published();
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+
+            Assert.AreSame(tunnel, settings.Tunnels.Single(DatabaseTunnels.IsFromDatabase), "unchanged: the link stays");
+            Assert.AreEqual("31-83", published.Single().Loggers.Single().MabaId);
+            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, published.Single().Why);
+        }
+
+        [TestMethod]
         public void ChangedIsRaisedAfterTheLockIsLeft()
         {
             // review of #147: a handler (the journal, on its disk) must not hold up the sign-in thread's lock

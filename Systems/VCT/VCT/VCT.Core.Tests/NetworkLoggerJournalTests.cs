@@ -341,6 +341,26 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AnUnreachableLoggerThatLeftTheListIsForgotten()
+        {
+            // review of #147 (round 2): it is no longer dialled, so it never opens to clear itself
+            using (var j = NewJournal())
+            {
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLinkUnreachable(Logger83, "no answer");
+                j.RecordNetworkLinkUnreachable(Bench, "refused");
+
+                j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyCalibrator, "31-80 10.3.3.42:3490"));
+                j.EnsureSession("scan");
+
+                var data = Data(Events(j, "NetworkLoggers").Single());
+                Assert.IsNull(((JArray)data["loggers"]).Single()["unreachable"]);
+                var still = (JObject)((JArray)data["unreachableLinks"]).Single();
+                Assert.AreEqual("config", (string)still["source"], "a VCT.json tunnel is still dialled");
+            }
+        }
+
+        [TestMethod]
         public void OnlyAFailureIsEnoughToWriteAtTheSessionStart()
         {
             using (var j = NewJournal())
@@ -444,6 +464,24 @@ namespace Maba.VCT.Core.Tests
             {
                 server.Stop();
             }
+        }
+
+        [TestMethod]
+        public void ALoggerThatLeftTheListStartsItsFailureCountAgain()
+        {
+            // review of #147 (round 2): back in the list and still off, its first failure is journaled again
+            var server = new ServerCore();
+            var failures = (System.Collections.Concurrent.ConcurrentDictionary<string, int>)new PrivateObject(server).GetField("_tcpConnectFailures");
+            failures["10.3.3.43:3490"] = 7;
+            failures["10.3.3.42:3490"] = 2;
+
+            server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
+            Assert.AreEqual(2, failures.Count, "the first list removes nothing");
+
+            server.NetworkLoggersChanged(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
+
+            Assert.IsFalse(failures.ContainsKey("10.3.3.43:3490"));
+            Assert.AreEqual(2, failures["10.3.3.42:3490"], "a logger still listed keeps its run");
         }
 
         [TestMethod]

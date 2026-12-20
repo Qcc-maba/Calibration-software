@@ -90,6 +90,15 @@ namespace Maba.VCT.Core.Journal
         {
             if (list == null || (_list != null && list.Version <= _list.Version)) return false;
             _list = list;
+
+            // review of #147 (round 2): a database logger that left the list is no longer dialled, so it never opens to
+            // clear its failure - it is dropped here, or every later session would show it as unreachable
+            var listed = new HashSet<string>(list.Loggers.Select(l => l.Endpoint), StringComparer.OrdinalIgnoreCase);
+            foreach (var endpoint in _unreachable.Where(u => u.Value.Key.Source == NetworkLink.SourceDatabase && !listed.Contains(u.Key))
+                         .Select(u => u.Key).ToList())
+            {
+                _unreachable.Remove(endpoint);
+            }
             return true;
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Maba.VCT.Core.Journal;
 using Maba.VCT.Core.Settings;
 
@@ -24,11 +25,26 @@ namespace Maba.VCT.Core
         public void NetworkLoggersChanged(NetworkLoggerList list)
         {
             if (list == null) return;
+            NetworkLoggerList previous;
             lock (_networkLoggersGate)
             {
                 if (_networkLoggers != null && list.Version <= _networkLoggers.Version) return;
+                previous = _networkLoggers;
                 _networkLoggers = list;
             }
+
+            // review of #147 (round 2): a logger that left the list is no longer dialled. Its run of failed connects is
+            // over: if it comes back still off, its first failure is journaled again (failures start from 1).
+            if (previous != null)
+            {
+                var listed = new System.Collections.Generic.HashSet<string>(list.Loggers.Select(l => l.Endpoint), StringComparer.OrdinalIgnoreCase);
+                foreach (var left in previous.Loggers.Where(l => !listed.Contains(l.Endpoint)))
+                {
+                    int count;
+                    _tcpConnectFailures.TryRemove(left.Endpoint, out count);
+                }
+            }
+
             JournalNetwork(j => j.RecordNetworkLoggers(list));
         }
 

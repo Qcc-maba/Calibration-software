@@ -107,9 +107,19 @@ namespace Maba.VCT.Core.Settings
 
             var wasFailing = failing;
             failing = false;
+            // review of #147 (round 2): what was published last is this calibrator's own list, read successfully - not
+            // another calibrator's failed sign-in (A, then B whose read failed with nothing to drop, then A again)
+            var publishedIsTheirs = published != null && published.Why != NetworkLoggerList.WhyLoadFailed
+                && string.Equals(published.Calibrator, email, StringComparison.OrdinalIgnoreCase);
             if (sameCalibrator && before.SequenceEqual(after))
             {
                 if (wasFailing) log(string.Format("Network loggers for {0} read again; unchanged.", email));
+                if (!publishedIsTheirs)
+                {
+                    // the tunnels are already theirs - keep them (and their links); the journal is told who is back
+                    changed = Publish(new NetworkLoggerList(++version, email, NetworkLoggerList.WhyCalibrator,
+                        NetworkLoggerList.EntriesOf(settings.Tunnels), skipped));
+                }
                 return true; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
             }
 
@@ -128,7 +138,7 @@ namespace Maba.VCT.Core.Settings
             }
 
             changed = Publish(new NetworkLoggerList(++version, email,
-                sameCalibrator ? NetworkLoggerList.WhyList : NetworkLoggerList.WhyCalibrator,
+                sameCalibrator && publishedIsTheirs ? NetworkLoggerList.WhyList : NetworkLoggerList.WhyCalibrator,
                 NetworkLoggerList.EntriesOf(replaced), skipped, dropped));
             return true;
         }
