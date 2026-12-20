@@ -28,6 +28,10 @@
     master, channel, units, nominal value, pair or compensation flag - tolerance, serial and report number may change - while the report is being
     updated (an Open dbo.CalibrationReportRevision).
 
+    MBA-1039: a row this procedure inserts is stamped PointSource = 2 (the sensors table), so the
+    chamber screens and the chamber save leave it alone; an UPDATE keeps the row's source. See
+    database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql.
+
     MBA-1094: rows typed on a calibration station are journaled there and may reach this procedure
     later, or twice. See database/schema/dbo.MeasurmentPointsToOrderDetailsItems.ClientRowId.sql.
     - ClientRowId (optional, per point): the id the page gave the row. Stored on INSERT. A point without
@@ -414,7 +418,8 @@ BEGIN
         MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
         StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId,
         SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId,
-        MasterValueIsCompensated, ClientRowId
+        MasterValueIsCompensated, ClientRowId,
+        PointSource   /* MBA-1039 */
     )
     SELECT
         src.OrderDetailsItemId, src.SensorMeasurementDeviceId, src.MeasurmentPointName,
@@ -425,7 +430,8 @@ BEGIN
         /* MBA-895 */
         CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END,
         /* MBA-1094 */
-        src.ClientRowId
+        src.ClientRowId,
+        2   /* MBA-1039: the sensors table */
     FROM #parsedData src
     LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] dest
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId

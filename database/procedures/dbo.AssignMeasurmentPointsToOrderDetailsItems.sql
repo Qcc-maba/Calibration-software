@@ -96,6 +96,22 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItems]
 --   When one point of a sound pair is skipped for another reason (say an unknown sensor), its
 --   partner is skipped too ("its pair partner was skipped"), so no PairId is ever stored on one row
 --   (review of PR #62; the same rule ...V2 has).
+-- 2026-12-20 (MBA-1039) ONLY THE CHAMBER'S OWN ROWS. The sensors table (...V2, PointSource 2) and
+--   its temperature ranges (dbo.SaveCalibrationFilterValueV2, PointSource 3) write this table too;
+--   database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql has the why. This save
+--   stamps PointSource = 1 on the rows it inserts, and its soft delete and MERGE touch only rows
+--   with PointSource 1 or not yet classified (NULL). Before, matched on sensor + channel, a chamber
+--   save soft-deleted a line's sensors-table rows whenever the payload did not carry them, and a
+--   chamber point on NO_SENSOR / channel 99 took over every such row (one source row matching two
+--   stored rows updates both: renamed, moved, readings overwritten).
+--   PLACEHOLDER POINTS are told apart by name, as dbo.AssignMeasurmentPointsToCalibrationCycle does
+--   since MBA-522: a point on channel 99 or on NO_SENSOR is keyed by sensor + channel + trimmed
+--   name, a real point by sensor + channel. Keyed on sensor + channel only, two chamber points on
+--   NO_SENSOR / 99 (T2, T3) were both inserted by the first save, and every later save failed with
+--   error 8672 (each stored row matched by two payload points); removing T3 never removed it.
+--   Consequence, as in MBA-522: renaming a placeholder point soft-deletes its row and inserts a new
+--   one. A payload that repeats a key is refused with 51000 before anything is written.
+--   JiraLink: https://calibration-maba.atlassian.net/browse/MBA-1039
 -- =============================================
 --Example of json needs to be passed
 --'
@@ -190,8 +206,15 @@ CREATE TABLE #parsedData
     PairId UNIQUEIDENTIFIER,
     ValueRoleText NVARCHAR(50),
     ValueRole TINYINT,
-    PairProblem NVARCHAR(200)
+    PairProblem NVARCHAR(200),
+    /* MBA-1039: channel 99 or NO_SENSOR - keyed by name too */
+    IsPlaceholder BIT NOT NULL DEFAULT 0,
+    PointKeyName NVARCHAR(100) COLLATE Latin1_General_100_CI_AI_SC NOT NULL DEFAULT N''
 )
+
+/* MBA-1039: NO_SENSOR is looked up by MabaID, never by id: ids differ between STAGE and PROD */
+DECLARE @NoSensor TABLE (Id INT PRIMARY KEY);
+INSERT @NoSensor (Id) SELECT md.ID FROM dbo.MeasurementDevices AS md WHERE md.MabaID = N'NO_SENSOR';
 
 INSERT #parsedData
 (
@@ -320,6 +343,40 @@ WHERE pd.PairId IS NOT NULL
                      OR NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices AS md
                                     WHERE md.ID = partner.SensorMeasurementDeviceId)));
 
+/* MBA-1039 (review of PR #146): an app build from before MBA-1039 still sends the line's sensors-
+   table rows back in the chamber payload: no name, at (0,0), on a placeholder. Numbered below and
+   keyed by name, each would be inserted as a new chamber row. It is not a chamber point, so it is
+   skipped and reported like any other point this save does not keep. */
+DECLARE @SensorsTableRow NVARCHAR(200) = N'a row of the sensors table or its temperature ranges, not a chamber point';
+UPDATE pd
+SET PairProblem = @SensorsTableRow
+FROM #parsedData AS pd
+WHERE pd.PairProblem IS NULL
+  AND (   (    LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))) = N''
+           AND pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
+           AND (pd.ChannelNumber = 99 OR pd.SensorMeasurementDeviceId IN (SELECT Id FROM @NoSensor)))
+       /* review of PR #146, round 3: the old app sends EVERY row of the line back - also the range
+          row ("200", channel 0) and sensors-table rows that have a name (or a real channel). Not
+          matched by the chamber's own rows below, each was inserted as a new chamber row, and the
+          next save refused the duplicate. A point that is a live row of the other two screens
+          (same sensor, channel and name, at (0,0) where those screens put their rows) is theirs -
+          unless the chamber itself holds a row of that key, which the point then is. */
+       OR (    pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
+           AND EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems AS other
+                       WHERE other.OrderDetailsItemId = pd.OrderDetailsItemId
+                         AND other.IsDeleted = 0
+                         AND other.PointSource IN (2, 3)
+                         AND other.SensorMeasurementDeviceId = pd.SensorMeasurementDeviceId
+                         AND other.ChannelNumber = pd.ChannelNumber
+                         AND ISNULL(LTRIM(RTRIM(other.MeasurmentPointName)), N'') = LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))))
+           AND NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems AS own
+                           WHERE own.OrderDetailsItemId = pd.OrderDetailsItemId
+                             AND own.IsDeleted = 0
+                             AND ISNULL(own.PointSource, 1) = 1
+                             AND own.SensorMeasurementDeviceId = pd.SensorMeasurementDeviceId
+                             AND own.ChannelNumber = pd.ChannelNumber
+                             AND ISNULL(LTRIM(RTRIM(own.MeasurmentPointName)), N'') = LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))))));
+
 /* MBA-902: a point with no name draws an empty circle. Give it the next free T number for its
    order item, counting the names already stored and the named points in this same payload.
    MBA-800: an RH point is not numbered - it takes its temperature point's name just below. */
@@ -350,6 +407,7 @@ Blanks AS
     WHERE LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, ''))) = ''
       /* MBA-800. ISNULL: without it a row with no role compares unknown and is never numbered */
       AND NOT (ISNULL(pd.ValueRole, 0) = 2 AND pd.PairProblem IS NULL)
+      AND ISNULL(pd.PairProblem, N'') <> @SensorsTableRow   /* MBA-1039: skipped, not numbered */
 )
 UPDATE b
 SET MeasurmentPointName = 'T' + CAST(bs.MaxUsed + b.rn AS NVARCHAR(10))
@@ -363,6 +421,37 @@ FROM #parsedData AS rh
 JOIN #parsedData AS t
   ON t.OrderDetailsItemId = rh.OrderDetailsItemId AND t.PairId = rh.PairId AND t.ValueRole = 1
 WHERE rh.ValueRole = 2 AND rh.PairProblem IS NULL;
+
+/* MBA-1039: the key a point is matched by (see the header) - after the naming above */
+UPDATE pd
+SET IsPlaceholder = 1,
+    PointKeyName = LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N'')))
+FROM #parsedData AS pd
+WHERE pd.ChannelNumber = 99 OR pd.SensorMeasurementDeviceId IN (SELECT Id FROM @NoSensor);
+
+/* MBA-1039: the same point twice in one save - refuse before writing anything. Two payload rows on
+   one key would both be inserted (and fail every later save with 8672) or both match one row. */
+DECLARE @Clash NVARCHAR(2000);
+SELECT TOP (1) @Clash =
+      N'Order line ' + CAST(d.OrderDetailsItemId AS NVARCHAR(20))
+    + N': two points share sensor ' + CAST(d.SensorMeasurementDeviceId AS NVARCHAR(20))
+    + N', channel ' + CAST(d.ChannelNumber AS NVARCHAR(20))
+    + N' (' + STRING_AGG(COALESCE(NULLIF(LTRIM(RTRIM(d.MeasurmentPointName)), N''), N'(unnamed)'), N', ')
+            WITHIN GROUP (ORDER BY d.RowId) COLLATE DATABASE_DEFAULT + N').'
+FROM #parsedData AS d
+WHERE d.OrderDetailsItemId IS NOT NULL AND d.ChannelNumber IS NOT NULL AND d.SensorMeasurementDeviceId IS NOT NULL
+  AND d.PairProblem IS NULL
+  AND d.MeasurmentPointCoordX IS NOT NULL AND d.MeasurmentPointCoordY IS NOT NULL
+  AND EXISTS (SELECT 1 FROM dbo.MeasurementDevices md WHERE md.ID = d.SensorMeasurementDeviceId)
+GROUP BY d.OrderDetailsItemId, d.SensorMeasurementDeviceId, d.ChannelNumber, d.PointKeyName
+HAVING COUNT(*) > 1
+ORDER BY d.OrderDetailsItemId, d.SensorMeasurementDeviceId, d.ChannelNumber;
+
+IF @Clash IS NOT NULL
+BEGIN
+    SET @Clash = REPLACE(@Clash, N'%', N'%%');
+    THROW 51000, @Clash, 1;
+END
 
 /* MBA-902: a point is wired to ONE of the channels its sensor occupies on the logger. Flag the
    ones that are not - reported, never refused; the point has been physically placed. */
@@ -423,8 +512,12 @@ LEFT JOIN #parsedData as pd
 	ON pd.OrderDetailsItemId = dest.OrderDetailsItemId
 	   AND pd.SensorMeasurementDeviceId = dest.SensorMeasurementDeviceId
 	   AND pd.ChannelNumber = dest.ChannelNumber
+	   /* MBA-1039: a placeholder point is kept only by the payload point of the same name */
+	   AND (pd.IsPlaceholder = 0 OR pd.PointKeyName = ISNULL(LTRIM(RTRIM(dest.MeasurmentPointName)), N''))
 WHERE dest.IsDeleted = 0 AND pd.SensorMeasurementDeviceId IS NULL
 AND dest.OrderDetailsItemId IN (SELECT OrderDetailsItemId FROM #parsedData)
+/* MBA-1039: only the chamber's own rows - see the header */
+AND ISNULL(dest.PointSource, 1) = 1
 /*Insert new data or updating existing*/
 MERGE INTO [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
 USING (
@@ -444,7 +537,9 @@ USING (
         d.MeasuredValue,
         d.MeasuredValueUnitId,
         d.PairId,
-        d.ValueRole
+        d.ValueRole,
+        d.IsPlaceholder,   /* MBA-1039 */
+        d.PointKeyName
 	FROM #parsedData as d
 	WHERE d.OrderDetailsItemId IS NOT NULL AND d.ChannelNumber IS NOT NULL AND d.SensorMeasurementDeviceId IS NOT NULL
 	  AND d.PairProblem IS NULL   /* MBA-800 */
@@ -458,6 +553,9 @@ USING (
 		 AND dest.[SensorMeasurementDeviceId] = source.[SensorMeasurementDeviceId]
 		 AND dest.[ChannelNumber] = source.[ChannelNumber]
 		 AND dest.[IsDeleted] = 0
+		 /* MBA-1039: only the chamber's own rows, and a placeholder point by its name - see the header */
+		 AND ISNULL(dest.[PointSource], 1) = 1
+		 AND (source.[IsPlaceholder] = 0 OR source.[PointKeyName] = ISNULL(LTRIM(RTRIM(dest.[MeasurmentPointName])), N''))
     WHEN MATCHED AND ( 
 	           COALESCE(dest.[MeasurmentPointName],'') <> COALESCE(source.[MeasurmentPointName],'')
 			OR COALESCE(dest.[MeasurmentPointCoordX],0) <> COALESCE(source.[MeasurmentPointCoordX],1)
@@ -516,7 +614,8 @@ WHEN NOT MATCHED BY TARGET
               [MeasuredValue],
               [MeasuredValueUnitId],
               [PairId],
-              [ValueRole]
+              [ValueRole],
+              [PointSource]   /* MBA-1039: 1 = the chamber diagram */
 			)
 		VALUES (
              source.[OrderDetailsItemId]
@@ -536,6 +635,7 @@ WHEN NOT MATCHED BY TARGET
             ,source.[MeasuredValueUnitId]
             ,source.[PairId]
             ,source.[ValueRole]
+            ,1
 			);
 
 

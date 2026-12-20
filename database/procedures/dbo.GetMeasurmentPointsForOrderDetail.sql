@@ -14,6 +14,11 @@
     (database/schema/dbo.MeasurmentPointsToOrderDetailsItems.ValueRole.sql has the why.) Read by the
     app's masterDevices.getMeasurementPointsForOrderDetail, which maps the columns it knows by name,
     so the two extra columns change nothing for a caller that does not read them.
+
+    MBA-1039: also PointSource - which screen wrote the row (1 = the chamber diagram, 2 = the sensors
+    table, 3 = its temperature ranges, NULL = not classified, read as 1). Every row is still
+    returned: the sensors-table header reads its range rows from here, and the chamber screens
+    filter on it (database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql).
 */
 CREATE OR ALTER PROCEDURE dbo.GetMeasurmentPointsForOrderDetail
 @OrderDetailsItemId INT
@@ -34,6 +39,7 @@ SELECT
       ,mp.[ChannelNumber]
       ,mp.[PairId]      -- MBA-800
       ,mp.[ValueRole]   -- MBA-800
+      ,mp.[PointSource] -- MBA-1039
   FROM [dbo].[MeasurmentPointsToOrderDetailsItems] as mp
   WHERE mp.[IsDeleted] = 0 AND mp.[OrderDetailsItemId] = @OrderDetailsItemId
 
