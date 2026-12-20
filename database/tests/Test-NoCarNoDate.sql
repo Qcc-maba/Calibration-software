@@ -117,7 +117,7 @@ BEGIN TRY
     INSERT @Out VALUES (N'5 a move onto an existing empty car-day keeps the crew', N'2 calibrators, 1 device on D3',
         CONCAT(@N, N' calibrators, ', @NDev, N' device on D3'), IIF(@N = 2 AND @NDev = 1, N'PASS', N'FAIL'));
 
-    /* 6: the equipment dialog with no car. (It replaces the order's whole equipment set.) */
+    /* 6: the equipment dialog with no car. (It replaces the order's no-car set, MBA-1111.) */
     DECLARE @DevIds NVARCHAR(20) = CAST(@Dev AS NVARCHAR(20));
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @DevIds, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
     SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId IS NULL AND AssigmentDate IS NULL;
