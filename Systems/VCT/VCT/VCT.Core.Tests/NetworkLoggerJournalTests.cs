@@ -314,6 +314,46 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AFailureBeforeAnySessionIsListedAtTheSessionStartUntilTheLinkOpens()
+        {
+            // review of #147: a logger off since start-up fails before any session is open
+            using (var j = NewJournal())
+            {
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLinkUnreachable(Logger83, "no answer");
+                j.RecordNetworkLinkUnreachable(Bench, "refused");
+
+                j.EnsureSession("scan");
+
+                var data = Data(Events(j, "NetworkLoggers").Single());
+                Assert.AreEqual("no answer", (string)((JArray)data["loggers"]).Single()["unreachable"]);
+                var bench = (JObject)((JArray)data["unreachableLinks"]).Single();
+                Assert.AreEqual("Bench DMM", (string)bench["name"]);
+                Assert.AreEqual("refused", (string)bench["error"]);
+
+                j.RecordNetworkLinkOpened(Logger83, 4);
+                j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyList, "31-83 10.3.3.43:3490"));
+
+                var after = Data(Events(j, "NetworkLoggers").Last());
+                Assert.IsNull(((JArray)after["loggers"]).Single()["unreachable"], "it opened since");
+                Assert.IsTrue((bool)((JArray)after["loggers"]).Single()["connected"]);
+            }
+        }
+
+        [TestMethod]
+        public void OnlyAFailureIsEnoughToWriteAtTheSessionStart()
+        {
+            using (var j = NewJournal())
+            {
+                j.RecordNetworkLinkUnreachable(Bench, "refused");
+
+                j.EnsureSession("scan");
+
+                Assert.AreEqual(1, Events(j, "NetworkLoggers").Count);
+            }
+        }
+
+        [TestMethod]
         public void NoLinkIsNothing()
         {
             using (var j = NewJournal())
@@ -359,6 +399,26 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(NetworkLink.Of(null));
         }
 
+        [TestMethod]
+        public void ADatabaseTunnelWhoseNameLostThePrefixDoesNotBreakTheList()
+        {
+            // review of #147: a DB tunnel is known by the object, so its name may not start with "DB "
+            var db = DatabaseTunnels.Replace(null, new[] { new KeyValuePair<string, string>("31-83", "10.3.3.43:3490") }).Single();
+            db.Name = "renamed";
+            Assert.AreEqual("renamed", NetworkLink.Of(db).MabaId);
+
+            db.Name = null;
+            Assert.AreEqual("", DatabaseTunnels.MabaIdOf(db));
+            Assert.AreEqual("", NetworkLink.Of(db).MabaId);
+            Assert.AreEqual("", DatabaseTunnels.MabaIdOf(null));
+
+            var signedIn = A;
+            var loads = new NetworkLoggerLoads(() => signedIn, null);
+            var settings = new VCTSettings { Tunnels = new[] { db } };
+            Assert.IsTrue(loads.Loaded(settings, A, new[] { new KeyValuePair<string, string>("31-80", "10.3.3.42:3490") }));
+            Assert.AreEqual("31-80", loads.Current.Loggers.Single().MabaId);
+        }
+
         // ---- ServerCore ----
 
         [TestMethod]
@@ -402,7 +462,7 @@ namespace Maba.VCT.Core.Tests
                 link.Close(); // a second close raises nothing
 
                 Assert.AreEqual(2, (int)Data(Events(journal, "NetworkLoggerConnected").Single())["afterFailures"]);
-                Assert.AreEqual("closed", (string)Data(Events(journal, "NetworkLoggerDropped").Single())["reason"]);
+                Assert.AreEqual("closed by VCT", (string)Data(Events(journal, "NetworkLoggerDropped").Single())["reason"]);
             }
             finally
             {
@@ -414,17 +474,47 @@ namespace Maba.VCT.Core.Tests
         public void ALinkClosedByTheStopSaysSo()
         {
             var server = new ServerCore();
-            var journal = server.StartJournal(_root);
-            journal.EnsureSession("scan");
-            var tunnel = new Tunnel { Name = "Bench DMM", TcpClientAddress = "10.3.3.50", TcpClientPort = 5025 };
-            var link = new TcpInstrumentCom(tunnel.TcpClientAddress, tunnel.TcpClientPort, tunnel);
-            server.NetworkLinkOpened(tunnel, link, 0);
+            try
+            {
+                var journal = server.StartJournal(_root);
+                journal.EnsureSession("scan");
+                var tunnel = new Tunnel { Name = "Bench DMM", TcpClientAddress = "10.3.3.50", TcpClientPort = 5025 };
+                var link = new TcpInstrumentCom(tunnel.TcpClientAddress, tunnel.TcpClientPort, tunnel);
+                server.NetworkLinkOpened(tunnel, link, 0);
 
-            new PrivateObject(server).SetField("_stopping", true);
-            link.Close();
+                new PrivateObject(server).SetField("_stopping", true);
+                link.Close("link lost: reset");
 
-            Assert.AreEqual("server stopping", (string)Data(Events(journal, "NetworkLoggerDropped").Single())["reason"]);
-            server.Stop();
+                Assert.AreEqual("server stopping", (string)Data(Events(journal, "NetworkLoggerDropped").Single())["reason"]);
+            }
+            finally
+            {
+                server.Stop();
+            }
+        }
+
+        [TestMethod]
+        public void ADropCarriesTheLinksOwnReason()
+        {
+            var server = new ServerCore();
+            try
+            {
+                var journal = server.StartJournal(_root);
+                journal.EnsureSession("scan");
+                var tunnel = new Tunnel { Name = "Bench DMM", TcpClientAddress = "10.3.3.50", TcpClientPort = 5025 };
+                var dropped = new TcpInstrumentCom(tunnel.TcpClientAddress, tunnel.TcpClientPort, tunnel);
+                server.NetworkLinkOpened(tunnel, dropped, 0);
+
+                dropped.Close("closed by the instrument");
+                dropped.Close("link lost: later"); // the first reason stays
+
+                Assert.AreEqual("closed by the instrument", dropped.CloseReason);
+                Assert.AreEqual("closed by the instrument", (string)Data(Events(journal, "NetworkLoggerDropped").Single())["reason"]);
+            }
+            finally
+            {
+                server.Stop();
+            }
         }
 
         [TestMethod]

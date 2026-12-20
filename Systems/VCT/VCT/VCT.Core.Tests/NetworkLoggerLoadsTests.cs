@@ -308,6 +308,54 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AFailedFirstLoadIsPublishedOnceForTheSignedInCalibrator()
+        {
+            // review of #147: with nothing to drop, the journal still has to name who is signed in
+            var published = Published();
+
+            loads.Failed(settings, A, "timeout");
+            loads.Failed(settings, A, "timeout again");
+
+            var list = published.Single();
+            Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, list.Why);
+            Assert.AreEqual(A, list.Calibrator);
+            Assert.AreEqual("timeout", list.Error);
+            Assert.AreEqual(0, list.Loggers.Count);
+            Assert.AreEqual(0, list.LeftList.Count);
+            Assert.IsTrue(logged.Any(l => l.Contains("Could not read")), "the server log still says so");
+        }
+
+        [TestMethod]
+        public void ASignInWhoseLoadFailsIsPublishedWhenThePreviousCalibratorHadNoLoggers()
+        {
+            loads.Loaded(settings, A, Loggers());
+            var published = Published();
+            signedIn = B;
+
+            loads.Failed(settings, B, "timeout");
+
+            Assert.AreEqual(B, published.Single().Calibrator);
+            Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, published.Single().Why);
+            Assert.AreSame(published.Single(), loads.Current);
+        }
+
+        [TestMethod]
+        public void ChangedIsRaisedAfterTheLockIsLeft()
+        {
+            // review of #147: a handler (the journal, on its disk) must not hold up the sign-in thread's lock
+            var readFromAnotherThread = false;
+            loads.Changed += _ =>
+            {
+                var other = System.Threading.Tasks.Task.Run(() => loads.LoadedFor);
+                readFromAnotherThread = other.Wait(System.TimeSpan.FromSeconds(5));
+            };
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+
+            Assert.IsTrue(readFromAnotherThread);
+        }
+
+        [TestMethod]
         public void AStaleResultPublishesNothing()
         {
             var published = Published();

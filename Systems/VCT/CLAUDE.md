@@ -481,14 +481,17 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
   `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
   twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83
   on 2026-11-26.
-- **The station journal records them (MBA-1096, Jira 39136).** `NetworkLoggerLoads.Changed` (raised under its
-  lock, with a growing `Version`) hands each changed list to `ServerCore.NetworkLoggersChanged`, which keeps the
+- **The station journal records them (MBA-1096, Jira 39136).** `NetworkLoggerLoads.Changed` (raised after its
+  lock is left, so it can arrive out of order: receivers keep the highest `Version`) hands each changed list - and a
+  sign-in whose load failed, once per calibrator - to `ServerCore.NetworkLoggersChanged`, which keeps the
   newest and gives it to the journal. The journal keeps the list and the open links per run
   (`Journal/NetworkLoggerRecord.cs`, under its lock) because the list loads before any session is open: each
   session starts with a `NetworkLoggers` event (`why` `sessionStart` / `resumed`), and a change while one is open
   is written at once (`calibrator` / `list` / `loadFailed`, with `leftList` and `skipped`). Links:
-  `NetworkLoggerConnected` (`afterFailures`), `NetworkLoggerDropped` (`reason`, `upSeconds`, from `LayerClosed`)
-  and `NetworkLoggerUnreachable` (first failure of a run only), each with `source` `db` (MABA no.) or `config`
+  `NetworkLoggerConnected` (`afterFailures`), `NetworkLoggerDropped` (`upSeconds`, from `LayerClosed`; `reason` is
+  `server stopping`, else `TcpInstrumentCom.CloseReason` - the instrument closed it, read / send failed, could not be
+  added - else `closed by VCT`) and `NetworkLoggerUnreachable` (first failure of a run only; kept until the link opens
+  and listed at a session start as `unreachable` / `unreachableLinks`), each with `source` `db` (MABA no.) or `config`
   (a `VCT.json` tunnel name). Never sent to browsers: the feed forwards browser events only.
 - **The Hydra III has never run over the network.** `Hydra3BLCore` has only been used on a local
   connection; its first network run is still to be captured into its `protocol.md`.

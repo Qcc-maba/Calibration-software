@@ -122,6 +122,21 @@ namespace Maba.VCT.ComLayer
             BeginReceive(socket);
         }
 
+        /// <summary>
+        /// MBA-1096: why the link closed - the first reason given to <see cref="Close(string)"/> (the instrument closed
+        /// it, a read or a send failed, or a caller's own), or null when it was closed with <see cref="Close()"/>.
+        /// Set before LayerClosed is raised.
+        /// </summary>
+        public string CloseReason { get { return _closeReason; } }
+        private string _closeReason;
+
+        /// <summary>MBA-1096: <see cref="Close()"/>, keeping <paramref name="reason"/> as <see cref="CloseReason"/> unless one was given first.</summary>
+        public void Close(string reason)
+        {
+            if (_closed == 0) System.Threading.Interlocked.CompareExchange(ref _closeReason, reason, null);
+            Close();
+        }
+
         public void Close()
         {
             if (System.Threading.Interlocked.Exchange(ref _closed, 1) != 0) return;
@@ -166,7 +181,7 @@ namespace Maba.VCT.ComLayer
             catch (Exception ex)
             {
                 Tracer.Info("[TCP] write to {0} failed - closing the link: {1}", Title, ex.Message);
-                Close();
+                Close("send failed: " + ex.Message);
             }
         }
 
@@ -190,7 +205,7 @@ namespace Maba.VCT.ComLayer
             catch (Exception ex)
             {
                 if (_closed == 0) Tracer.Info("[TCP] {0}: read failed - closing the link: {1}", Title, ex.Message);
-                Close();
+                Close("read failed: " + ex.Message);
             }
         }
 
@@ -205,14 +220,14 @@ namespace Maba.VCT.ComLayer
             catch (Exception ex)
             {
                 if (_closed == 0) Tracer.Info("[TCP] {0}: link lost - {1}", Title, ex.Message);
-                Close();
+                Close("link lost: " + ex.Message);
                 return;
             }
 
             if (read <= 0)
             {
                 if (_closed == 0) Tracer.Info("[TCP] {0} closed the connection", Title);
-                Close();
+                Close("closed by the instrument");
                 return;
             }
 

@@ -40,7 +40,8 @@ namespace Maba.VCT.Core
 
         /// <summary>
         /// MBA-1096: a network instrument link opened on <paramref name="tunnel"/>. Journals it, and its close when
-        /// <paramref name="link"/> raises LayerClosed - a drop, or VCT closing it (dead link, stop).
+        /// <paramref name="link"/> raises LayerClosed, with the reason: <c>server stopping</c>, the link's
+        /// <see cref="ComLayer.TcpInstrumentCom.CloseReason"/>, or <c>closed by VCT</c> when it has none.
         /// </summary>
         internal void NetworkLinkOpened(ComLayer.Tunnel tunnel, ComLayer.IComLayer link, int afterFailures)
         {
@@ -53,7 +54,9 @@ namespace Maba.VCT.Core
             closed = (sender, e) =>
             {
                 link.LayerClosed -= closed;
-                var reason = _stopping ? "server stopping" : "closed";
+                // review of #147: the link's own reason (the instrument closed it, a read or send failed, or VCT's) -
+                // a stop wins, since everything closes then
+                var reason = _stopping ? "server stopping" : ((link as ComLayer.TcpInstrumentCom)?.CloseReason ?? "closed by VCT");
                 JournalNetwork(j => j.RecordNetworkLinkClosed(network, reason));
             };
             link.LayerClosed += closed;

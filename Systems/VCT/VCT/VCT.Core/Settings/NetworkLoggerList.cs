@@ -55,7 +55,7 @@ namespace Maba.VCT.Core.Settings
         internal static List<NetworkLoggerEntry> EntriesOf(Tunnel[] tunnels)
         {
             return (tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase)
-                .Select(t => new NetworkLoggerEntry(t.Name.Substring(DatabaseTunnels.NamePrefix.Length), t.TcpClientAddress, t.TcpClientPort))
+                .Select(t => new NetworkLoggerEntry(DatabaseTunnels.MabaIdOf(t), t.TcpClientAddress, t.TcpClientPort))
                 .ToList();
         }
     }

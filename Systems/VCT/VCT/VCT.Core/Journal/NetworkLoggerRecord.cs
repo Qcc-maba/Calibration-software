@@ -50,11 +50,7 @@ namespace Maba.VCT.Core.Journal
             if (tunnel == null || !tunnel.IsTcpClient()) return null;
             if (DatabaseTunnels.IsFromDatabase(tunnel))
             {
-                var name = tunnel.Name ?? "";
-                var mabaId = name.StartsWith(DatabaseTunnels.NamePrefix, StringComparison.Ordinal)
-                    ? name.Substring(DatabaseTunnels.NamePrefix.Length)
-                    : name;
-                return new NetworkLink(SourceDatabase, mabaId, null, tunnel.TcpClientAddress, tunnel.TcpClientPort);
+                return new NetworkLink(SourceDatabase, DatabaseTunnels.MabaIdOf(tunnel), null, tunnel.TcpClientAddress, tunnel.TcpClientPort);
             }
             return new NetworkLink(SourceConfig, null, tunnel.Name, tunnel.TcpClientAddress, tunnel.TcpClientPort);
         }
@@ -86,7 +82,7 @@ namespace Maba.VCT.Core.Journal
         /// <summary>Nothing loaded and no link open: there is nothing to write at a session start.</summary>
         public bool IsEmpty
         {
-            get { return _list == null && _open.Count == 0; }
+            get { return _list == null && _open.Count == 0 && _unreachable.Count == 0; }
         }
 
         /// <summary>Keeps <paramref name="list"/>. False when it is not newer than the one kept (a late hand-over).</summary>
@@ -100,7 +96,20 @@ namespace Maba.VCT.Core.Journal
         public void Opened(NetworkLink link, DateTimeOffset at)
         {
             _open[link.Endpoint] = new KeyValuePair<NetworkLink, DateTimeOffset>(link, at);
+            _unreachable.Remove(link.Endpoint);
         }
+
+        /// <summary>
+        /// Review of #147: the first failure of a run of failed connects, kept until the link opens - a logger off since
+        /// start-up fails before any session is open, and later failures are not journaled.
+        /// </summary>
+        public void Unreachable(NetworkLink link, string error)
+        {
+            _unreachable[link.Endpoint] = new KeyValuePair<NetworkLink, string>(link, error);
+        }
+
+        private readonly Dictionary<string, KeyValuePair<NetworkLink, string>> _unreachable =
+            new Dictionary<string, KeyValuePair<NetworkLink, string>>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Forgets an open link. Returns when it opened, or null when it was not known as open.</summary>
         public DateTimeOffset? Closed(NetworkLink link)
@@ -121,13 +130,15 @@ namespace Maba.VCT.Core.Journal
             foreach (var entry in _list?.Loggers ?? Enumerable.Empty<NetworkLoggerEntry>())
             {
                 listed.Add(entry.Endpoint);
-                loggers.Add(new JObject
+                var logger = new JObject
                 {
                     ["mabaId"] = entry.MabaId,
                     ["host"] = entry.Host,
                     ["port"] = entry.Port,
                     ["connected"] = _open.ContainsKey(entry.Endpoint),
-                });
+                };
+                if (_unreachable.TryGetValue(entry.Endpoint, out var failed)) logger["unreachable"] = failed.Value;
+                loggers.Add(logger);
             }
 
             var data = new JObject
@@ -157,6 +168,16 @@ namespace Maba.VCT.Core.Journal
             var others = _open.Values.Where(v => !listed.Contains(v.Key.Endpoint)).OrderBy(v => v.Key.Endpoint, StringComparer.OrdinalIgnoreCase)
                 .Select(v => (JToken)v.Key.ToJson()).ToList();
             if (others.Count > 0) data["otherLinks"] = new JArray(others);
+
+            // review of #147: links not in the list (a VCT.json tunnel) that could not be reached
+            var unreachable = _unreachable.Values.Where(v => !listed.Contains(v.Key.Endpoint)).OrderBy(v => v.Key.Endpoint, StringComparer.OrdinalIgnoreCase)
+                .Select(v =>
+                {
+                    var o = v.Key.ToJson();
+                    o["error"] = v.Value;
+                    return (JToken)o;
+                }).ToList();
+            if (unreachable.Count > 0) data["unreachableLinks"] = new JArray(unreachable);
             return data;
         }
     }

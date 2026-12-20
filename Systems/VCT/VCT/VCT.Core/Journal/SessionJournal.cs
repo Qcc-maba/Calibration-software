@@ -642,13 +642,15 @@ namespace Maba.VCT.Core.Journal
 
         /// <summary>
         /// MBA-1096: a network link could not be opened. The caller writes it once per run of failures (the first one);
-        /// the <c>NetworkLoggerConnected</c> that ends the run says how many there were. Opens no session.
+        /// the <c>NetworkLoggerConnected</c> that ends the run says how many there were. Kept until the link opens, so a
+        /// session that opens meanwhile lists it (review of #147: at start-up no session is open yet). Opens no session.
         /// </summary>
         public void RecordNetworkLinkUnreachable(NetworkLink link, string error)
         {
             if (link == null) return;
             lock (_lock)
             {
+                _network.Unreachable(link, error);
                 if (_state == null) return;
                 var data = link.ToJson();
                 data["error"] = error;

@@ -1907,7 +1907,12 @@ namespace Maba.VCT.Core
             catch (Exception ex)
             {
                 // never leave a connected socket behind: an instrument that takes one SCPI client would stay blocked
+                tcp.Close("could not be added: " + ex.Message); // MBA-1096: the reason the journal's drop gives
                 tcp.Dispose();
+                // MBA-1096 (review of #147): the connect ended the run of failures and was journaled with its count, so
+                // the next connect does not repeat it, and the next failure starts a new run (and is journaled)
+                int counted;
+                _tcpConnectFailures.TryRemove(key, out counted);
                 Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected, but could not be added - link closed: {3}",
                     phase, key, t.Name ?? "?", ex.Message);
                 return false;
