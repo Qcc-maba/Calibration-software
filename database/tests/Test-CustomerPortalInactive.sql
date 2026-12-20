@@ -59,13 +59,13 @@ BEGIN TRANSACTION;
     VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = '2026-01-01';
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = 1767225600 /* 2026-01-01 */;
     SELECT @A = Status FROM #Chk;
     INSERT INTO @Out VALUES (N'1a active address, session with issue time', N'Active', @A,
                              IIF(@A = N'Active', N'PASS', N'FAIL'));
 
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = NULL;
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = NULL;
     SELECT @A = CONCAT(Status, N'/', Reason) FROM #Chk;
     INSERT INTO @Out VALUES (N'1b cookie from before MBA-1085 (no iat)', N'Inactive/NoIssueTime', @A,
                              IIF(@A = N'Inactive/NoIssueTime', N'PASS', N'FAIL'));
@@ -89,12 +89,12 @@ BEGIN TRANSACTION;
     UPDATE dbo.CustomerContacts SET IsActive = 0 WHERE CustomerContactId = @Id1 AND CustomerId = @CustA;
 
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = '2026-01-01';
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = 1767225600 /* 2026-01-01 */;
     SELECT @A = CONCAT(Status, N'/', Reason) FROM #Chk;
     INSERT INTO @Out VALUES (N'2a deactivated address', N'Inactive/NoActiveContact', @A,
                              IIF(@A = N'Inactive/NoActiveContact', N'PASS', N'FAIL'));
 
-    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100));
+    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
     INSERT INTO #PortalRevokeCandidates VALUES (UPPER(@Email));   /* normalised by the procedure */
     EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Test', @Revoked = @Revoked OUTPUT;
     DROP TABLE #PortalRevokeCandidates;
@@ -110,14 +110,14 @@ BEGIN TRANSACTION;
     UPDATE dbo.CustomerContacts SET IsActive = 1 WHERE CustomerContactId = @Id1 AND CustomerId = @CustA;
 
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = '2026-01-01';
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = 1767225600 /* 2026-01-01 */;
     SELECT @A = CONCAT(Status, N'/', Reason) FROM #Chk;
     INSERT INTO @Out VALUES (N'2d reactivated - session from before the revocation', N'Inactive/Revoked', @A,
                              IIF(@A = N'Inactive/Revoked', N'PASS', N'FAIL'));
 
-    SET @Now = DATEADD(SECOND, 5, SYSUTCDATETIME());
+    DECLARE @NowUnix BIGINT = DATEDIFF_BIG(SECOND, CAST('1970-01-01' AS DATETIME2(3)), DATEADD(SECOND, 5, SYSUTCDATETIME()));
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = @Now;
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = @NowUnix;
     SELECT @A = Status FROM #Chk;
     INSERT INTO @Out VALUES (N'2e reactivated - new sign-in after the revocation', N'Active', @A,
                              IIF(@A = N'Active', N'PASS', N'FAIL'));
@@ -133,7 +133,7 @@ BEGIN TRANSACTION;
     VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0),
            (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
 
-    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100));
+    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
     INSERT INTO #PortalRevokeCandidates VALUES (@Email);
     EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Test', @Revoked = @Revoked OUTPUT;
     DROP TABLE #PortalRevokeCandidates;
@@ -142,7 +142,7 @@ BEGIN TRANSACTION;
                              IIF(@A = N'0', N'PASS', N'FAIL'));
 
     DELETE FROM #Chk;
-    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAt = '2026-01-01';
+    INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = 1767225600 /* 2026-01-01 */;
     SELECT @A = Status FROM #Chk;
     INSERT INTO @Out VALUES (N'3b one of two customers deactivated - session stays', N'Active', @A,
                              IIF(@A = N'Active', N'PASS', N'FAIL'));

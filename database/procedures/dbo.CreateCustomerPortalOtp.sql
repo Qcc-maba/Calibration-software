@@ -75,7 +75,8 @@ BEGIN
 
     /* ---------- 0. MBA-1085: what Priority says about this address right now ---------- */
     CREATE TABLE #PriorityContacts
-        (PHONE INT, CUST INT, NAME NVARCHAR(100), PHONENUM NVARCHAR(50), INACTIVE NVARCHAR(10));
+        (PHONE INT, CUST INT, NAME NVARCHAR(100) COLLATE DATABASE_DEFAULT, PHONENUM NVARCHAR(50) COLLATE DATABASE_DEFAULT,
+         INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
 
     DECLARE @PriorityReached BIT = 0;
 
@@ -94,7 +95,7 @@ BEGIN
     BEGIN
         /* Bring this address's mirror rows in line with Priority, matched as the contact sync
            matches them (PHONE + the customer's source). The 5-minute sync would do the same. */
-        CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100));
+        CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
 
         BEGIN TRANSACTION;
 

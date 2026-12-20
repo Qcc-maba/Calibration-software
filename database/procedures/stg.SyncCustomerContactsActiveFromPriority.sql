@@ -145,7 +145,7 @@ BEGIN
 
     DECLARE @Updated INT, @Revoked INT;
 
-    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100));
+    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
 
     BEGIN TRANSACTION;
 

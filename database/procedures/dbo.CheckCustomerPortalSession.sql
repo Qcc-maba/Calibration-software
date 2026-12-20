@@ -39,7 +39,10 @@ GO
 
     Parameters
       @Email           the session's e-mail (normalised here)
-      @IssuedAt        the session's issue time, UTC (the cookie's iat); NULL for an old cookie
+      @IssuedAtUnix    the cookie's iat as is: seconds since 1970-01-01 UTC; NULL for an old cookie.
+                       BIGINT, not DATETIME2: Prisma sends a JavaScript null as an INT parameter,
+                       and SQL Server refuses INT for a DATETIME2 parameter even when it is NULL
+                       ("Operand type clash") - found in the MBA-1085 local end-to-end test.
       @IncludeCustomer 1 = also return the current primary customer, for the portal header
 
     Returns exactly 1 row:
@@ -50,13 +53,18 @@ GO
 */
 CREATE OR ALTER PROCEDURE dbo.CheckCustomerPortalSession
     @Email           NVARCHAR(100),
-    @IssuedAt        DATETIME2(3) = NULL,
+    @IssuedAtUnix    BIGINT = NULL,
     @IncludeCustomer BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
 
     DECLARE @NormalizedEmail NVARCHAR(100) = LOWER(LTRIM(RTRIM(@Email)));
+    DECLARE @IssuedAt DATETIME2(3) =
+        CASE WHEN @IssuedAtUnix IS NULL THEN NULL
+             ELSE DATEADD(SECOND, @IssuedAtUnix % 86400,
+                          DATEADD(DAY, @IssuedAtUnix / 86400, CAST('1970-01-01' AS DATETIME2(3))))
+        END;   /* DATEADD takes an INT, so days and seconds are added separately */
     DECLARE @Reason NVARCHAR(20) = NULL;
 
     IF NULLIF(@NormalizedEmail, N'') IS NULL

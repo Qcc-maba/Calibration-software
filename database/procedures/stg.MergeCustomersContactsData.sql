@@ -43,8 +43,8 @@ BEGIN
 	/* MBA-1085: what the merge changed, so a lost portal access can be revoked below. */
 	CREATE TABLE #MergeChanges
 	(
-		OldEmail    NVARCHAR(100) NULL,
-		NewEmail    NVARCHAR(100) NULL,
+		OldEmail    NVARCHAR(100) COLLATE DATABASE_DEFAULT NULL,
+		NewEmail    NVARCHAR(100) COLLATE DATABASE_DEFAULT NULL,
 		OldIsActive BIT           NULL,
 		NewIsActive BIT           NULL
 	);
@@ -140,7 +140,7 @@ BEGIN
 
 	/* MBA-1085: an address that was just deactivated, or that Priority moved off its contact row,
 	   loses its portal sessions if it has no active row left. */
-	CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100));
+	CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
 
 	INSERT INTO #PortalRevokeCandidates (Email)
 	SELECT DISTINCT m.OldEmail

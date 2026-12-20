@@ -43,12 +43,15 @@ BEGIN
         THROW 51085, 'dbo.RevokeCustomerPortalAccess: the caller must create #PortalRevokeCandidates (Email NVARCHAR(100)).', 1;
 
     DECLARE @Now DATETIME2(3) = SYSUTCDATETIME();
-    DECLARE @Lost TABLE (Email NVARCHAR(100) PRIMARY KEY);
+    DECLARE @Lost TABLE (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT PRIMARY KEY);
 
+    /* COLLATE: the caller's temp table takes tempdb's collation (the server's, e.g.
+       SQL_Latin1_General_CP1_CI_AS), and comparing it with CustomerContacts.EmailNormalized fails
+       outright with a collation conflict. Found in the MBA-1085 local end-to-end test. */
     INSERT INTO @Lost (Email)
     SELECT DISTINCT n.Email
     FROM (
-        SELECT LOWER(LTRIM(RTRIM(c.Email))) AS Email
+        SELECT LOWER(LTRIM(RTRIM(c.Email))) COLLATE DATABASE_DEFAULT AS Email
         FROM #PortalRevokeCandidates AS c
     ) AS n
     WHERE NULLIF(n.Email, N'') IS NOT NULL
