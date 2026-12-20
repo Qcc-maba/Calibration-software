@@ -96,6 +96,18 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItems]
 --   When one point of a sound pair is skipped for another reason (say an unknown sensor), its
 --   partner is skipped too ("its pair partner was skipped"), so no PairId is ever stored on one row
 --   (review of PR #62; the same rule ...V2 has).
+-- 2026-12-20 (MBA-1039) THE SENSORS TABLE'S ROWS ARE NOT THIS SAVE'S. The sensors table writes the
+--   same table through ...V2, one row per reading, with no name, at (0,0), usually channel 99 and
+--   often several on one sensor. This procedure never stores a blank name (MBA-902 numbers it), so a
+--   stored row with a blank name is always one of those: on the local STAGE copy all 84 live unnamed
+--   rows are at (0,0) and none is older than 2026-08-26. The chamber screens now leave them out, and
+--   this save leaves them alone:
+--   - the soft delete no longer removes them because the payload does not carry them (it never
+--     does now), so saving the chamber setup keeps the line's sensors-table readings;
+--   - the MERGE no longer matches them. Matched on sensor + channel, a chamber point on NO_SENSOR /
+--     channel 99 took over a sensors-table row (renamed it, moved it, overwrote its readings), and
+--     two such rows failed the whole save with error 8672.
+--   JiraLink: https://calibration-maba.atlassian.net/browse/MBA-1039
 -- =============================================
 --Example of json needs to be passed
 --'
@@ -425,6 +437,8 @@ LEFT JOIN #parsedData as pd
 	   AND pd.ChannelNumber = dest.ChannelNumber
 WHERE dest.IsDeleted = 0 AND pd.SensorMeasurementDeviceId IS NULL
 AND dest.OrderDetailsItemId IN (SELECT OrderDetailsItemId FROM #parsedData)
+/* MBA-1039: a row with no name is the sensors table's (...V2), not a chamber point - see the header */
+AND LTRIM(RTRIM(ISNULL(dest.MeasurmentPointName, N''))) <> N''
 /*Insert new data or updating existing*/
 MERGE INTO [dbo].[MeasurmentPointsToOrderDetailsItems] AS dest
 USING (
@@ -458,6 +472,8 @@ USING (
 		 AND dest.[SensorMeasurementDeviceId] = source.[SensorMeasurementDeviceId]
 		 AND dest.[ChannelNumber] = source.[ChannelNumber]
 		 AND dest.[IsDeleted] = 0
+		 /* MBA-1039: never take over a sensors-table row (no name) - see the header */
+		 AND LTRIM(RTRIM(ISNULL(dest.[MeasurmentPointName], N''))) <> N''
     WHEN MATCHED AND ( 
 	           COALESCE(dest.[MeasurmentPointName],'') <> COALESCE(source.[MeasurmentPointName],'')
 			OR COALESCE(dest.[MeasurmentPointCoordX],0) <> COALESCE(source.[MeasurmentPointCoordX],1)
