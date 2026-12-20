@@ -112,9 +112,19 @@ namespace Maba.VCT.Core.Journal
         /// Review of #147: the first failure of a run of failed connects, kept until the link opens - a logger off since
         /// start-up fails before any session is open, and later failures are not journaled.
         /// </summary>
-        public void Unreachable(NetworkLink link, string error)
+        /// <returns>
+        /// False when a database link is not in the list kept (review of #147, round 3: a dial that failed after its logger
+        /// left the list) - then it is not kept, and not journaled.
+        /// </returns>
+        public bool Unreachable(NetworkLink link, string error)
         {
+            if (link.Source == NetworkLink.SourceDatabase && _list != null
+                && !_list.Loggers.Any(l => string.Equals(l.Endpoint, link.Endpoint, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
             _unreachable[link.Endpoint] = new KeyValuePair<NetworkLink, string>(link, error);
+            return true;
         }
 
         private readonly Dictionary<string, KeyValuePair<NetworkLink, string>> _unreachable =

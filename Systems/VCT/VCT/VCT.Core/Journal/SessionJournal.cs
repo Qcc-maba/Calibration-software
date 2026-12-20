@@ -650,7 +650,7 @@ namespace Maba.VCT.Core.Journal
             if (link == null) return;
             lock (_lock)
             {
-                _network.Unreachable(link, error);
+                if (!_network.Unreachable(link, error)) return; // a database logger no longer listed (review of #147, round 3)
                 if (_state == null) return;
                 var data = link.ToJson();
                 data["error"] = error;

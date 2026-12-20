@@ -84,10 +84,32 @@ namespace Maba.VCT.Core
         /// </summary>
         internal void NetworkLinkFailed(ComLayer.Tunnel tunnel, int failuresInARow, string error)
         {
+            if (!NetworkTunnelStillListed(tunnel))
+            {
+                // review of #147 (round 3): a dial started before its logger left the list and failed after - the run of
+                // failures ended when it left, so it is neither counted nor journaled (it would show as unreachable
+                // in every later session, and a return still off would not be journaled)
+                int counted;
+                _tcpConnectFailures.TryRemove(TcpEndpointKey(tunnel), out counted);
+                return;
+            }
             if (failuresInARow != 1) return;
             var network = NetworkLink.Of(tunnel);
             if (network == null) return;
             JournalNetwork(j => j.RecordNetworkLinkUnreachable(network, error));
+        }
+
+        /// <summary>
+        /// MBA-1096 (review of #147, round 3): false for a database tunnel whose logger is no longer in the list handed over
+        /// (a dial taken from the tunnels before the list changed). A VCT.json tunnel, or no list handed over yet, is listed.
+        /// </summary>
+        internal bool NetworkTunnelStillListed(ComLayer.Tunnel tunnel)
+        {
+            if (tunnel == null || !DatabaseTunnels.IsFromDatabase(tunnel)) return true;
+            var list = NetworkLoggers;
+            if (list == null) return true;
+            var endpoint = TcpEndpointKey(tunnel);
+            return list.Loggers.Any(l => string.Equals(l.Endpoint, endpoint, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>Runs <paramref name="write"/> on the journal, if there is one. A journal failure never reaches the link.</summary>

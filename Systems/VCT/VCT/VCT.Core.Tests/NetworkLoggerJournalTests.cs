@@ -361,6 +361,25 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AFailureOfALoggerNoLongerListedIsNeitherKeptNorWritten()
+        {
+            // review of #147 (round 3): a dial taken before the list changed fails after it
+            using (var j = NewJournal())
+            {
+                j.EnsureSession("scan");
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-80 10.3.3.42:3490"));
+
+                j.RecordNetworkLinkUnreachable(Logger83, "no answer");
+                j.RecordNetworkLinkUnreachable(Bench, "refused"); // a VCT.json tunnel is always dialled
+
+                Assert.AreEqual("Bench DMM", (string)Data(Events(j, "NetworkLoggerUnreachable").Single())["name"]);
+                j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490", "31-81 10.3.3.40:3490"));
+                var data = Data(Events(j, "NetworkLoggers").Last());
+                Assert.AreEqual("Bench DMM", (string)((JArray)data["unreachableLinks"]).Single()["name"], "31-83 was never kept");
+            }
+        }
+
+        [TestMethod]
         public void OnlyAFailureIsEnoughToWriteAtTheSessionStart()
         {
             using (var j = NewJournal())
@@ -482,6 +501,47 @@ namespace Maba.VCT.Core.Tests
 
             Assert.IsFalse(failures.ContainsKey("10.3.3.43:3490"));
             Assert.AreEqual(2, failures["10.3.3.42:3490"], "a logger still listed keeps its run");
+        }
+
+        [TestMethod]
+        public void AFailedDialOfALoggerThatLeftTheListIsNeitherCountedNorJournaled()
+        {
+            // review of #147 (round 3): the rediscovery pass took 31-83's tunnel, the list dropped it during the connect
+            // timeout, then the connect failed
+            var server = new ServerCore();
+            try
+            {
+                var journal = server.StartJournal(_root);
+                journal.EnsureSession("scan");
+                var tunnel = DatabaseTunnels.Replace(null, new[] { new KeyValuePair<string, string>("31-83", "10.3.3.43:3490") }).Single();
+                server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                server.NetworkLoggersChanged(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
+                var failures = (System.Collections.Concurrent.ConcurrentDictionary<string, int>)new PrivateObject(server).GetField("_tcpConnectFailures");
+                failures["10.3.3.43:3490"] = 1; // what OpenTcpInstrument counted just before
+
+                Assert.IsFalse(server.NetworkTunnelStillListed(tunnel));
+                server.NetworkLinkFailed(tunnel, 1, "no answer");
+
+                Assert.AreEqual(0, Events(journal, "NetworkLoggerUnreachable").Count);
+                Assert.IsFalse(failures.ContainsKey("10.3.3.43:3490"), "if it comes back still off, its first failure is journaled");
+
+                var config = new Tunnel { Name = "Bench DMM", TcpClientAddress = "10.3.3.50", TcpClientPort = 5025 };
+                Assert.IsTrue(server.NetworkTunnelStillListed(config), "a VCT.json tunnel is always dialled");
+                Assert.IsTrue(server.NetworkTunnelStillListed(null));
+                server.NetworkLoggersChanged(List(3, NetworkLoggerList.WhyList, "31-83 10.3.3.43:3490"));
+                Assert.IsTrue(server.NetworkTunnelStillListed(tunnel));
+            }
+            finally
+            {
+                server.Stop();
+            }
+        }
+
+        [TestMethod]
+        public void BeforeAnyListEveryTunnelCountsAsListed()
+        {
+            var tunnel = DatabaseTunnels.Replace(null, new[] { new KeyValuePair<string, string>("31-83", "10.3.3.43:3490") }).Single();
+            Assert.IsTrue(new ServerCore().NetworkTunnelStillListed(tunnel));
         }
 
         [TestMethod]

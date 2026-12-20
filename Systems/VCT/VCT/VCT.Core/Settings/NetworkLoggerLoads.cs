@@ -27,8 +27,11 @@ namespace Maba.VCT.Core.Settings
         private NetworkLoggerList published;
 
         /// <summary>
-        /// MBA-1096: raised with the new list each time the DB tunnels change - where a change is logged - and when a
-        /// sign-in's load fails, so the session journal can record it. Raised after this class's lock is left (review of
+        /// MBA-1096: raised so the session journal can record which calibrator's network loggers are dialled, in three
+        /// cases: the DB tunnels change (where a change is logged); a sign-in's load fails (once per calibrator); and a
+        /// calibrator's load succeeds with their tunnels unchanged while the last list raised was not their own successful
+        /// one - another calibrator's failed sign-in, or their own failed load (review of #147, rounds 2 and 3) - which is
+        /// raised as <see cref="NetworkLoggerList.WhyCalibrator"/> with the tunnels and links kept. Raised after this class's lock is left (review of
         /// #147: a sign-in must not wait on the journal's disk, and no lock order is created), so two loads on two threads
         /// may be seen out of order: a receiver keeps the list with the highest <see cref="NetworkLoggerList.Version"/>.
         /// A handler that throws is logged and does not stop the change.
