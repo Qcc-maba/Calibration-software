@@ -88,6 +88,16 @@ namespace Maba.VCT.Core.Journal
         /// (ManualReadingsConfirmed). A closed session is not deleted while it is below <see cref="LastManualSeq"/>.
         /// </summary>
         public long ManualConfirmedUpTo;
+        /// <summary>
+        /// MBA-1094: seq of the last SensorTableState written (a device's sensors-table rows as typed on the station);
+        /// 0 when there is none. The rows exist only in the journal until the browsers deliver them to the database.
+        /// </summary>
+        public long LastSensorTableSeq;
+        /// <summary>
+        /// MBA-1094: how far the browsers confirmed this session's sensors-table states delivered to the database
+        /// (SensorTablesConfirmed). A closed session is not deleted while it is below <see cref="LastSensorTableSeq"/>.
+        /// </summary>
+        public long SensorTablesConfirmedUpTo;
 
         /// <summary>
         /// MBA-1012 6c (Jira 38973): every device that has a cycle in this session has had its report sent. A device
@@ -156,6 +166,18 @@ namespace Maba.VCT.Core.Journal
                         && data["upToSeq"]?.Type == JTokenType.Integer)
                     {
                         ManualConfirmedUpTo = Math.Max(ManualConfirmedUpTo, (long)data["upToSeq"]);
+                    }
+                    break;
+
+                case "SensorTableState":
+                    LastSensorTableSeq = seq;
+                    break;
+
+                case "SensorTablesConfirmed":
+                    if (data?["session"]?.Type == JTokenType.String && string.Equals((string)data["session"], SessionId, StringComparison.Ordinal)
+                        && data["upToSeq"]?.Type == JTokenType.Integer)
+                    {
+                        SensorTablesConfirmedUpTo = Math.Max(SensorTablesConfirmedUpTo, (long)data["upToSeq"]);
                     }
                     break;
 
@@ -341,6 +363,9 @@ namespace Maba.VCT.Core.Journal
                 ["manualReadings"] = ManualReadings.Count,
                 ["lastManualSeq"] = LastManualSeq,
                 ["manualConfirmedUpTo"] = ManualConfirmedUpTo,
+                // MBA-1094: where the last sensors-table state is, and how far it is delivered
+                ["lastSensorTableSeq"] = LastSensorTableSeq,
+                ["sensorTablesConfirmedUpTo"] = SensorTablesConfirmedUpTo,
                 ["cycleDevices"] = new JArray(CycleDevices.Values.Distinct().OrderBy(d => d)),
                 ["sentDevices"] = new JArray(SentDevices.OrderBy(d => d)),
             };
