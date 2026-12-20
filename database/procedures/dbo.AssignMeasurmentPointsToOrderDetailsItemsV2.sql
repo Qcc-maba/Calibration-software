@@ -27,6 +27,10 @@
     MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) a new point, or a change to a point's readings,
     master, channel, units, nominal value, pair or compensation flag - tolerance, serial and report number may change - while the report is being
     updated (an Open dbo.CalibrationReportRevision).
+
+    MBA-1039: a row this procedure inserts is stamped PointSource = 2 (the sensors table), so the
+    chamber screens and the chamber save leave it alone; an UPDATE keeps the row's source. See
+    database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItemsV2]
 @LoggedInUserEmail NVARCHAR(255),
@@ -208,7 +212,8 @@ BEGIN
         MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
         StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId,
         SerialNumber, MbaReportNumber, Tolerance, NominalValue, PairId,
-        MasterValueIsCompensated
+        MasterValueIsCompensated,
+        PointSource   /* MBA-1039 */
     )
     SELECT
         src.OrderDetailsItemId, src.SensorMeasurementDeviceId, src.MeasurmentPointName,
@@ -217,7 +222,8 @@ BEGIN
         src.StabilityValue, src.UncertancyValue, src.MeasuredValue, src.MeasuredValueUnitId,
         src.SerialNumber, src.MbaReportNumber, src.Tolerance, src.NominalValue, src.PairId,
         /* MBA-895 */
-        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END
+        CASE WHEN src.MasterValue IS NULL THEN 0 ELSE ISNULL(src.MasterValueIsCompensated, 0) END,
+        2   /* MBA-1039: the sensors table */
     FROM #parsedData src
     LEFT JOIN [dbo].[MeasurmentPointsToOrderDetailsItems] dest
         ON dest.MeasurmentPointsToOrderDetailsItemId = src.MeasurmentPointsToOrderDetailsItemId

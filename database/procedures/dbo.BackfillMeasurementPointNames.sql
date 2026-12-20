@@ -15,6 +15,10 @@
     T4 and T5 rather than a collision. Within an item, blanks are numbered by channel and then by
     position, so the numbering is stable and repeatable rather than dependent on row order.
 
+    MBA-1039: only the chamber diagram's rows (PointSource 1, or NULL = not classified). The sensors
+    table's rows (PointSource 2) carry no name by design: naming them T<n> put them on the chamber
+    diagram and into its cycle saves (review of PR #146).
+
     Touches only rows whose name is blank. Idempotent - the second run finds nothing.
 
     Run with @Apply = 0 first: it reports what would be named and touches nothing.
@@ -46,6 +50,7 @@ BEGIN
     FROM dbo.MeasurmentPointsToOrderDetailsItems AS mp
     LEFT JOIN #Base AS b ON b.OrderDetailsItemId = mp.OrderDetailsItemId
     WHERE mp.IsDeleted = 0
+      AND ISNULL(mp.PointSource, 1) = 1   -- MBA-1039
       AND LTRIM(RTRIM(ISNULL(mp.MeasurmentPointName, N''))) = N'';
 
     SELECT COUNT(*)                                  AS WouldName,
