@@ -13,6 +13,9 @@
     14-17 review round 2: a lost answer's row someone edited since is Conflict; a paired point without
          a channel still refuses the save (MBA-802); a Base without the flag over a compensated row is
          Updated; stored rows sharing a ClientRowId do not block a save
+    18-19 review round 3: a lost answer's row re-saved unchanged by a page (UpdatedDate set) is still
+         Updated, compared with the station's Previous values; two points with the ClientRowId of a
+         deleted row are both Gone, not refused
 
     Run on the local test copy:
         Invoke-CalibratorStageLocalSqlFile.ps1 -Database CalibratorStageTest -Path database\tests\Test-MeasurmentPointsClientRowId.sql
@@ -137,7 +140,7 @@ DECLARE @D UNIQUEIDENTIFIER = NEWID();
 SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":18.1,"NominalValue":18,"ClientRowId":"', @D, N'","Base":null}]}]');
 INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
 DELETE FROM @Out;
-SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":18.2,"NominalValue":18,"ClientRowId":"', @D, N'","Base":null}]}]');
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":18.2,"NominalValue":18,"ClientRowId":"', @D, N'","Base":null,"Previous":[{"ChannelNumber":99,"MeasuredValue":18.1,"NominalValue":18}]}]}]');
 INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
 SELECT @Count = COUNT(*), @Value = MAX(MeasuredValue)
 FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0 AND ClientRowId = @D;
@@ -174,11 +177,36 @@ INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInU
 DELETE FROM @Out;
 UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MeasuredValue = 16.5, UpdatedDate = GETDATE()
 WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @F;
-SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.2,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null}]}]');
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.2,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null,"Previous":[{"ChannelNumber":99,"MeasuredValue":16.1,"NominalValue":16}]}]}]');
 INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
 SELECT @Value = MeasuredValue FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @F;
 INSERT INTO @Results SELECT N'14. lost answer, edited since: Conflict, DB kept',
     IIF(MAX(Outcome) = N'Conflict' AND @Value = 16.5, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N', measured ', @Value) FROM @Out;
+DELETE FROM @Out;
+
+/* 18. Lost answer, then a page re-saves the device unchanged (UpdatedDate set): still Updated. */
+DECLARE @K UNIQUEIDENTIFIER = NEWID();
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":15.1,"NominalValue":15,"ClientRowId":"', @K, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+DELETE FROM @Out;
+DECLARE @KId INT = (SELECT MeasurmentPointsToOrderDetailsItemId FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @K);
+SET @Data = CONCAT(@Head, N',"Points":[{"MeasurmentPointsToOrderDetailsItemId":', @KId, N',"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":15.1,"NominalValue":15}]}]');
+EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":15.2,"NominalValue":15,"ClientRowId":"', @K,
+                   N'","Base":null,"Previous":[{"ChannelNumber":99,"MeasuredValue":15.1,"NominalValue":15}]}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+SELECT @Value = MeasuredValue FROM dbo.MeasurmentPointsToOrderDetailsItems WHERE MeasurmentPointsToOrderDetailsItemId = @KId;
+INSERT INTO @Results SELECT N'18. lost answer, unchanged re-save between: Updated',
+    IIF(MAX(Outcome) = N'Updated' AND @Value = 15.2, N'PASS', N'FAIL'), CONCAT(MAX(Outcome), N', measured ', @Value) FROM @Out;
+DELETE FROM @Out;
+
+/* 19. Two points carrying the ClientRowId of a deleted row: Gone twice, not refused. */
+UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET IsDeleted = 1 WHERE MeasurmentPointsToOrderDetailsItemId = @KId;
+SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":1,"ClientRowId":"', @K,
+                   N'","Base":null},{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":98,"MeasuredValue":2,"ClientRowId":"', @K, N'","Base":null}]}]');
+INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
+INSERT INTO @Results SELECT N'19. deleted row id twice: Gone, Gone',
+    IIF(COUNT(*) = 2 AND MIN(Outcome) = N'Gone' AND MAX(Outcome) = N'Gone', N'PASS', N'FAIL'), STRING_AGG(Outcome, N',') FROM @Out;
 DELETE FROM @Out;
 
 /* 16. Stored row compensated (flag 1), Base without the flag: Updated, not Conflict. */
