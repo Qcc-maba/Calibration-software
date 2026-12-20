@@ -347,14 +347,35 @@ WHERE pd.PairId IS NOT NULL
    table rows back in the chamber payload: no name, at (0,0), on a placeholder. Numbered below and
    keyed by name, each would be inserted as a new chamber row. It is not a chamber point, so it is
    skipped and reported like any other point this save does not keep. */
-DECLARE @SensorsTableRow NVARCHAR(200) = N'a sensors-table row (no name, at (0,0), channel 99 or NO_SENSOR), not a chamber point';
+DECLARE @SensorsTableRow NVARCHAR(200) = N'a row of the sensors table or its temperature ranges, not a chamber point';
 UPDATE pd
 SET PairProblem = @SensorsTableRow
 FROM #parsedData AS pd
 WHERE pd.PairProblem IS NULL
-  AND LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))) = N''
-  AND pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
-  AND (pd.ChannelNumber = 99 OR pd.SensorMeasurementDeviceId IN (SELECT Id FROM @NoSensor));
+  AND (   (    LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))) = N''
+           AND pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
+           AND (pd.ChannelNumber = 99 OR pd.SensorMeasurementDeviceId IN (SELECT Id FROM @NoSensor)))
+       /* review of PR #146, round 3: the old app sends EVERY row of the line back - also the range
+          row ("200", channel 0) and sensors-table rows that have a name (or a real channel). Not
+          matched by the chamber's own rows below, each was inserted as a new chamber row, and the
+          next save refused the duplicate. A point that is a live row of the other two screens
+          (same sensor, channel and name, at (0,0) where those screens put their rows) is theirs -
+          unless the chamber itself holds a row of that key, which the point then is. */
+       OR (    pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
+           AND EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems AS other
+                       WHERE other.OrderDetailsItemId = pd.OrderDetailsItemId
+                         AND other.IsDeleted = 0
+                         AND other.PointSource IN (2, 3)
+                         AND other.SensorMeasurementDeviceId = pd.SensorMeasurementDeviceId
+                         AND other.ChannelNumber = pd.ChannelNumber
+                         AND ISNULL(LTRIM(RTRIM(other.MeasurmentPointName)), N'') = LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))))
+           AND NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems AS own
+                           WHERE own.OrderDetailsItemId = pd.OrderDetailsItemId
+                             AND own.IsDeleted = 0
+                             AND ISNULL(own.PointSource, 1) = 1
+                             AND own.SensorMeasurementDeviceId = pd.SensorMeasurementDeviceId
+                             AND own.ChannelNumber = pd.ChannelNumber
+                             AND ISNULL(LTRIM(RTRIM(own.MeasurmentPointName)), N'') = LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))))));
 
 /* MBA-902: a point with no name draws an empty circle. Give it the next free T number for its
    order item, counting the names already stored and the named points in this same payload.

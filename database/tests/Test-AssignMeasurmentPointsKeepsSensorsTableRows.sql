@@ -21,17 +21,19 @@
          (before the fix: error 8672 on the second save - each stored row matched by two points)
       D: then saved with T2 only                  -> T3 is soft-deleted (before: never removed)
       E: one payload names T2 twice on the placeholder / 99 -> refused with 51000, nothing written
-      F: a chamber payload from an app before MBA-1039 also carries a sensors-table row (no name, (0,0),
-         placeholder / 99)                        -> skipped, no new chamber row
+      F: a chamber payload from an app before MBA-1039 sends back every row of the line: the unnamed
+         sensors-table rows, the range row "200" and a NAMED sensors-table row (T7, real channel)
+                                                  -> all skipped, no new chamber row (review round 3)
     The writers, through the real procedures (review of PR #146):
       G: ...V2 inserts a reading                  -> PointSource 2
       H: SaveCalibrationFilterValueV2 adds range 200 while a reading has NominalValue 200
                                                   -> a range row is created, PointSource 3
     The classification of rows written before the column (dbo.ClassifyMeasurementPointSource), on
     seeded rows with PointSource NULL:
-      I: unnamed at (0,0) on 99 -> 2; named on 99 with a serial -> 2; "200" on channel 0 with nominal
-         200 -> 3; T3 at (0,0) on a REAL channel with a serial (AssignProductIdentificationData writes
-         one onto chamber rows) -> 1; a placed T1 -> 1
+      I: unnamed at (0,0) on 99 -> 2; unnamed at (0,0) on a real channel -> 2; named on 99 with a
+         serial -> 2; named on 99 with no V2 value -> 1; "200" on channel 0 with nominal 200 -> 3;
+         T3 at (0,0) on a REAL channel with a serial (AssignProductIdentificationData writes one onto
+         chamber rows) -> 1; a placed T1 -> 1
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -68,6 +70,10 @@ DECLARE @T3 NVARCHAR(300) = N'{"MeasurmentPointName":"T3","MeasurmentPointCoordX
     + CAST(@Placeholder AS NVARCHAR(20)) + N'","ChannelNumber":99}';
 DECLARE @OldAppRow NVARCHAR(300) = N'{"MeasurmentPointName":"","MeasurmentPointCoordX":"0","MeasurmentPointCoordY":"0","SensorMeasurementDeviceId":"'
     + CAST(@Placeholder AS NVARCHAR(20)) + N'","ChannelNumber":99}';
+DECLARE @OldAppRange NVARCHAR(300) = N'{"MeasurmentPointName":"200","MeasurmentPointCoordX":"0","MeasurmentPointCoordY":"0","SensorMeasurementDeviceId":"'
+    + CAST(@Sensor AS NVARCHAR(20)) + N'","ChannelNumber":0}';
+DECLARE @OldAppNamed NVARCHAR(300) = N'{"MeasurmentPointName":"T7","MeasurmentPointCoordX":"0","MeasurmentPointCoordY":"0","SensorMeasurementDeviceId":"'
+    + CAST(@Sensor AS NVARCHAR(20)) + N'","ChannelNumber":5}';
 DECLARE @First NVARCHAR(MAX), @Second NVARCHAR(MAX);
 
 WHILE @Id <= 6
@@ -85,7 +91,7 @@ BEGIN
              WHEN 3 THEN @T1 + N',' + @T2 + N',' + @T3
              WHEN 4 THEN @T1 + N',' + @T2 + N',' + @T3
              WHEN 5 THEN @T1 + N',' + @T2 + N',' + @T2
-             ELSE        @T1 + N',' + @OldAppRow + N',' + @OldAppRow END + N']}',
+             ELSE        @T1 + N',' + @OldAppRow + N',' + @OldAppRow + N',' + @OldAppRange + N',' + @OldAppNamed END + N']}',
            @Second = CASE @Id
              WHEN 3 THEN @Head + @T1 + N',' + @T2 + N',' + @T3 + N']}'
              WHEN 4 THEN @Head + @T1 + N',' + @T2 + N']}'
@@ -99,6 +105,7 @@ BEGIN
     VALUES (@Item, @Placeholder, N'', 0, 0, 99, NULL, -20, -19.9, NULL, 2),
            (@Item, @Placeholder, N'', 0, 0, 99, NULL, 100, 100.2, NULL, 2),
            (@Item, @Sensor, N'200', 0, 0, 0, NULL, NULL, NULL, 200, 3),
+           (@Item, @Sensor, N'T7', 0, 0, 5, NULL, 25, 25.1, NULL, 2),   -- a named sensors-table row
            (@Item, @Sensor, N'T1', 40, 10, 3, NULL, NULL, NULL, NULL, 1);
 
     BEGIN TRY
@@ -128,6 +135,13 @@ BEGIN
                                 AND MeasurmentPointName = N'200' AND ChannelNumber = 0)
                THEN N'FAIL: the temperature-range row was deleted or changed'
              WHEN NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems
+                              WHERE OrderDetailsItemId = @Item AND IsDeleted = 0 AND PointSource = 2
+                                AND MeasurmentPointName = N'T7' AND ChannelNumber = 5 AND MasterValue = 25)
+               THEN N'FAIL: the named sensors-table row was deleted or changed'
+             WHEN @Id = 6 AND (SELECT COUNT(*) FROM dbo.MeasurmentPointsToOrderDetailsItems
+                               WHERE OrderDetailsItemId = @Item AND IsDeleted = 0 AND ISNULL(PointSource, 1) = 1) <> 1
+               THEN N'FAIL: the old-app payload added chamber rows'
+             WHEN NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToOrderDetailsItems
                               WHERE OrderDetailsItemId = @Item AND IsDeleted = 0
                                 AND MeasurmentPointName = N'T1' AND SensorMeasurementDeviceId = @Sensor)
                THEN N'FAIL: T1 is gone'
@@ -144,7 +158,7 @@ BEGIN
                THEN N'FAIL: T3 was not removed'
              WHEN (SELECT COUNT(*) FROM dbo.MeasurmentPointsToOrderDetailsItems
                    WHERE OrderDetailsItemId = @Item AND IsDeleted = 0)
-                  <> 4 + CASE @Id WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 1 ELSE 0 END
+                  <> 5 + CASE @Id WHEN 2 THEN 1 WHEN 3 THEN 2 WHEN 4 THEN 1 ELSE 0 END
                THEN N'FAIL: unexpected number of live rows'
              ELSE N'PASS'
            END;
@@ -189,17 +203,20 @@ BEGIN TRY
     INSERT dbo.MeasurmentPointsToOrderDetailsItems
         (OrderDetailsItemId, SensorMeasurementDeviceId, MeasurmentPointName, MeasurmentPointCoordX,
          MeasurmentPointCoordY, ChannelNumber, NominalValue, SerialNumber, PointSource)
-    OUTPUT CASE inserted.MeasurmentPointName
-             WHEN N''    THEN N'unnamed at (0,0) on 99'
-             WHEN N'T9'  THEN N'named on 99 with a serial'
-             WHEN N'200' THEN N'range shape, nominal 200'
-             WHEN N'T3'  THEN N'T3 at (0,0) on a real channel, with a serial'
-             ELSE             N'placed T1' END,
+    OUTPUT CASE WHEN inserted.MeasurmentPointName = N'' AND inserted.ChannelNumber = 99 THEN N'unnamed at (0,0) on 99'
+                WHEN inserted.MeasurmentPointName = N''  THEN N'unnamed at (0,0) on a real channel'
+                WHEN inserted.MeasurmentPointName = N'T9' THEN N'named on 99 with a serial'
+                WHEN inserted.MeasurmentPointName = N'T8' THEN N'named on 99, no V2 value'
+                WHEN inserted.MeasurmentPointName = N'200' THEN N'range shape, nominal 200'
+                WHEN inserted.MeasurmentPointName = N'T3' THEN N'T3 at (0,0) on a real channel, with a serial'
+                ELSE N'placed T1' END,
            inserted.MeasurmentPointsToOrderDetailsItemId,
            CASE inserted.MeasurmentPointName WHEN N'' THEN 2 WHEN N'T9' THEN 2 WHEN N'200' THEN 3 ELSE 1 END
     INTO @Seeded (Label, PointId, Expected)
     VALUES (@Item, @Placeholder, N'',    0,  0,  99, NULL, NULL,      NULL),
+           (@Item, @Sensor,      N'',    0,  0,  6,  NULL, NULL,      NULL),
            (@Item, @Placeholder, N'T9',  0,  0,  99, NULL, N'SN-1039', NULL),
+           (@Item, @Placeholder, N'T8',  0,  0,  99, NULL, NULL,      NULL),
            (@Item, @Sensor,      N'200', 0,  0,  0,  200,  NULL,      NULL),
            (@Item, @Sensor,      N'T3',  0,  0,  4,  NULL, N'SN-1039', NULL),
            (@Item, @Sensor,      N'T1',  40, 10, 3,  NULL, NULL,      NULL);
@@ -216,6 +233,9 @@ SELECT N'I: classify - ' + sd.Label,
             ELSE N'FAIL: classified ' + ISNULL(CAST(mp.PointSource AS NVARCHAR(5)), N'NULL') + N', expected ' + CAST(sd.Expected AS NVARCHAR(5)) END
 FROM @Seeded AS sd
 LEFT JOIN dbo.MeasurmentPointsToOrderDetailsItems AS mp ON mp.MeasurmentPointsToOrderDetailsItemId = sd.PointId;
+/* review round 3: a failed seed leaves @Seeded empty - report it rather than list nothing */
+IF @Error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM @Seeded)
+    INSERT @Results VALUES (N'I: classify', N'FAIL: ' + @Error);
 IF XACT_STATE() <> 0 ROLLBACK;
 
 SELECT @Item AS Item, r.Scenario, r.Result FROM @Results AS r;
