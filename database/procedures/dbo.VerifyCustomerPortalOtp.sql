@@ -1,3 +1,9 @@
+SET ANSI_NULLS ON;
+GO
+/* MBA-1085: was created with QUOTED_IDENTIFIER OFF. ON now, as dbo.CustomerContacts carries an
+   indexed computed column (EmailNormalized) and every module touching it must run with it ON. */
+SET QUOTED_IDENTIFIER ON;
+GO
 /*
     dbo.VerifyCustomerPortalOtp
     ---------------------------
@@ -7,8 +13,12 @@
     redemption consumes the row so a code can never be used twice.  A wrong code burns one
     attempt; when AttemptsLeft reaches 0 the code is dead and a new one must be requested.
 
+    MBA-1085: a right code is refused with 'Inactive' when the address no longer has an active
+    contact row - deactivated in Priority between asking for the code and typing it in. The code
+    is spent, so it cannot be tried again after a reactivation.
+
     Result set (always exactly 1 row):
-        Status        'Verified' | 'NotFound' | 'Expired' | 'TooManyAttempts' | 'Invalid'
+        Status        'Verified' | 'NotFound' | 'Expired' | 'TooManyAttempts' | 'Invalid' | 'Inactive'
         AttemptsLeft  tries remaining on the current code (0 unless Invalid/TooManyAttempts)
         Email, CustomerId, CustomerContactId, CustomerContactName, CustomerName  (Verified only)
 */
@@ -82,6 +92,22 @@ BEGIN
         WHERE CustomerPortalOtpId = @OtpId;
 
         SELECT CAST('Invalid' AS NVARCHAR(20)) AS Status, CAST(@AttemptsLeft - 1 AS TINYINT) AS AttemptsLeft,
+               CAST(NULL AS NVARCHAR(100)) AS Email, CAST(NULL AS INT) AS CustomerId,
+               CAST(NULL AS INT) AS CustomerContactId, CAST(NULL AS NVARCHAR(100)) AS CustomerContactName,
+               CAST(NULL AS NVARCHAR(200)) AS CustomerName;
+        RETURN;
+    END
+
+    /* MBA-1085: right code, but the address lost its access after the code was issued. */
+    IF NOT EXISTS (SELECT 1
+                   FROM dbo.CustomerContacts AS cc
+                   WHERE cc.EmailNormalized = @NormalizedEmail
+                     AND cc.IsDeleted = 0
+                     AND cc.IsActive = 1)
+    BEGIN
+        UPDATE dbo.CustomerPortalOtp SET InvalidatedAt = @Now WHERE CustomerPortalOtpId = @OtpId;
+
+        SELECT CAST('Inactive' AS NVARCHAR(20)) AS Status, CAST(0 AS TINYINT) AS AttemptsLeft,
                CAST(NULL AS NVARCHAR(100)) AS Email, CAST(NULL AS INT) AS CustomerId,
                CAST(NULL AS INT) AS CustomerContactId, CAST(NULL AS NVARCHAR(100)) AS CustomerContactName,
                CAST(NULL AS NVARCHAR(200)) AS CustomerName;
