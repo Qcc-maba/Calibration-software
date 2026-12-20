@@ -204,5 +204,132 @@ namespace Maba.VCT.Core.Tests
 
             Assert.IsTrue(loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490")));
         }
+
+        // ---- MBA-1096: the list is published for the station journal ----
+
+        private List<NetworkLoggerList> Published()
+        {
+            var published = new List<NetworkLoggerList>();
+            loads.Changed += published.Add;
+            return published;
+        }
+
+        [TestMethod]
+        public void TheFirstLoadIsPublishedAsTheCalibratorsList()
+        {
+            var published = Published();
+            Assert.IsNull(loads.Current);
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490", "31-80 bad-address"));
+
+            Assert.AreEqual(1, published.Count);
+            var list = published[0];
+            Assert.AreSame(list, loads.Current);
+            Assert.AreEqual(1L, list.Version);
+            Assert.AreEqual(A, list.Calibrator);
+            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, list.Why);
+            Assert.AreEqual(1, list.Loggers.Count);
+            Assert.AreEqual("31-83", list.Loggers[0].MabaId);
+            Assert.AreEqual("10.3.3.43", list.Loggers[0].Host);
+            Assert.AreEqual(3490, list.Loggers[0].Port);
+            Assert.AreEqual("10.3.3.43:3490", list.Loggers[0].Endpoint);
+            Assert.AreEqual(1, list.Skipped.Count);
+            StringAssert.Contains(list.Skipped[0], "31-80");
+            Assert.AreEqual(0, list.LeftList.Count);
+            Assert.IsNull(list.Error);
+        }
+
+        [TestMethod]
+        public void AnUnchangedRefreshPublishesNothing()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var published = Published();
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+
+            Assert.AreEqual(0, published.Count);
+            Assert.AreEqual(1L, loads.Current.Version);
+        }
+
+        [TestMethod]
+        public void AChangedListIsPublishedWithTheLoggersThatLeftIt()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
+            var published = Published();
+
+            loads.Loaded(settings, A, Loggers("31-80 10.3.3.42:3490"));
+
+            Assert.AreEqual(1, published.Count);
+            Assert.AreEqual(2L, published[0].Version);
+            Assert.AreEqual(NetworkLoggerList.WhyList, published[0].Why);
+            CollectionAssert.AreEqual(new[] { "31-80" }, published[0].Loggers.Select(l => l.MabaId).ToList());
+            CollectionAssert.AreEqual(new[] { "31-83" }, published[0].LeftList.ToList());
+        }
+
+        [TestMethod]
+        public void AnotherCalibratorsListIsPublishedAsACalibratorChange()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var published = Published();
+            signedIn = B;
+
+            loads.Loaded(settings, B, Loggers("31-80 10.3.3.42:3490"));
+
+            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, published.Single().Why);
+            Assert.AreEqual(B, published.Single().Calibrator);
+        }
+
+        [TestMethod]
+        public void AFailedLoadThatDropsTheColleaguesLoggersIsPublished()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var published = Published();
+            signedIn = B;
+
+            loads.Failed(settings, B, "timeout");
+
+            var list = published.Single();
+            Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, list.Why);
+            Assert.AreEqual(B, list.Calibrator);
+            Assert.AreEqual(0, list.Loggers.Count);
+            CollectionAssert.AreEqual(new[] { "31-83" }, list.LeftList.ToList());
+            Assert.AreEqual("timeout", list.Error);
+        }
+
+        [TestMethod]
+        public void AFailedRefreshOfTheOwnListPublishesNothing()
+        {
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            var published = Published();
+
+            loads.Failed(settings, A, "timeout");
+
+            Assert.AreEqual(0, published.Count);
+        }
+
+        [TestMethod]
+        public void AStaleResultPublishesNothing()
+        {
+            var published = Published();
+            signedIn = B;
+
+            loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490"));
+            loads.Failed(settings, A, "timeout");
+
+            Assert.AreEqual(0, published.Count);
+            Assert.IsNull(loads.Current);
+        }
+
+        [TestMethod]
+        public void AHandlerThatThrowsIsLoggedAndTheTunnelsAreStillReplaced()
+        {
+            loads.Changed += _ => throw new System.InvalidOperationException("disk full");
+
+            Assert.IsTrue(loads.Loaded(settings, A, Loggers("31-83 10.3.3.43:3490")));
+
+            CollectionAssert.AreEqual(new[] { "DB 31-83" }, Dialled());
+            Assert.IsTrue(logged.Any(l => l.Contains("disk full")));
+            Assert.IsNotNull(loads.Current);
+        }
     }
 }

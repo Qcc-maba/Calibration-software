@@ -1,0 +1,89 @@
+using System;
+using Maba.VCT.Core.Journal;
+using Maba.VCT.Core.Settings;
+
+namespace Maba.VCT.Core
+{
+    /// <summary>
+    /// MBA-1096: the station journal records which network loggers this station dials and when their links open and
+    /// drop. The list comes from the ComServer (<see cref="NetworkLoggerLoads.Changed"/>, MBA-1071); the links from
+    /// the network instrument connects (<see cref="OpenTcpInstrument"/>). Both are handed to the open journal, which
+    /// keeps them for the sessions that open later.
+    /// </summary>
+    public partial class ServerCore
+    {
+        private readonly object _networkLoggersGate = new object();
+        private NetworkLoggerList _networkLoggers;
+        private volatile bool _stopping;
+
+        /// <summary>
+        /// MBA-1096: the network-logger list changed (or, at wiring, the list as it stands). Kept for a journal started
+        /// later, and handed to the journal now. An older list than the one kept is ignored, so a hand-over that races a
+        /// change cannot put an old list back.
+        /// </summary>
+        public void NetworkLoggersChanged(NetworkLoggerList list)
+        {
+            if (list == null) return;
+            lock (_networkLoggersGate)
+            {
+                if (_networkLoggers != null && list.Version <= _networkLoggers.Version) return;
+                _networkLoggers = list;
+            }
+            JournalNetwork(j => j.RecordNetworkLoggers(list));
+        }
+
+        /// <summary>MBA-1096: the list as last handed over, or null.</summary>
+        internal NetworkLoggerList NetworkLoggers
+        {
+            get { lock (_networkLoggersGate) return _networkLoggers; }
+        }
+
+        /// <summary>
+        /// MBA-1096: a network instrument link opened on <paramref name="tunnel"/>. Journals it, and its close when
+        /// <paramref name="link"/> raises LayerClosed - a drop, or VCT closing it (dead link, stop).
+        /// </summary>
+        internal void NetworkLinkOpened(ComLayer.Tunnel tunnel, ComLayer.IComLayer link, int afterFailures)
+        {
+            var network = NetworkLink.Of(tunnel);
+            if (network == null) return;
+            JournalNetwork(j => j.RecordNetworkLinkOpened(network, afterFailures));
+            if (link == null) return;
+
+            ComLayer.LayerDestroyedDelegate closed = null;
+            closed = (sender, e) =>
+            {
+                link.LayerClosed -= closed;
+                var reason = _stopping ? "server stopping" : "closed";
+                JournalNetwork(j => j.RecordNetworkLinkClosed(network, reason));
+            };
+            link.LayerClosed += closed;
+        }
+
+        /// <summary>
+        /// MBA-1096: a network instrument on <paramref name="tunnel"/> did not answer. Journaled for the first failure of a
+        /// run only (<paramref name="failuresInARow"/> 1): a unit left off is retried every pass.
+        /// </summary>
+        internal void NetworkLinkFailed(ComLayer.Tunnel tunnel, int failuresInARow, string error)
+        {
+            if (failuresInARow != 1) return;
+            var network = NetworkLink.Of(tunnel);
+            if (network == null) return;
+            JournalNetwork(j => j.RecordNetworkLinkUnreachable(network, error));
+        }
+
+        /// <summary>Runs <paramref name="write"/> on the journal, if there is one. A journal failure never reaches the link.</summary>
+        private void JournalNetwork(Action<SessionJournal> write)
+        {
+            var journal = MainEventsBus?.Journal;
+            if (journal == null) return;
+            try
+            {
+                write(journal);
+            }
+            catch (Exception ex)
+            {
+                Libs.Trace.Tracer.Info("[Journal] network loggers: {0}", ex.Message);
+            }
+        }
+    }
+}

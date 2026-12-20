@@ -23,6 +23,21 @@ namespace Maba.VCT.Core.Settings
         private string loadedFor; // the calibrator whose loggers the DB tunnels are now; null = none loaded
         private bool failing;     // keeps a database outage from logging on every refresh
         private bool closed;      // the server stopped: later results change nothing
+        private long version;     // MBA-1096: of the last list published
+        private NetworkLoggerList published;
+
+        /// <summary>
+        /// MBA-1096: raised with the new list each time the DB tunnels change - where a change is logged - so the session
+        /// journal can record it. Raised under this class's lock, so two loads are seen in the order they were applied;
+        /// a handler must not call back into this instance. A handler that throws is logged and does not stop the change.
+        /// </summary>
+        public event Action<NetworkLoggerList> Changed;
+
+        /// <summary>MBA-1096: the list as the last change left it, or null before the first one.</summary>
+        public NetworkLoggerList Current
+        {
+            get { lock (gate) return published; }
+        }
 
         /// <param name="currentEmail">The calibrator signed in now (or the configured fallback).</param>
         /// <param name="log">Where the decisions are reported, one line each.</param>
@@ -97,6 +112,10 @@ namespace Maba.VCT.Core.Settings
                         "No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
                         string.Join(", ", dropped)));
                 }
+
+                Publish(new NetworkLoggerList(++version, email,
+                    sameCalibrator ? NetworkLoggerList.WhyList : NetworkLoggerList.WhyCalibrator,
+                    NetworkLoggerList.EntriesOf(replaced), skipped, dropped));
                 return true;
             }
         }
@@ -127,6 +146,8 @@ namespace Maba.VCT.Core.Settings
                         "Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
                         email, reason, loadedFor, string.Join(", ", current.Select(MabaIdOf))));
                     loadedFor = null;
+                    Publish(new NetworkLoggerList(++version, email, NetworkLoggerList.WhyLoadFailed, null, null,
+                        current.Select(MabaIdOf), reason));
                 }
                 else if (!failing)
                 {
@@ -137,6 +158,22 @@ namespace Maba.VCT.Core.Settings
 
                 failing = true;
                 return true;
+            }
+        }
+
+        /// <summary>MBA-1096: keeps <paramref name="list"/> as <see cref="Current"/> and raises <see cref="Changed"/>. Under gate.</summary>
+        private void Publish(NetworkLoggerList list)
+        {
+            published = list;
+            var handler = Changed;
+            if (handler == null) return;
+            try
+            {
+                handler(list);
+            }
+            catch (Exception ex)
+            {
+                log("Recording the network-logger list failed: " + ex.Message);
             }
         }
 
