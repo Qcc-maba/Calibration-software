@@ -23,6 +23,26 @@ namespace Maba.VCT.Core.Settings
         private string loadedFor; // the calibrator whose loggers the DB tunnels are now; null = none loaded
         private bool failing;     // keeps a database outage from logging on every refresh
         private bool closed;      // the server stopped: later results change nothing
+        private long version;     // MBA-1096: of the last list published
+        private NetworkLoggerList published;
+
+        /// <summary>
+        /// MBA-1096: raised so the session journal can record which calibrator's network loggers are dialled, in three
+        /// cases: the DB tunnels change (where a change is logged); a sign-in's load fails (once per calibrator); and a
+        /// calibrator's load succeeds with their tunnels unchanged while the last list raised was not their own successful
+        /// one - another calibrator's failed sign-in, or their own failed load (review of #147, rounds 2 and 3) - which is
+        /// raised as <see cref="NetworkLoggerList.WhyCalibrator"/> with the tunnels and links kept. Raised after this class's lock is left (review of
+        /// #147: a sign-in must not wait on the journal's disk, and no lock order is created), so two loads on two threads
+        /// may be seen out of order: a receiver keeps the list with the highest <see cref="NetworkLoggerList.Version"/>.
+        /// A handler that throws is logged and does not stop the change.
+        /// </summary>
+        public event Action<NetworkLoggerList> Changed;
+
+        /// <summary>MBA-1096: the list as the last change left it, or null before the first one.</summary>
+        public NetworkLoggerList Current
+        {
+            get { lock (gate) return published; }
+        }
 
         /// <param name="currentEmail">The calibrator signed in now (or the configured fallback).</param>
         /// <param name="log">Where the decisions are reported, one line each.</param>
@@ -61,44 +81,69 @@ namespace Maba.VCT.Core.Settings
         /// </summary>
         public bool Loaded(VCTSettings settings, string email, IEnumerable<KeyValuePair<string, string>> loggers)
         {
+            NetworkLoggerList changed;
+            bool applied;
             lock (gate)
             {
-                if (closed) return false;
-                if (IsStale(email))
-                {
-                    log(string.Format("Ignored the network loggers read for {0}: {1} signed in meanwhile.", email, currentEmail()));
-                    return false;
-                }
-
-                var sameCalibrator = string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
-                var before = Describe(settings.Tunnels);
-                var skipped = new List<string>();
-                var replaced = DatabaseTunnels.Replace(settings.Tunnels, loggers, skipped.Add);
-                var after = Describe(replaced);
-
-                var wasFailing = failing;
-                failing = false;
-                if (sameCalibrator && before.SequenceEqual(after))
-                {
-                    if (wasFailing) log(string.Format("Network loggers for {0} read again; unchanged.", email));
-                    return true; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
-                }
-
-                settings.Tunnels = replaced;
-                loadedFor = email;
-
-                foreach (var msg in skipped) log("Network " + msg + ".");
-                log(string.Format("Network loggers for {0}: {1}", email, after.Count == 0 ? "none" : string.Join(", ", after)));
-
-                var dropped = before.Select(MabaIdOf).Except(after.Select(MabaIdOf)).ToList();
-                if (dropped.Count > 0)
-                {
-                    log(string.Format(
-                        "No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
-                        string.Join(", ", dropped)));
-                }
-                return true;
+                applied = LoadedLocked(settings, email, loggers, out changed);
             }
+            Raise(changed);
+            return applied;
+        }
+
+        private bool LoadedLocked(VCTSettings settings, string email, IEnumerable<KeyValuePair<string, string>> loggers,
+            out NetworkLoggerList changed)
+        {
+            changed = null;
+            if (closed) return false;
+            if (IsStale(email))
+            {
+                log(string.Format("Ignored the network loggers read for {0}: {1} signed in meanwhile.", email, currentEmail()));
+                return false;
+            }
+
+            var sameCalibrator = string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
+            var before = Describe(settings.Tunnels);
+            var skipped = new List<string>();
+            var replaced = DatabaseTunnels.Replace(settings.Tunnels, loggers, skipped.Add);
+            var after = Describe(replaced);
+
+            var wasFailing = failing;
+            failing = false;
+            // review of #147 (round 2): what was published last is this calibrator's own list, read successfully - not
+            // another calibrator's failed sign-in (A, then B whose read failed with nothing to drop, then A again)
+            var publishedIsTheirs = published != null && published.Why != NetworkLoggerList.WhyLoadFailed
+                && string.Equals(published.Calibrator, email, StringComparison.OrdinalIgnoreCase);
+            if (sameCalibrator && before.SequenceEqual(after))
+            {
+                if (wasFailing) log(string.Format("Network loggers for {0} read again; unchanged.", email));
+                if (!publishedIsTheirs)
+                {
+                    // the tunnels are already theirs - keep them (and their links); the journal is told who is back
+                    changed = Publish(new NetworkLoggerList(++version, email, NetworkLoggerList.WhyCalibrator,
+                        NetworkLoggerList.EntriesOf(settings.Tunnels), skipped));
+                }
+                return true; // the usual refresh: nothing changed, keep the tunnels (and their links) as they are
+            }
+
+            settings.Tunnels = replaced;
+            loadedFor = email;
+
+            foreach (var msg in skipped) log("Network " + msg + ".");
+            log(string.Format("Network loggers for {0}: {1}", email, after.Count == 0 ? "none" : string.Join(", ", after)));
+
+            var dropped = before.Select(MabaIdOf).Except(after.Select(MabaIdOf)).ToList();
+            if (dropped.Count > 0)
+            {
+                log(string.Format(
+                    "No longer this calibrator's: {0}. An open link to them stays until it drops or the server restarts.",
+                    string.Join(", ", dropped)));
+            }
+
+            changed = Publish(new NetworkLoggerList(++version, email,
+                sameCalibrator && publishedIsTheirs ? NetworkLoggerList.WhyList : NetworkLoggerList.WhyCalibrator,
+                NetworkLoggerList.EntriesOf(replaced), skipped, dropped));
+            return true;
         }
 
         /// <summary>
@@ -109,34 +154,80 @@ namespace Maba.VCT.Core.Settings
         /// </summary>
         public bool Failed(VCTSettings settings, string email, string reason)
         {
+            NetworkLoggerList changed;
+            bool handled;
             lock (gate)
             {
-                if (closed) return false;
-                if (IsStale(email))
-                {
-                    log(string.Format("Ignored a failed network-logger read for {0} ({1}): {2} signed in meanwhile.", email, reason, currentEmail()));
-                    return false;
-                }
+                handled = FailedLocked(settings, email, reason, out changed);
+            }
+            Raise(changed);
+            return handled;
+        }
 
-                var current = Describe(settings.Tunnels);
-                var ownedByOther = current.Count > 0 && !string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
-                if (ownedByOther)
-                {
-                    settings.Tunnels = DatabaseTunnels.Replace(settings.Tunnels, null);
-                    log(string.Format(
-                        "Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
-                        email, reason, loadedFor, string.Join(", ", current.Select(MabaIdOf))));
-                    loadedFor = null;
-                }
-                else if (!failing)
+        private bool FailedLocked(VCTSettings settings, string email, string reason, out NetworkLoggerList changed)
+        {
+            changed = null;
+            if (closed) return false;
+            if (IsStale(email))
+            {
+                log(string.Format("Ignored a failed network-logger read for {0} ({1}): {2} signed in meanwhile.", email, reason, currentEmail()));
+                return false;
+            }
+
+            var current = Describe(settings.Tunnels);
+            var ownedByOther = current.Count > 0 && !string.Equals(loadedFor, email, StringComparison.OrdinalIgnoreCase);
+            if (ownedByOther)
+            {
+                settings.Tunnels = DatabaseTunnels.Replace(settings.Tunnels, null);
+                log(string.Format(
+                    "Could not read the network loggers for {0} ({1}). {2}'s network loggers are no longer dialled: {3}. Retrying on the next refresh.",
+                    email, reason, loadedFor, string.Join(", ", current.Select(MabaIdOf))));
+                loadedFor = null;
+                changed = Publish(new NetworkLoggerList(++version, email, NetworkLoggerList.WhyLoadFailed, null, null,
+                    current.Select(MabaIdOf), reason));
+            }
+            else
+            {
+                if (!failing)
                 {
                     log(string.Format(
                         "Could not read the network loggers for {0} ({1}); {2}. Retrying on the next refresh.",
                         email, reason, current.Count == 0 ? "none dialled" : "keeping " + string.Join(", ", current.Select(MabaIdOf))));
                 }
+                if (published == null || !string.Equals(published.Calibrator, email, StringComparison.OrdinalIgnoreCase))
+                {
+                    // review of #147: a sign-in (or the first load of the run) whose read failed with nothing to drop - the
+                    // journal must name the calibrator signed in now, and say their list could not be read. Once: the
+                    // next failures for the same calibrator find them named already.
+                    changed = Publish(new NetworkLoggerList(++version, email, NetworkLoggerList.WhyLoadFailed,
+                        NetworkLoggerList.EntriesOf(settings.Tunnels), null, null, reason));
+                }
+            }
 
-                failing = true;
-                return true;
+            failing = true;
+            return true;
+        }
+
+        /// <summary>MBA-1096: keeps <paramref name="list"/> as <see cref="Current"/>, to be raised once gate is left. Under gate.</summary>
+        private NetworkLoggerList Publish(NetworkLoggerList list)
+        {
+            published = list;
+            return list;
+        }
+
+        /// <summary>MBA-1096: raises <see cref="Changed"/> for <paramref name="list"/>, if any. Outside gate.</summary>
+        private void Raise(NetworkLoggerList list)
+        {
+            if (list == null) return;
+            var handler = Changed;
+            if (handler == null) return;
+            try
+            {
+                handler(list);
+            }
+            catch (Exception ex)
+            {
+                log("Recording the network-logger list failed: " + ex.Message);
             }
         }
 
@@ -149,7 +240,7 @@ namespace Maba.VCT.Core.Settings
         private static List<string> Describe(Tunnel[] tunnels)
         {
             return (tunnels ?? new Tunnel[0]).Where(DatabaseTunnels.IsFromDatabase)
-                .Select(t => t.Name.Substring(DatabaseTunnels.NamePrefix.Length) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)
+                .Select(t => DatabaseTunnels.MabaIdOf(t) + " " + t.TcpClientAddress + ":" + t.TcpClientPort)
                 .ToList();
         }
 

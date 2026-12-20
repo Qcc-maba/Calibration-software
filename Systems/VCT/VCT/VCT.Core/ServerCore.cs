@@ -1044,12 +1044,16 @@ namespace Maba.VCT.Core
                     Console.WriteLine("[Journal] " + message);
                     Libs.Trace.Tracer.Info("[Journal] STORAGE PROBLEM ({0}): {1}", kind, message);
                 };
+                // MBA-1096: the network loggers loaded before the journal started, so a session resumed now records them
+                journal.RecordNetworkLoggers(NetworkLoggers);
                 var reopened = journal.OpenLatest();
                 Libs.Trace.Tracer.Info(reopened != null
                     ? "[STARTUP] Session journal: continuing session {0} at seq {1} ({2})"
                     : "[STARTUP] Session journal: no open session ({2}); one starts with the first logger",
                     reopened, journal.LastSeq, root);
                 MainEventsBus.Journal = journal;
+                // MBA-1096: a list that changed while the journal was being opened (an older one is ignored)
+                journal.RecordNetworkLoggers(NetworkLoggers);
                 // MBA-1012 PR 5: each logger gets the session's setup back as it is identified
                 // (HardwareDeviceHost.ApplyJournalOnIdentification), before any browser connects.
                 // MBA-1012 PR 3: browsers that subscribe are fed from it.
@@ -1076,6 +1080,7 @@ namespace Maba.VCT.Core
         public async void Start(Settings.VCTSettings _Settings)
         {
             CurrentServerSettings = _Settings;
+            _stopping = false; // MBA-1096
             WebSocketAddress = Settings.VCTSettings.NormalizeWebSocketListenPrefix(_Settings?.WebSocketListenPrefix);
 
             Libs.Trace.Tracer.Info("========================================");
@@ -1422,6 +1427,8 @@ namespace Maba.VCT.Core
 
         public void Stop()
         {
+            _stopping = true; // MBA-1096: the links closed from here on are journaled as closed by the stop
+
             lock (_hardwareIdentificationLock)
             {
                 _hardwareIdentificationStartedUtc = null;
@@ -1881,11 +1888,17 @@ namespace Maba.VCT.Core
             {
                 tcp.Dispose();
                 var failures = _tcpConnectFailures.AddOrUpdate(key, 1, (_, n) => n + 1);
+                NetworkLinkFailed(t, failures, ex.Message); // MBA-1096
                 if (LogTcpConnectFailure(failures))
                     Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) not reachable ({3} in a row): {4} - retrying every {5} s",
                         phase, key, t.Name ?? "?", failures, ex.Message, CurrentServerSettings.RediscoverIntervalSeconds);
                 return false;
             }
+
+            // MBA-1096: journaled before the device takes the link, so a link that drops at once is journaled in order
+            int failedBefore;
+            _tcpConnectFailures.TryGetValue(key, out failedBefore);
+            NetworkLinkOpened(t, tcp, failedBefore);
 
             try
             {
@@ -1894,7 +1907,12 @@ namespace Maba.VCT.Core
             catch (Exception ex)
             {
                 // never leave a connected socket behind: an instrument that takes one SCPI client would stay blocked
+                tcp.Close("could not be added: " + ex.Message); // MBA-1096: the reason the journal's drop gives
                 tcp.Dispose();
+                // MBA-1096 (review of #147): the connect ended the run of failures and was journaled with its count, so
+                // the next connect does not repeat it, and the next failure starts a new run (and is journaled)
+                int counted;
+                _tcpConnectFailures.TryRemove(key, out counted);
                 Libs.Trace.Tracer.Info("[{0}] Network instrument {1} ({2}) connected, but could not be added - link closed: {3}",
                     phase, key, t.Name ?? "?", ex.Message);
                 return false;

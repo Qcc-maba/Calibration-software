@@ -23,6 +23,8 @@ namespace Maba.VCT.CommServer.Core
         private EventHandler<string> _onEmailChanged;
         // one per Start; Stop closes it, and a load still running after that changes nothing (NetworkLoggerLoads.Close)
         private VCT.Core.Settings.NetworkLoggerLoads _networkLoads;
+        // MBA-1096: hands each network-logger list to the VCT server's journal; removed by StopNetworkLoggers
+        private Action<VCT.Core.Settings.NetworkLoggerList> _onNetworkLoggersChanged;
 
         #endregion
 
@@ -120,6 +122,12 @@ namespace Maba.VCT.CommServer.Core
                         VCTServer.MainEventsBus.WebsocketDeviceConnnection += MainEventsBus_WebsocketDeviceConnnection;
                         VCTServer.MainEventsBus.AutoHandleNewDevices = true;
                         VCTServer.DeferHardwareIdentificationPackets = deferHardwareIdentificationUntilEnabled;
+                        // MBA-1096: the station journal records the network-logger list. Subscribed first, then the list
+                        // as it stands, so no change falls between; ServerCore ignores a list older than one it has.
+                        var server = VCTServer;
+                        _onNetworkLoggersChanged = server.NetworkLoggersChanged;
+                        loads.Changed += _onNetworkLoggersChanged;
+                        server.NetworkLoggersChanged(loads.Current);
                         VCTServer.Start(Settings4VCTServer);
 
                         VCT.Libs.Trace.Tracer.Info("-- VCT Started!");
@@ -275,6 +283,12 @@ namespace Maba.VCT.CommServer.Core
                 Maba.VCT.Common.CalibratorSession.EmailChanged -= _onEmailChanged;
                 _onEmailChanged = null;
             }
+
+            if (_networkLoads != null && _onNetworkLoggersChanged != null)
+            {
+                _networkLoads.Changed -= _onNetworkLoggersChanged;
+            }
+            _onNetworkLoggersChanged = null;
 
             _networkLoads?.Close();
             _networkLoads = null;

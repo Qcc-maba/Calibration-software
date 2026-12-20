@@ -90,6 +90,8 @@ namespace Maba.VCT.Core.Journal
 
         private SessionState _state;
         private string _sessionDir;
+        /// <summary>MBA-1096: this run's network loggers, written at the start of every session (under _lock).</summary>
+        private readonly NetworkLoggerRecord _network = new NetworkLoggerRecord();
         private FileStream _samples;
         private FileStream _events;
 
@@ -296,6 +298,7 @@ namespace Maba.VCT.Core.Journal
                 var carry = _carry;
                 _carry = null;
                 if (carry != null) WriteCarryLocked(carry);
+                WriteNetworkLoggersLocked("sessionStart");
                 return _state.SessionId;
             }
         }
@@ -361,6 +364,8 @@ namespace Maba.VCT.Core.Journal
             _resumeFailures = 0;
             _lastScanAt = LastScanTime(dir);
             WriteSnapshot();
+            // MBA-1096: this run's network loggers - the session's last record of them is from the run before
+            WriteNetworkLoggersLocked("resumed");
             return state.SessionId;
         }
 
@@ -581,7 +586,88 @@ namespace Maba.VCT.Core.Journal
             "SessionStarted", "SessionClosed", "LoggerBound", "ScanConfig", "ClockOffset", "CertificateLoaded",
             "ScanStarted", "ScanStopped", "StoredScansRecovered", "ChannelDisconnected", "ChannelRestored",
             "DataTimeout", "StorageWarning",
+            // MBA-1096
+            "NetworkLoggers", "NetworkLoggerConnected", "NetworkLoggerDropped", "NetworkLoggerUnreachable",
         };
+
+        /// <summary>
+        /// MBA-1096: the network loggers this station dials from the database changed (loaded at startup, at sign-in,
+        /// on the refresh timer). Kept for the sessions that open later, and written as <c>NetworkLoggers</c> now when
+        /// one is open. A list not newer than the one kept is ignored. Opens no session.
+        /// </summary>
+        public void RecordNetworkLoggers(Settings.NetworkLoggerList list)
+        {
+            lock (_lock)
+            {
+                if (!_network.SetList(list)) return;
+                if (_state != null) AppendEventLocked("NetworkLoggers", _network.ToJson(list.Why, includeChange: true));
+            }
+        }
+
+        /// <summary>
+        /// MBA-1096: a network link opened. <paramref name="afterFailures"/>: the failed attempts just before it. Kept
+        /// (a session that opens later lists it as connected), and written as <c>NetworkLoggerConnected</c> when a session
+        /// is open. Opens no session.
+        /// </summary>
+        public void RecordNetworkLinkOpened(NetworkLink link, int afterFailures)
+        {
+            if (link == null) return;
+            lock (_lock)
+            {
+                _network.Opened(link, _clock.Now);
+                if (_state == null) return;
+                var data = link.ToJson();
+                if (afterFailures > 0) data["afterFailures"] = afterFailures;
+                AppendEventLocked("NetworkLoggerConnected", data);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1096: a network link closed - it dropped, or VCT closed it (<paramref name="reason"/>). Written as
+        /// <c>NetworkLoggerDropped</c> with how long it was open, when a session is open. Opens no session.
+        /// </summary>
+        public void RecordNetworkLinkClosed(NetworkLink link, string reason)
+        {
+            if (link == null) return;
+            lock (_lock)
+            {
+                var openedAt = _network.Closed(link);
+                if (_state == null) return;
+                var data = link.ToJson();
+                data["reason"] = reason;
+                if (openedAt.HasValue) data["upSeconds"] = (long)Math.Max(0, (_clock.Now - openedAt.Value).TotalSeconds);
+                AppendEventLocked("NetworkLoggerDropped", data);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1096: a network link could not be opened. The caller writes it once per run of failures (the first one);
+        /// the <c>NetworkLoggerConnected</c> that ends the run says how many there were. Kept until the link opens, so a
+        /// session that opens meanwhile lists it (review of #147: at start-up no session is open yet). Opens no session.
+        /// </summary>
+        public void RecordNetworkLinkUnreachable(NetworkLink link, string error)
+        {
+            if (link == null) return;
+            lock (_lock)
+            {
+                if (!_network.Unreachable(link, error)) return; // a database logger no longer listed (review of #147, round 3)
+                if (_state == null) return;
+                var data = link.ToJson();
+                data["error"] = error;
+                AppendEventLocked("NetworkLoggerUnreachable", data);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1096: writes what this run knows of its network loggers at the start of a session (new or resumed), so the
+        /// list loaded and the links opened before it opened are in it. Nothing when nothing is known. Under _lock, with
+        /// the session open.
+        /// </summary>
+        private void WriteNetworkLoggersLocked(string why)
+        {
+            if (_state == null || _network.IsEmpty) return;
+            AppendEventLocked("NetworkLoggers", _network.ToJson(why, includeChange: false));
+        }
 
         /// <summary>
         /// MBA-1012 PR 5: one change the calibrator made in the browser (a logger setup, a removal, a

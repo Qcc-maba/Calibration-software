@@ -52,6 +52,16 @@ namespace Maba.VCT.Core.Settings
         }
 
         /// <summary>
+        /// MBA-1096: the MABA number of a database tunnel: its name without <see cref="NamePrefix"/>. A tunnel is
+        /// recognised by the object, not the name, so a name without the prefix is returned whole, and none as "".
+        /// </summary>
+        public static string MabaIdOf(Tunnel t)
+        {
+            var name = t?.Name ?? "";
+            return name.StartsWith(NamePrefix, StringComparison.Ordinal) ? name.Substring(NamePrefix.Length) : name;
+        }
+
+        /// <summary>
         /// Returns <paramref name="current"/> with its database tunnels replaced by one tunnel per logger in
         /// <paramref name="loggers"/> (MABA number, address). The tunnels from VCT.json are kept as they are, and a
         /// logger whose address one of them already dials is not added again. A logger with an address that is not

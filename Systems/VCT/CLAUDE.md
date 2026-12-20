@@ -481,6 +481,21 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
   `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
   twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83
   on 2026-11-26.
+- **The station journal records them (MBA-1096, Jira 39136).** `NetworkLoggerLoads.Changed` (raised after its
+  lock is left, so it can arrive out of order: receivers keep the highest `Version`) hands to
+  `ServerCore.NetworkLoggersChanged`, which keeps the newest and gives it to the journal: each changed list; a sign-in
+  whose load failed (once per calibrator); and an unchanged list when the last one raised was not this calibrator's own
+  successful list (they are back after a colleague's failed sign-in, or after their own failed load - raised as
+  `calibrator`, tunnels and links kept). A failed dial of a DB logger that left the list meanwhile is neither counted nor
+  journaled (`ServerCore.NetworkTunnelStillListed`, and the journal's record ignores it too). The journal keeps the list and the open links per run
+  (`Journal/NetworkLoggerRecord.cs`, under its lock) because the list loads before any session is open: each
+  session starts with a `NetworkLoggers` event (`why` `sessionStart` / `resumed`), and a change while one is open
+  is written at once (`calibrator` / `list` / `loadFailed`, with `leftList` and `skipped`). Links:
+  `NetworkLoggerConnected` (`afterFailures`), `NetworkLoggerDropped` (`upSeconds`, from `LayerClosed`; `reason` is
+  `server stopping`, else `TcpInstrumentCom.CloseReason` - the instrument closed it, read / send failed, could not be
+  added - else `closed by VCT`) and `NetworkLoggerUnreachable` (first failure of a run only; kept until the link opens
+  and listed at a session start as `unreachable` / `unreachableLinks`), each with `source` `db` (MABA no.) or `config`
+  (a `VCT.json` tunnel name). Never sent to browsers: the feed forwards browser events only.
 - **The Hydra III has never run over the network.** `Hydra3BLCore` has only been used on a local
   connection; its first network run is still to be captured into its `protocol.md`.
 - **A direct cable (no office network) needs nothing.** Every calibration station has a fixed address
