@@ -9,8 +9,11 @@
     The procedure existed on both servers without a file in git; this file starts from their
     definition of 2026-12-20 (identical on the STAGE copy and PROD), unchanged except that a row it
     inserts is stamped PointSource = 3, so the chamber screens and the chamber save leave it alone
-    (database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql). A restored row keeps
-    its source.
+    (database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PointSource.sql), and that its lookups
+    look at range rows only (review of PR #146): matched on NominalValue or name across every row of
+    the item, a sensors-table reading with nominal 200 stopped range 200 from being created, and the
+    restore branch un-deleted a soft-deleted reading or chamber point of that value. A range row is
+    PointSource 3, or, not classified yet, one of this procedure's shape (channel 0 at (0,0)).
 */
 CREATE OR ALTER PROCEDURE [dbo].[SaveCalibrationFilterValueV2]
     @LoggedInUserEmail  NVARCHAR(255),
@@ -43,6 +46,8 @@ BEGIN
         FROM dbo.MeasurmentPointsToOrderDetailsItems
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND (NominalValue = @MasterValue OR MeasurmentPointName = @PointName)
+          AND (PointSource = 3 OR (PointSource IS NULL AND ChannelNumber = 0
+               AND MeasurmentPointCoordX = 0 AND MeasurmentPointCoordY = 0))   -- MBA-1039: range rows only
           AND IsDeleted = 0
     )
     BEGIN
@@ -55,6 +60,8 @@ BEGIN
         FROM dbo.MeasurmentPointsToOrderDetailsItems
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND (NominalValue = @MasterValue OR MeasurmentPointName = @PointName)
+          AND (PointSource = 3 OR (PointSource IS NULL AND ChannelNumber = 0
+               AND MeasurmentPointCoordX = 0 AND MeasurmentPointCoordY = 0))   -- MBA-1039: range rows only
           AND IsDeleted = 1
     )
     BEGIN
@@ -67,6 +74,8 @@ BEGIN
             UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND (NominalValue = @MasterValue OR MeasurmentPointName = @PointName)
+          AND (PointSource = 3 OR (PointSource IS NULL AND ChannelNumber = 0
+               AND MeasurmentPointCoordX = 0 AND MeasurmentPointCoordY = 0))   -- MBA-1039: range rows only
           AND IsDeleted = 1;
         RETURN;
     END

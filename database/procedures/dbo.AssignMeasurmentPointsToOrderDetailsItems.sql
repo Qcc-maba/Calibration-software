@@ -343,6 +343,19 @@ WHERE pd.PairId IS NOT NULL
                      OR NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices AS md
                                     WHERE md.ID = partner.SensorMeasurementDeviceId)));
 
+/* MBA-1039 (review of PR #146): an app build from before MBA-1039 still sends the line's sensors-
+   table rows back in the chamber payload: no name, at (0,0), on a placeholder. Numbered below and
+   keyed by name, each would be inserted as a new chamber row. It is not a chamber point, so it is
+   skipped and reported like any other point this save does not keep. */
+DECLARE @SensorsTableRow NVARCHAR(200) = N'a sensors-table row (no name, at (0,0), channel 99 or NO_SENSOR), not a chamber point';
+UPDATE pd
+SET PairProblem = @SensorsTableRow
+FROM #parsedData AS pd
+WHERE pd.PairProblem IS NULL
+  AND LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, N''))) = N''
+  AND pd.MeasurmentPointCoordX = 0 AND pd.MeasurmentPointCoordY = 0
+  AND (pd.ChannelNumber = 99 OR pd.SensorMeasurementDeviceId IN (SELECT Id FROM @NoSensor));
+
 /* MBA-902: a point with no name draws an empty circle. Give it the next free T number for its
    order item, counting the names already stored and the named points in this same payload.
    MBA-800: an RH point is not numbered - it takes its temperature point's name just below. */
@@ -373,6 +386,7 @@ Blanks AS
     WHERE LTRIM(RTRIM(ISNULL(pd.MeasurmentPointName, ''))) = ''
       /* MBA-800. ISNULL: without it a row with no role compares unknown and is never numbered */
       AND NOT (ISNULL(pd.ValueRole, 0) = 2 AND pd.PairProblem IS NULL)
+      AND ISNULL(pd.PairProblem, N'') <> @SensorsTableRow   /* MBA-1039: skipped, not numbered */
 )
 UPDATE b
 SET MeasurmentPointName = 'T' + CAST(bs.MaxUsed + b.rn AS NVARCHAR(10))
@@ -478,7 +492,7 @@ LEFT JOIN #parsedData as pd
 	   AND pd.SensorMeasurementDeviceId = dest.SensorMeasurementDeviceId
 	   AND pd.ChannelNumber = dest.ChannelNumber
 	   /* MBA-1039: a placeholder point is kept only by the payload point of the same name */
-	   AND (pd.IsPlaceholder = 0 OR pd.PointKeyName = LTRIM(RTRIM(dest.MeasurmentPointName)))
+	   AND (pd.IsPlaceholder = 0 OR pd.PointKeyName = ISNULL(LTRIM(RTRIM(dest.MeasurmentPointName)), N''))
 WHERE dest.IsDeleted = 0 AND pd.SensorMeasurementDeviceId IS NULL
 AND dest.OrderDetailsItemId IN (SELECT OrderDetailsItemId FROM #parsedData)
 /* MBA-1039: only the chamber's own rows - see the header */
@@ -520,7 +534,7 @@ USING (
 		 AND dest.[IsDeleted] = 0
 		 /* MBA-1039: only the chamber's own rows, and a placeholder point by its name - see the header */
 		 AND ISNULL(dest.[PointSource], 1) = 1
-		 AND (source.[IsPlaceholder] = 0 OR source.[PointKeyName] = LTRIM(RTRIM(dest.[MeasurmentPointName])))
+		 AND (source.[IsPlaceholder] = 0 OR source.[PointKeyName] = ISNULL(LTRIM(RTRIM(dest.[MeasurmentPointName])), N''))
     WHEN MATCHED AND ( 
 	           COALESCE(dest.[MeasurmentPointName],'') <> COALESCE(source.[MeasurmentPointName],'')
 			OR COALESCE(dest.[MeasurmentPointCoordX],0) <> COALESCE(source.[MeasurmentPointCoordX],1)

@@ -21,7 +21,7 @@
     Neither the name nor the position marks a row reliably (review of PR #146 / app #312): the
     range dialog's rows are named, dbo.BackfillMeasurementPointNames names every blank row, and
     PROD holds 12 chamber T-points at (0,0) on real channels (2026-12-20). So the writer says.
-    Existing rows are classified once by database/data/Classify-MeasurementPointSource.sql.
+    Existing rows are classified once by dbo.ClassifyMeasurementPointSource (dry run by default).
 
     Written by the three procedures above on INSERT only: an update of a row by another screen
     (the sensors table re-saves every row of its line by id) keeps the row's source.
