@@ -26,17 +26,28 @@
 --      dbo.AssignCarToOrder adopts them onto the next car-day it creates.
 --   3. A device added to a car-day leaves the order's no-car set (its no-car rows are dropped),
 --      as dbo.AssignCarToOrder does when it adopts one: "on no car" means "not on a car yet".
+--      Both ways (PR #149 review): a no-car call ignores a listed device that is already live on
+--      one of the order's car-days, so it never sits on a car and on no car at the same time.
 --   4. A device unticked on a car-day is soft-deleted, also when that was its last day on the
 --      order. Unlike dbo.RemoveCarAssignment (which removes the whole car-day and so puts a
 --      device's last row back on no car), here the coordinator removed that device on purpose.
---   5. A car call needs a date, and the car must be on the order that day (a live CarsToOrder
---      row). Before, a car call for a day the car did not drive wrote a row no screen showed.
+--   5. A car call needs a date (51000). A car call for a date the car is NOT on the order (no
+--      live CarsToOrder row) writes nothing and returns without an error. Decision 2026-12-20
+--      (PR #149 review): until the app's per-day editor ships, the dialog sends ONE car for every
+--      date of a multi-day order, so a two-car order sends car A for a day only car B drives.
+--      Refusing it failed that call after the other days had saved; the old procedure wrote a
+--      row on a car-day that does not exist. Such a day keeps the equipment dbo.AssignCarToOrder
+--      copied when its car-day was created.
 --   6. An empty or NULL list means "nothing" for that car-day (or for no car). A list holding
---      anything but ids, commas and spaces, or an empty piece, is refused: every device not
---      listed is removed, so a garbled list must not get through.
+--      anything but ids, commas and spaces, an empty piece, or a piece that is not a positive
+--      INT ('0', a number too big for INT) is refused: every device not listed is removed, so a
+--      garbled list must not get through.
 --   7. Every ADDED device must exist and be 'Available' (the original rule). A device already
 --      live in the set being replaced is accepted whatever its status, so a day whose device
---      went out for calibration since can still be saved.
+--      went out for calibration since can still be saved. A device booked on another car the
+--      same day (any order) is NOT refused: double booking is shown as a warning, not blocked
+--      (MBA-1045: dbo.GetAllEquipment BookedOrderNumbers, the dialog's busy notice). Decision
+--      2026-12-20, PR #149 review.
 --   8. One writer at a time per order: the same sp_getapplock as dbo.AssignCarToOrder,
 --      dbo.RemoveCarAssignment and dbo.AssignCalibratorsToOrder (MBA-1046), so the dialog's
 --      parallel per-date calls, and a car move running at the same moment, cannot interleave.
@@ -51,8 +62,7 @@
 -- Same name and parameters as before, so the app's call does not change.
 --
 -- Output:      None (no result set).
--- Errors:      51000 bad list, car call with no date, car not on the order that day, or an added
---                    device missing / not Available;
+-- Errors:      51000 bad list, car call with no date, or an added device missing / not Available;
 --              51001 order number not found or cancelled;
 --              51046 another change to the order's assignments is still running (lock timeout).
 -- =============================================
@@ -103,10 +113,18 @@ BEGIN
     DROP TABLE IF EXISTS #Wanted;
     CREATE TABLE #Wanted (EquipmentId INT PRIMARY KEY);
 
+    /* Rule 6 (PR #149 review): the LIKE above lets through '0', a number too big for INT and, in
+       a non-binary collation, digits such as a superscript; each would be dropped silently and
+       so remove the device that was meant. */
+    IF @IdList <> N'' AND EXISTS (
+        SELECT 1 FROM dbo.ParseCSVToTable(@IdList) AS p
+        WHERE TRY_CAST(p.Value AS INT) IS NULL OR TRY_CAST(p.Value AS INT) <= 0)
+        THROW 51000, 'Equipment ids must be a comma-separated list of numbers.', 1;
+
     INSERT #Wanted (EquipmentId)
     SELECT DISTINCT TRY_CAST(p.Value AS INT)
     FROM dbo.ParseCSVToTable(@IdList) AS p
-    WHERE @IdList <> N'' AND TRY_CAST(p.Value AS INT) > 0;
+    WHERE @IdList <> N'';
 
     BEGIN TRY
         BEGIN TRAN;
@@ -118,11 +136,23 @@ BEGIN
         IF @OrderLockResult < 0
             THROW 51046, 'Another change to this order''s assignments is still running; try again.', 1;
 
-        /* Rule 5, read under the lock: a car move may be running. */
+        /* Rule 5, read under the lock: a car move may be running. Not a car-day: nothing to save. */
         IF @Car IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM [dbo].[CarsToOrder] AS c
             WHERE c.OrderWorkPlanId = @OrderWorkPlanId AND c.CarId = @Car AND c.AssignDate = @Date AND c.IsDeleted = 0)
-            THROW 51000, 'The car is not on this order on that date.', 1;
+        BEGIN
+            COMMIT;
+            RETURN;
+        END;
+
+        /* Rule 3, the no-car direction: a device already on one of the order's car-days is on a
+           car, so the no-car set does not take it (and drops a no-car row it may still have). */
+        IF @Car IS NULL
+            DELETE w
+            FROM #Wanted AS w
+            WHERE EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] AS md
+                          WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.MeasurementDeviceId = w.EquipmentId
+                            AND md.CarId IS NOT NULL AND md.IsDeleted = 0);
 
         /* The set being replaced: the car-day, or the order's no-car rows. */
         DROP TABLE IF EXISTS #Current;

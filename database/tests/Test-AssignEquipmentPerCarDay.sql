@@ -4,17 +4,20 @@
     Every save used to soft-delete the order's whole equipment set and re-insert the list on one
     car and date, so editing one day of a multi-day order wiped every other day. Now:
       - a car call is that car-day's exact set; other days and cars are untouched;
-      - the no-car call is the order's exact set of no-car devices, with no date;
+      - the no-car call is the order's exact set of no-car devices, with no date, and ignores a
+        device already on one of the order's car-days;
       - a device added to a car-day leaves the no-car set;
-      - a car call needs a date and a car that is on the order that day;
+      - a car call for a date the car is not on the order writes nothing and raises nothing;
       - an added device must be Available; one already in the set is kept whatever its status;
-      - a garbled list and an unknown order are refused;
+      - a car call with no date, a garbled list ('0', too big, empty piece) and an unknown order
+        are refused;
       - a new car-day still starts with the equipment of the order's earliest day
         (dbo.AssignCarToOrder; ticket criterion 1).
 
-    An active order with no live equipment or calibrator rows and no car on the test days, two
-    cars, three Available devices and one that is not, on 2030 dates, inside a transaction that
-    is rolled back. Not for PROD.
+    An active order with no live equipment, calibrator or car rows, two cars, three Available
+    devices and one that is not, on 2030 dates. Part 1 runs in one transaction that is rolled
+    back. Each refusal in part 2 runs in its own transaction with its own fixtures, because the
+    procedure's XACT_ABORT rolls back the harness transaction when it throws. Not for PROD.
     Anything other than 'PASS' in Result is a failure; 'SKIP' means no row fits the fixtures.
 */
 SET NOCOUNT ON;
@@ -82,10 +85,12 @@ DECLARE @StateSql NVARCHAR(MAX) = N'SELECT @s = ISNULL((SELECT STRING_AGG(x.r, N
         WHERE md.OrderWorkPlanId = @w AND md.IsDeleted = 0) AS x), N''-'')';
 DECLARE @StateParams NVARCHAR(300) = N'@s NVARCHAR(400) OUTPUT, @w INT, @a INT, @b INT, @c INT, @x INT, @c1 INT, @c2 INT, @d1 DATE, @d2 DATE, @d3 DATE, @d4 DATE';
 
-DECLARE @S NVARCHAR(400), @Err NVARCHAR(400), @ErrNo INT, @Keep INT, @KeepAfter INT, @Exp NVARCHAR(200);
-DECLARE @AB NVARCHAR(40) = CONCAT(@A, N',', @B), @Al NVARCHAR(20) = CAST(@A AS NVARCHAR(20)),
-        @Bl NVARCHAR(20) = CAST(@B AS NVARCHAR(20)), @Cl NVARCHAR(20) = CAST(@C AS NVARCHAR(20));
+DECLARE @S NVARCHAR(400), @Err NVARCHAR(400), @ErrNo INT, @Keep INT, @KeepAfter INT, @Exp NVARCHAR(200), @Before NVARCHAR(400);
+DECLARE @AB NVARCHAR(40) = CONCAT(@A, N',', @B), @AX NVARCHAR(40) = CONCAT(@A, N',', @X),
+        @Al NVARCHAR(20) = CAST(@A AS NVARCHAR(20)), @Bl NVARCHAR(20) = CAST(@B AS NVARCHAR(20)),
+        @Cl NVARCHAR(20) = CAST(@C AS NVARCHAR(20)), @Xl NVARCHAR(20) = CAST(@X AS NVARCHAR(20));
 
+/* ---------------------------------------------------------------- part 1: one transaction */
 BEGIN TRANSACTION;
 BEGIN TRY
     /* Car1 on D1 and D2, car2 on D2. */
@@ -119,12 +124,17 @@ BEGIN TRY
     SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1';
     INSERT @Out VALUES (N'3 an empty list clears that car-day only', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
-    /* 4: the no-car call is the no-car set, with no date, and leaves car-days alone. */
+    /* 4: the no-car call is the no-car set, with no date, and leaves car-days alone.
+          C is listed too, but C is on car1 D1: the no-car set does not take it. */
+    DECLARE @AC NVARCHAR(40) = CONCAT(@A, N',', @C);
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Al, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Al, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = 0;
     EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D2;A@nocar;B@1D1;B@1D2;C@1D1';
     INSERT @Out VALUES (N'4 no car (NULL or 0, any date): one dateless row, car-days untouched', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AC, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = NULL;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    INSERT @Out VALUES (N'4b the no-car call ignores a device already on a car-day', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
     /* 5: adding A to a car-day takes it off no car. */
     DECLARE @BCA NVARCHAR(40) = CONCAT(@B, N',', @C, N',', @A);
@@ -147,55 +157,22 @@ BEGIN TRY
     SET @Exp = N'A@1D1;A@1D2;B@1D1;B@1D2';
     INSERT @Out VALUES (N'7 a duplicate row on the car-day is dropped', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
-    /* 8: a device not Available: refused when added, kept when already on the day. */
-    DECLARE @AX NVARCHAR(40) = CONCAT(@A, N',', @X);
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY
-        EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AX, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    END TRY
-    BEGIN CATCH
-        SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE();
-    END CATCH;
-    INSERT @Out VALUES (N'8a adding a device that is not Available is refused', N'51000', CONCAT(@ErrNo, N' ', @Err), IIF(@ErrNo = 51000, N'PASS', N'FAIL'));
+    /* 8: a device that is not Available but already on the day is kept (B unticked). */
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted)
     VALUES (@Wp, @X, @D1, @Car1, 0);
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY
-        EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AX, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    END TRY
-    BEGIN CATCH
-        SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE();
-    END CATCH;
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AX, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
     EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;B@1D2;X@1D1';
-    INSERT @Out VALUES (N'8b one already on the day is kept (B unticked)', @Exp, CONCAT(@S, IIF(@ErrNo IS NULL, N'', CONCAT(N' err ', @ErrNo, N' ', @Err))),
-        IIF(@S = @Exp AND @ErrNo IS NULL, N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'8 a device already on the day is kept whatever its status', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
-    /* 9: refusals, and a refused call changes nothing. */
-    DECLARE @Before NVARCHAR(400) = @S;
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Bl, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = @Car1; END TRY
-    BEGIN CATCH SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE(); END CATCH;
-    INSERT @Out VALUES (N'9a a car with no date is refused', N'51000', CONCAT(@ErrNo, N' ', @Err), IIF(@ErrNo = 51000, N'PASS', N'FAIL'));
-
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Bl, @CheckDate = @D3, @LoggedInUserEmail = @Email, @CarId = @Car1; END TRY
-    BEGIN CATCH SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE(); END CATCH;
-    INSERT @Out VALUES (N'9b a car that is not on the order that day is refused', N'51000', CONCAT(@ErrNo, N' ', @Err), IIF(@ErrNo = 51000, N'PASS', N'FAIL'));
-
-    DECLARE @Garbled NVARCHAR(40) = CONCAT(@A, N',,', @B);
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Garbled, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1; END TRY
-    BEGIN CATCH SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE(); END CATCH;
-    INSERT @Out VALUES (N'9c a list with an empty piece is refused', N'51000', CONCAT(@ErrNo, N' ', @Err), IIF(@ErrNo = 51000, N'PASS', N'FAIL'));
-
-    SET @Err = NULL; SET @ErrNo = NULL;
-    BEGIN TRY EXEC dbo.AssignEquipmentToOrder @OrderID = N'NO-SUCH-ORD', @EquipmentIDs = @Bl, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1; END TRY
-    BEGIN CATCH SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE(); END CATCH;
-    INSERT @Out VALUES (N'9d an unknown order is refused', N'51001', CONCAT(@ErrNo, N' ', @Err), IIF(@ErrNo = 51001, N'PASS', N'FAIL'));
-
+    /* 9: a car that is not on the order that day: nothing written, no error (decision 2026-12-20). */
+    SET @Before = @S;
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Cl, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car2;
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Cl, @CheckDate = @D3, @LoggedInUserEmail = @Email, @CarId = @Car1;
     EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
-    INSERT @Out VALUES (N'9e the refused calls changed nothing', @Before, @S, IIF(@S = @Before, N'PASS', N'FAIL'));
+    INSERT @Out VALUES (N'9 a car not on the order that day: skipped, nothing written', @Before, @S, IIF(@S = @Before, N'PASS', N'FAIL'));
+    SET @ErrNo = @@TRANCOUNT;
+    INSERT @Out VALUES (N'9b the skip leaves the caller''s transaction open', N'1', CAST(@ErrNo AS NVARCHAR(10)), IIF(@ErrNo = 1, N'PASS', N'FAIL'));
 
     /* 10: ticket criterion 1 - a NEW car-day starts with the order's earliest day's equipment. */
     EXEC dbo.AssignCarToOrder @CarID = @Car1, @OrderNumber = @Order, @Date = @D4, @QuartersOfDay = N'0', @LoggedInUserEmail = @Email;
@@ -204,9 +181,47 @@ BEGIN TRY
     INSERT @Out VALUES (N'10 a new car-day copies the earliest day (AssignCarToOrder)', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 END TRY
 BEGIN CATCH
-    INSERT @Out VALUES (N'unexpected error', N'none', CONCAT(ERROR_NUMBER(), N' line ', ERROR_LINE(), N': ', ERROR_MESSAGE()), N'FAIL');
+    INSERT @Out VALUES (N'part 1 unexpected error', N'none', CONCAT(ERROR_NUMBER(), N' line ', ERROR_LINE(), N': ', ERROR_MESSAGE()), N'FAIL');
 END CATCH;
-
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+/* ---------------------------------------------------------------- part 2: refusals
+   Each in its own transaction with its own fixtures (car1 on D1 holding A), then the bad call.
+   A refusal rolls that transaction back (the procedure's XACT_ABORT), so nothing is read after
+   it; check 18 proves nothing was left behind. */
+DECLARE @Bad TABLE (Seq INT IDENTITY, Ord NVARCHAR(100), List NVARCHAR(60), CarId INT, Dt DATE, ErrNo INT, Label NVARCHAR(100));
+INSERT @Bad (Ord, List, CarId, Dt, ErrNo, Label) VALUES
+    (@Order,        @AX,                                @Car1, @D1,  51000, N'11 adding a device that is not Available is refused'),
+    (@Order,        @Bl,                                @Car1, NULL, 51000, N'12 a car call with no date is refused'),
+    (@Order,        CONCAT(@A, N',,', @B),              @Car1, @D1,  51000, N'13 a list with an empty piece is refused'),
+    (@Order,        CONCAT(@A, N',0'),                  @Car1, @D1,  51000, N'14 a 0 in the list is refused'),
+    (@Order,        CONCAT(@A, N',99999999999'),        @Car1, @D1,  51000, N'15 a number too big for INT is refused'),
+    (@Order,        CONCAT(@A, N',', NCHAR(178)),       @Car1, @D1,  51000, N'16 a superscript digit is refused'),
+    (N'NO-SUCH-ORD', @Bl,                               @Car1, @D1,  51001, N'17 an unknown order is refused');
+DECLARE @i INT = 1, @n INT = (SELECT COUNT(*) FROM @Bad), @BOrd NVARCHAR(100), @BList NVARCHAR(60), @BCar INT, @BDt DATE, @BErr INT, @Label NVARCHAR(100);
+WHILE @i <= @n
+BEGIN
+    SELECT @BOrd = Ord, @BList = List, @BCar = CarId, @BDt = Dt, @BErr = ErrNo, @Label = Label FROM @Bad WHERE Seq = @i;
+    SET @Err = NULL; SET @ErrNo = NULL;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        EXEC dbo.AssignCarToOrder @CarID = @Car1, @OrderNumber = @Order, @Date = @D1, @QuartersOfDay = N'0', @LoggedInUserEmail = @Email;
+        EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Al, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
+        EXEC dbo.AssignEquipmentToOrder @OrderID = @BOrd, @EquipmentIDs = @BList, @CheckDate = @BDt, @LoggedInUserEmail = @Email, @CarId = @BCar;
+    END TRY
+    BEGIN CATCH
+        SELECT @ErrNo = ERROR_NUMBER(), @Err = ERROR_MESSAGE();
+    END CATCH;
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    INSERT @Out VALUES (@Label, CAST(@BErr AS NVARCHAR(10)),
+        CONCAT(ISNULL(CAST(@ErrNo AS NVARCHAR(10)), N'no error'), N' ', LEFT(@Err, 80)),
+        IIF(@ErrNo = @BErr, N'PASS', N'FAIL'));
+    SET @i += 1;
+END;
+
+/* Nothing from parts 1 and 2 may survive. */
+EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+SET @n = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0);
+INSERT @Out VALUES (N'18 the test left nothing behind', N'- and 0 car-days', CONCAT(@S, N' and ', @n, N' car-days'), IIF(@S = N'-' AND @n = 0, N'PASS', N'FAIL'));
 
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
