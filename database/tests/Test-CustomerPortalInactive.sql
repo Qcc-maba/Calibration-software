@@ -35,6 +35,14 @@ CREATE TABLE #Chk (Status NVARCHAR(10), Reason NVARCHAR(20), CustomerId INT, Cus
 DROP TABLE IF EXISTS #Ver;
 CREATE TABLE #Ver (Status NVARCHAR(20), AttemptsLeft TINYINT, Email NVARCHAR(100), CustomerId INT,
                    CustomerContactId INT, CustomerContactName NVARCHAR(100), CustomerName NVARCHAR(200));
+/* Created once: a batch is compiled whole, and SQL Server refuses a second CREATE of the same
+   temp table in it. Each case empties them instead. #PhonebookFixture is read only by the sync and
+   refresh procedures (sections 8 and 9); every other procedure ignores it. */
+DROP TABLE IF EXISTS #PortalRevokeCandidates;
+CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
+DROP TABLE IF EXISTS #PhonebookFixture;
+CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
+                                INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
 
 DECLARE @CustA INT, @CustB INT, @CustAFromSource INT, @MabaSource TINYINT;
 
@@ -98,10 +106,10 @@ BEGIN TRANSACTION;
     INSERT INTO @Out VALUES (N'2a deactivated address', N'Inactive/NoActiveContact', @A,
                              IIF(@A = N'Inactive/NoActiveContact', N'PASS', N'FAIL'));
 
-    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
+    DELETE FROM #PortalRevokeCandidates;
     INSERT INTO #PortalRevokeCandidates VALUES (UPPER(@Email));   /* normalised by the procedure */
     EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Test', @Revoked = @Revoked OUTPUT;
-    DROP TABLE #PortalRevokeCandidates;
+    DELETE FROM #PortalRevokeCandidates;
     SET @A = CONVERT(NVARCHAR(60), @Revoked);
     INSERT INTO @Out VALUES (N'2b revocation recorded for a fully inactive address', N'1', @A,
                              IIF(@A = N'1', N'PASS', N'FAIL'));
@@ -137,10 +145,10 @@ BEGIN TRANSACTION;
     VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0),
            (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
 
-    CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
+    DELETE FROM #PortalRevokeCandidates;
     INSERT INTO #PortalRevokeCandidates VALUES (@Email);
     EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Test', @Revoked = @Revoked OUTPUT;
-    DROP TABLE #PortalRevokeCandidates;
+    DELETE FROM #PortalRevokeCandidates;
     SET @A = CONVERT(NVARCHAR(60), @Revoked);
     INSERT INTO @Out VALUES (N'3a one of two customers deactivated - no revocation', N'0', @A,
                              IIF(@A = N'0', N'PASS', N'FAIL'));
@@ -286,8 +294,7 @@ BEGIN TRANSACTION;
            (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1),
            (@CustA, N'MBA-1085 sync hand-made', @Email, NULL, NULL, SYSDATETIME(), 0, 0, 0, 1);
 
-    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
-                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
                                          (-10852, @CustAFromSource, @Email, N'Y');
 
@@ -303,12 +310,12 @@ BEGIN TRANSACTION;
     BEGIN CATCH
         SET @Err = ERROR_NUMBER();
     END CATCH
-    /* The refusal dooms the harness transaction under XACT_ABORT; reading is still allowed. */
+    /* The refusal dooms the harness transaction under XACT_ABORT: only reads are allowed until it is
+       rolled back - even a table-variable insert is refused. Read, roll back, then record. */
     SET @A = CONCAT(@Err, N' / ', (SELECT COUNT(*) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND IsActive = 0));
-    INSERT INTO @Out VALUES (N'8b sync over @MaxChanges is refused and writes nothing', N'51086 / 0', @A,
-                             IIF(@A = N'51086 / 0', N'PASS', N'FAIL'));
-    DROP TABLE #PhonebookFixture;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+INSERT INTO @Out VALUES (N'8b sync over @MaxChanges is refused and writes nothing', N'51086 / 0', @A,
+                         IIF(@A = N'51086 / 0', N'PASS', N'FAIL'));
 
 SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
 BEGIN TRANSACTION;
@@ -318,8 +325,7 @@ BEGIN TRANSACTION;
     VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
            (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1);
 
-    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
-                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
                                          (-10852, @CustAFromSource, @Email, N'Y');
 
@@ -332,7 +338,7 @@ BEGIN TRANSACTION;
                     (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email));
     INSERT INTO @Out VALUES (N'8c sync applies: deactivates, skips the deleted row, revokes', N'0 / deleted 1 / revoked 1', @A,
                              IIF(@A = N'0 / deleted 1 / revoked 1', N'PASS', N'FAIL'));
-    DROP TABLE #PhonebookFixture;
+    DELETE FROM #PhonebookFixture;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
@@ -351,8 +357,7 @@ BEGIN TRANSACTION;
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
     VALUES (@CustA, N'MBA-1085 refresh', @OldEmail, -10853, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
 
-    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
-                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture VALUES (-10853, @CustAFromSource, @Email, N'Y');
 
     DELETE FROM #Ref;
@@ -375,7 +380,7 @@ BEGIN TRANSACTION;
     SET @A = (SELECT Status FROM #Ref);
     INSERT INTO @Out VALUES (N'9b refresh skips Priority for a rate-limited address', N'RateLimited', @A,
                              IIF(@A = N'RateLimited', N'PASS', N'FAIL'));
-    DROP TABLE #PhonebookFixture;
+    DELETE FROM #PhonebookFixture;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
