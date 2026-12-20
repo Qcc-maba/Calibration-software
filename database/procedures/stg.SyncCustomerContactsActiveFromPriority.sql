@@ -46,6 +46,13 @@ GO
 
     Linked server: the Priority server comes from dbo.PriorityLinkedServer (MBA-1028), so STAGE
     reads priority-test and PROD reads live Priority with the same file.
+
+    Deleted contact rows (IsDeleted = 1) are left alone: they are nobody's portal identity.
+
+    TEST HOOK: when the caller has created #PhonebookFixture (PHONE INT, CUST INT, EMAIL
+    NVARCHAR(100), INACTIVE NVARCHAR(10)), its rows are read INSTEAD of Priority, so the logic can
+    be tested on a database with no Priority link (database/tests/Test-CustomerPortalInactive.sql).
+    Nothing in production creates that table.
 */
 CREATE OR ALTER PROCEDURE stg.SyncCustomerContactsActiveFromPriority
     @Apply      BIT = 0,
@@ -62,14 +69,23 @@ BEGIN
         INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL
     );
 
-    DECLARE @Oq NVARCHAR(MAX), @Sql NVARCHAR(MAX);
-    EXEC dbo.BuildPriorityOpenQuery @OpenQuery = @Oq OUTPUT, @RemoteQuery = N'
-        SELECT PHONE, CUST, INACTIVE = LTRIM(RTRIM(ISNULL(INACTIVE, '''')))
-        FROM amaba.dbo.PHONEBOOK
-        WHERE CUST > 0';
-    SET @Sql = N'SELECT PHONE, CUST, INACTIVE FROM ' + @Oq;
-    INSERT INTO #Raw (PHONE, CUST, INACTIVE)
-    EXEC sys.sp_executesql @Sql;
+    IF OBJECT_ID('tempdb..#PhonebookFixture') IS NOT NULL
+    BEGIN
+        /* Test hook (see header): the caller's rows stand in for Priority. */
+        INSERT INTO #Raw (PHONE, CUST, INACTIVE)
+        SELECT f.PHONE, f.CUST, f.INACTIVE FROM #PhonebookFixture AS f;
+    END
+    ELSE
+    BEGIN
+        DECLARE @Oq NVARCHAR(MAX), @Sql NVARCHAR(MAX);
+        EXEC dbo.BuildPriorityOpenQuery @OpenQuery = @Oq OUTPUT, @RemoteQuery = N'
+            SELECT PHONE, CUST, INACTIVE = LTRIM(RTRIM(ISNULL(INACTIVE, '''')))
+            FROM amaba.dbo.PHONEBOOK
+            WHERE CUST > 0';
+        SET @Sql = N'SELECT PHONE, CUST, INACTIVE FROM ' + @Oq;
+        INSERT INTO #Raw (PHONE, CUST, INACTIVE)
+        EXEC sys.sp_executesql @Sql;
+    END
 
     /* PHONE is PHONEBOOK's key (53,850 rows, 53,850 distinct on 2026-12-20). */
     SELECT DISTINCT
@@ -96,7 +112,8 @@ BEGIN
     INNER JOIN dbo.CustomerContacts AS cc
             ON cc.CustomerContactIdFromSource = p.PHONE
            AND cc.SourceId = c.SourceId
-    WHERE cc.IsActive <> p.IsActive;
+    WHERE cc.IsDeleted = 0   /* MBA-1085 review: deleted rows are nobody's identity and must not trip @MaxChanges */
+      AND cc.IsActive <> p.IsActive;
 
     DECLARE @Changes INT = (SELECT COUNT(*) FROM #Chg);
 

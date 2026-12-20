@@ -19,6 +19,10 @@
     dbo.CreateCustomerPortalOtp cannot be called through INSERT ... EXEC (it uses INSERT ... EXEC
     itself), so its cases are judged by what it wrote: a code row in dbo.CustomerPortalOtp or none.
     Its result set is returned to the client; ignore it.
+
+    Sections 8 and 9 test stg.SyncCustomerContactsActiveFromPriority and
+    dbo.RefreshCustomerContactActiveFromPriority through their #PhonebookFixture hook, which stands
+    in for Priority, so they run on a database with no Priority link too.
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;   /* the procedures set their own; the harness must survive their THROWs */
@@ -69,7 +73,7 @@ BEGIN TRANSACTION;
     SELECT @A = CONCAT(Status, N'/', Reason) FROM #Chk;
     INSERT INTO @Out VALUES (N'1b cookie from before MBA-1085 (no iat)', N'Inactive/NoIssueTime', @A,
                              IIF(@A = N'Inactive/NoIssueTime', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
    2. Deactivated: the session is refused, revocation is recorded, open codes die, and a
@@ -121,7 +125,7 @@ BEGIN TRANSACTION;
     SELECT @A = Status FROM #Chk;
     INSERT INTO @Out VALUES (N'2e reactivated - new sign-in after the revocation', N'Active', @A,
                              IIF(@A = N'Active', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
    3. Partly deactivated: still active on another customer, so nothing is revoked.
@@ -146,7 +150,7 @@ BEGIN TRANSACTION;
     SELECT @A = Status FROM #Chk;
     INSERT INTO @Out VALUES (N'3b one of two customers deactivated - session stays', N'Active', @A,
                              IIF(@A = N'Active', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
    4. Redeeming a code: refused once the address is inactive, accepted while it is active.
@@ -166,7 +170,7 @@ BEGIN TRANSACTION;
     SELECT @A = Status FROM #Ver;
     INSERT INTO @Out VALUES (N'4a right code, address deactivated', N'Inactive', @A,
                              IIF(@A = N'Inactive', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
@@ -181,7 +185,7 @@ BEGIN TRANSACTION;
     SELECT @A = Status FROM #Ver;
     INSERT INTO @Out VALUES (N'4b right code, address active', N'Verified', @A,
                              IIF(@A = N'Verified', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
    5. Requesting a code: none for an inactive address, one for an active address.
@@ -241,7 +245,7 @@ BEGIN TRANSACTION;
     SET @A = (SELECT CONVERT(NVARCHAR(60), IsInactive)
               FROM dbo.fnOrderApprovalContactInactive(NULL, N'nobody.mba1085@example.invalid'));
     INSERT INTO @Out VALUES (N'6e address that is no contact (typed by hand)', N'0', @A, IIF(@A = N'0', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 /* ---------------------------------------------------------------------------------------------
    7. The merge: an empty IsActive in staging (the hourly SSIS load) keeps the row's value.
@@ -266,6 +270,139 @@ BEGIN TRANSACTION;
     INSERT INTO @Out VALUES (N'7a staged with empty IsActive: name updated, flag kept',
                              N'MBA-1085 test renamed / IsActive=0', @A,
                              IIF(@A = N'MBA-1085 test renamed / IsActive=0', N'PASS', N'FAIL'));
-ROLLBACK TRANSACTION;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+/* ---------------------------------------------------------------------------------------------
+   8. The 5-minute sync, against #PhonebookFixture instead of Priority (MBA-1085 review).
+      Fixture contacts carry negative Priority ids, which no real PHONEBOOK row has.
+   --------------------------------------------------------------------------------------------- */
+DECLARE @Err INT;
+SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync hand-made', @Email, NULL, NULL, SYSDATETIME(), 0, 0, 0, 1);
+
+    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
+                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
+                                         (-10852, @CustAFromSource, @Email, N'Y');
+
+    EXEC stg.SyncCustomerContactsActiveFromPriority;   /* dry run */
+    SET @A = CONVERT(NVARCHAR(60), (SELECT COUNT(*) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND IsActive = 0));
+    INSERT INTO @Out VALUES (N'8a sync dry run writes nothing', N'0 inactive', CONCAT(@A, N' inactive'),
+                             IIF(@A = N'0', N'PASS', N'FAIL'));
+
+    SET @Err = 0;
+    BEGIN TRY
+        EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 0;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+    END CATCH
+    /* The refusal dooms the harness transaction under XACT_ABORT; reading is still allowed. */
+    SET @A = CONCAT(@Err, N' / ', (SELECT COUNT(*) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND IsActive = 0));
+    INSERT INTO @Out VALUES (N'8b sync over @MaxChanges is refused and writes nothing', N'51086 / 0', @A,
+                             IIF(@A = N'51086 / 0', N'PASS', N'FAIL'));
+    DROP TABLE #PhonebookFixture;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1);
+
+    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
+                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
+                                         (-10852, @CustAFromSource, @Email, N'Y');
+
+    EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 10;
+
+    SET @A = CONCAT((SELECT IsActive FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10851),
+                    N' / deleted ',
+                    (SELECT IsActive FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10852),
+                    N' / revoked ',
+                    (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email));
+    INSERT INTO @Out VALUES (N'8c sync applies: deactivates, skips the deleted row, revokes', N'0 / deleted 1 / revoked 1', @A,
+                             IIF(@A = N'0 / deleted 1 / revoked 1', N'PASS', N'FAIL'));
+    DROP TABLE #PhonebookFixture;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+/* ---------------------------------------------------------------------------------------------
+   9. The sign-in refresh (dbo.RefreshCustomerContactActiveFromPriority), against the fixture.
+   --------------------------------------------------------------------------------------------- */
+DROP TABLE IF EXISTS #Ref;
+CREATE TABLE #Ref (Status NVARCHAR(20), RowsUpdated INT, EmailsRevoked INT);
+DECLARE @OldEmail NVARCHAR(100);
+
+SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+SET @OldEmail = CONCAT(N'old.', @Email);
+BEGIN TRANSACTION;
+    /* Priority has moved contact -10853 to @Email and deactivated it; the mirror still holds the old address. */
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1085 refresh', @OldEmail, -10853, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+
+    CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
+                                    INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+    INSERT INTO #PhonebookFixture VALUES (-10853, @CustAFromSource, @Email, N'Y');
+
+    DELETE FROM #Ref;
+    INSERT INTO #Ref EXEC dbo.RefreshCustomerContactActiveFromPriority @Email = @Email;
+    SET @A = CONCAT((SELECT Status FROM #Ref), N' / old revoked ',
+                    (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @OldEmail),
+                    N' / new revoked ',
+                    (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email));
+    INSERT INTO @Out VALUES (N'9a refresh revokes the address on the row, not the one asked about',
+                             N'Refreshed / old revoked 1 / new revoked 0', @A,
+                             IIF(@A = N'Refreshed / old revoked 1 / new revoked 0', N'PASS', N'FAIL'));
+
+    /* Rate-limited address: Priority is not asked at all. */
+    INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, AttemptsLeft, CreatedAt, ExpiresAt)
+    SELECT @Email, 0x01, 5, SYSUTCDATETIME(), DATEADD(MINUTE, 10, SYSUTCDATETIME())
+    FROM (VALUES (1), (2), (3), (4), (5)) AS n (x);
+
+    DELETE FROM #Ref;
+    INSERT INTO #Ref EXEC dbo.RefreshCustomerContactActiveFromPriority @Email = @Email;
+    SET @A = (SELECT Status FROM #Ref);
+    INSERT INTO @Out VALUES (N'9b refresh skips Priority for a rate-limited address', N'RateLimited', @A,
+                             IIF(@A = N'RateLimited', N'PASS', N'FAIL'));
+    DROP TABLE #PhonebookFixture;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+/* ---------------------------------------------------------------------------------------------
+   10. Partly deactivated between code and redemption: the session goes to the active customer.
+   --------------------------------------------------------------------------------------------- */
+SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+SET @Hash = HASHBYTES('SHA2_256', 'mba-1085-partial');
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    SET @Id1 = SCOPE_IDENTITY();
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+
+    INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, CustomerId, CustomerContactId, AttemptsLeft, CreatedAt, ExpiresAt)
+    VALUES (@Email, @Hash, @CustA, @Id1, 5, SYSUTCDATETIME(), DATEADD(MINUTE, 10, SYSUTCDATETIME()));
+
+    UPDATE dbo.CustomerContacts SET IsActive = 0 WHERE CustomerContactId = @Id1 AND CustomerId = @CustA;
+
+    DELETE FROM #Ver;
+    INSERT INTO #Ver EXEC dbo.VerifyCustomerPortalOtp @Email = @Email, @CodeHash = @Hash;
+    SELECT @A = CONCAT(Status, N' / ', IIF(CustomerId = @CustB, N'active customer', N'deactivated customer')) FROM #Ver;
+    INSERT INTO @Out VALUES (N'10a code issued for a now-inactive contact, address active elsewhere',
+                             N'Verified / active customer', @A,
+                             IIF(@A = N'Verified / active customer', N'PASS', N'FAIL'));
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
 SELECT Seq, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

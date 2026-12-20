@@ -37,6 +37,13 @@ public sealed class CustomerPortalOptions
     public int OtpWindowSeconds { get; set; } = 900;
     public int SessionTtlSeconds { get; set; } = 12 * 60 * 60;
 
+    /// <summary>
+    /// MBA-1085: how long a code request waits for Priority to confirm the address is still active
+    /// (dbo.RefreshCustomerContactActiveFromPriority). Past it the request goes on with the mirror,
+    /// which the 5-minute sync keeps current. The linked server itself has no timeout short enough.
+    /// </summary>
+    public int PriorityCheckTimeoutSeconds { get; set; } = 3;
+
     /// <summary>Origins allowed to call the API with credentials, e.g. https://cal.qcc.co.il.</summary>
     public string[] AllowedOrigins { get; set; } = [];
 

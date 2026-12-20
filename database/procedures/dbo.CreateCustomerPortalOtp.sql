@@ -29,12 +29,12 @@ GO
 
     MBA-1085 - a contact deactivated in Priority cannot sign in, from the moment it is deactivated
     ---------------------------------------------------------------------------------------------
-    Priority is asked FIRST now, on every code request, not only when the mirror misses: the mirror
-    is kept in step every 5 minutes (stg.SyncCustomerContactsActiveFromPriority), and sign-in must
-    not wait for that. Whatever Priority says about this address's PHONEBOOK rows is written to
-    the matching mirror rows on the spot; an address left with no active row has its sessions
-    revoked (dbo.RevokeCustomerPortalAccess). If the linked server cannot be reached, the mirror
-    alone decides, as before. The extra lookup costs ~0.5 s per code request.
+    The mirror's flag is kept in step every 5 minutes (stg.SyncCustomerContactsActiveFromPriority),
+    and the portal API refreshes this one address from Priority just before calling here
+    (dbo.RefreshCustomerContactActiveFromPriority, under a short timeout of its own). This
+    procedure therefore asks Priority only when the mirror misses, as it always did - a slow or
+    hanging linked server must not hold up the sign-in of a customer the mirror already knows
+    (MBA-1085 review: the remote query timeout is 600 s).
 
     Only ACTIVE rows can become an identity, in the mirror and from Priority. A known address with
     nothing active left gets 'Inactive', which the portal shows as "You can no longer access your
@@ -73,53 +73,10 @@ BEGIN
             @IdentitySource    NVARCHAR(10),
             @PrioritySourceId  TINYINT;
 
-    /* ---------- 0. MBA-1085: what Priority says about this address right now ---------- */
+    /* Filled only when the mirror misses (step 2); also read by the 'Inactive' decision below. */
     CREATE TABLE #PriorityContacts
         (PHONE INT, CUST INT, NAME NVARCHAR(100) COLLATE DATABASE_DEFAULT, PHONENUM NVARCHAR(50) COLLATE DATABASE_DEFAULT,
          INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
-
-    DECLARE @PriorityReached BIT = 0;
-
-    BEGIN TRY
-        INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM, INACTIVE)
-        EXEC dbo.GetPriorityContactsByEmail @Email = @NormalizedEmail;
-
-        SET @PriorityReached = 1;
-    END TRY
-    BEGIN CATCH
-        /* linked server unreachable - the mirror alone decides */
-        DELETE FROM #PriorityContacts;
-    END CATCH
-
-    IF @PriorityReached = 1 AND EXISTS (SELECT 1 FROM #PriorityContacts)
-    BEGIN
-        /* Bring this address's mirror rows in line with Priority, matched as the contact sync
-           matches them (PHONE + the customer's source). The 5-minute sync would do the same. */
-        CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
-
-        BEGIN TRANSACTION;
-
-            UPDATE cc
-            SET cc.IsActive     = CASE WHEN p.INACTIVE = N'Y' THEN 0 ELSE 1 END,
-                cc.UpdatedDate  = GETDATE(),
-                cc.UpdateUserID = 0
-            FROM dbo.CustomerContacts AS cc
-            INNER JOIN dbo.Customers AS c
-                    ON c.CustomerId = cc.CustomerId
-            INNER JOIN #PriorityContacts AS p
-                    ON p.PHONE = cc.CustomerContactIdFromSource
-                   AND p.CUST  = c.CustomerIdFromSource
-                   AND cc.SourceId = c.SourceId
-            WHERE cc.IsActive <> CASE WHEN p.INACTIVE = N'Y' THEN 0 ELSE 1 END;
-
-            IF @@ROWCOUNT > 0
-            BEGIN
-                INSERT INTO #PortalRevokeCandidates (Email) VALUES (@NormalizedEmail);
-                EXEC dbo.RevokeCustomerPortalAccess @Reason = N'SignIn';
-            END
-
-        COMMIT TRANSACTION;
-    END
 
     /* ---------- 1. local mirror ---------- */
     /* MBA-943: this row becomes the SESSION - CustomerId and CustomerName are signed into the
@@ -156,7 +113,16 @@ BEGIN
     END
     ELSE
     BEGIN
-        /* ---------- 2. Priority fallback (already read in step 0) ---------- */
+        /* ---------- 2. Priority fallback ---------- */
+        BEGIN TRY
+            INSERT INTO #PriorityContacts (PHONE, CUST, NAME, PHONENUM, INACTIVE)
+            EXEC dbo.GetPriorityContactsByEmail @Email = @NormalizedEmail;
+        END TRY
+        BEGIN CATCH
+            /* linked server unreachable - fall through as "not a known contact" */
+            DELETE FROM #PriorityContacts;
+        END CATCH
+
         /* MBA-1085: only Priority rows that are not INACTIVE can become an identity. */
         SELECT TOP (1)
             @PriorityPhone    = p.PHONE,

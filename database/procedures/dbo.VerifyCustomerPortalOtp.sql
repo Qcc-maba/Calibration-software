@@ -15,7 +15,9 @@ GO
 
     MBA-1085: a right code is refused with 'Inactive' when the address no longer has an active
     contact row - deactivated in Priority between asking for the code and typing it in. The code
-    is spent, so it cannot be tried again after a reactivation.
+    is spent, so it cannot be tried again after a reactivation. When only the contact the code was
+    issued for has been deactivated and the address is still active on another customer, the
+    session is signed with that other, active identity instead.
 
     Result set (always exactly 1 row):
         Status        'Verified' | 'NotFound' | 'Expired' | 'TooManyAttempts' | 'Invalid' | 'Inactive'
@@ -112,6 +114,36 @@ BEGIN
                CAST(NULL AS INT) AS CustomerContactId, CAST(NULL AS NVARCHAR(100)) AS CustomerContactName,
                CAST(NULL AS NVARCHAR(200)) AS CustomerName;
         RETURN;
+    END
+
+    /* MBA-1085 review: the address is still active somewhere, but the code was issued for a
+       contact row that has since been deactivated (a partly deactivated user). The session must
+       not be signed with that customer, so re-resolve to the address's current active identity,
+       exactly as dbo.CreateCustomerPortalOtp step 1 resolves it: the primary customer
+       (dbo.GetPortalCustomerIds), lowest active contact id within it. */
+    IF NOT EXISTS (SELECT 1
+                   FROM dbo.CustomerContacts AS cc
+                   WHERE cc.CustomerContactId = @ContactId
+                     AND cc.IsDeleted = 0
+                     AND cc.IsActive = 1)
+    BEGIN
+        DECLARE @PrimaryCustomerId INT;
+
+        SELECT @PrimaryCustomerId = p.CustomerId
+        FROM dbo.GetPortalCustomerIds(@NormalizedEmail) AS p
+        WHERE p.IsPrimary = 1;
+
+        SELECT @ContactId = NULL, @CustomerId = NULL;
+
+        SELECT TOP (1)
+            @ContactId  = cc.CustomerContactId,
+            @CustomerId = cc.CustomerId
+        FROM dbo.CustomerContacts AS cc
+        WHERE cc.EmailNormalized = @NormalizedEmail
+          AND cc.IsDeleted = 0
+          AND cc.IsActive = 1
+          AND (@PrimaryCustomerId IS NULL OR cc.CustomerId = @PrimaryCustomerId)
+        ORDER BY cc.CustomerContactId ASC;
     END
 
     /* correct code — consume it, and only then hand back the identity */
