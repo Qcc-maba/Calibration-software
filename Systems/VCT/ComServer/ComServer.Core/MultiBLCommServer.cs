@@ -21,6 +21,8 @@ namespace Maba.VCT.CommServer.Core
         private System.Threading.Timer _networkLoggerRefresh;
         private int _networkLoggerRefreshRunning;
         private EventHandler<string> _onEmailChanged;
+        // MBA-1113: one sign-in reload at a time (see ReloadForSignIn)
+        private readonly object _signInReloadGate = new object();
         // one per Start; Stop closes it, and a load still running after that changes nothing (NetworkLoggerLoads.Close)
         private VCT.Core.Settings.NetworkLoggerLoads _networkLoads;
         // MBA-1096: hands each network-logger list to the VCT server's journal; removed by StopNetworkLoggers
@@ -74,22 +76,17 @@ namespace Maba.VCT.CommServer.Core
                 is why the reload says so out loud rather than implying a clean swap. */
             // kept in a field so Stop() can unsubscribe it: CalibratorSession is process-wide, and a service
             // stopped and started in the same process must not leave this instance reloading on every sign-in
+            /*  MBA-1113 (review of app #314): EmailChanged is raised on the WebSocket's receive thread, while the
+                web app's message is still being handled, and the reload opens two SQL connections one after the
+                other. With SQL slow or unreachable (15 s connect timeout each) that held the socket for up to
+                ~30 s: the page's journal Subscribe, GetEvents and any Start/Stop waited behind it and timed out.
+                The reload now runs on a pool thread; one at a time, so two quick sign-ins do not overlap. Each
+                reads CalibratorSession.Email when it runs, so the last one leaves the latest calibrator loaded.
+                The 30 s network-logger refresh already runs these loads off the receive thread. */
             _onEmailChanged = (sender, email) =>
             {
                 if (loads.IsClosed) return; // Stop() ran; a sign-in that raced it changes nothing
-                try
-                {
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
-                    CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read());
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done. BL modules already running keep "
-                        + "their cached channel set until the server is restarted.");
-                }
-                catch (Exception ex)
-                {
-                    // a failed reload must never take the server down
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
-                }
+                System.Threading.ThreadPool.QueueUserWorkItem(_ => ReloadForSignIn(loads, email));
             };
             Maba.VCT.Common.CalibratorSession.EmailChanged += _onEmailChanged;
             StartNetworkLoggerRefresh(loads);
@@ -241,6 +238,32 @@ namespace Maba.VCT.CommServer.Core
         /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
         /// One small query per interval; quiet unless the list changes.
         /// </summary>
+        /// <summary>
+        /// MBA-1113: re-reads the station configuration for a newly signed-in calibrator. Runs on a pool thread, never
+        /// on the WebSocket's receive thread (see Start), one at a time; it must never throw, since nothing on a pool
+        /// thread would catch it and an unhandled exception there ends the process.
+        /// </summary>
+        private void ReloadForSignIn(VCT.Core.Settings.NetworkLoggerLoads loads, string email)
+        {
+            lock (_signInReloadGate)
+            {
+                if (loads.IsClosed) return; // Stop() ran while this waited
+                try
+                {
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
+                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
+                    CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read());
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done. BL modules already running keep "
+                        + "their cached channel set until the server is restarted.");
+                }
+                catch (Exception ex)
+                {
+                    // a failed reload must never take the server down
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
+                }
+            }
+        }
+
         private void StartNetworkLoggerRefresh(VCT.Core.Settings.NetworkLoggerLoads loads)
         {
             var seconds = this.Settings4VCTServer?.RediscoverIntervalSeconds ?? 0;
