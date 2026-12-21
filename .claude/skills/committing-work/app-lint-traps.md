@@ -22,6 +22,10 @@ with `node:assert/strict` and never call `expect`.
 
 **Fix in a feature commit:** use `test()` instead of `it()`. One line, tests unchanged.
 
+**`test.each` is not recognised either** (MBA-1113): an `expect` inside `test.each([...])('...', (x) => ...)`
+fails the same way. Write one plain `test()` that maps the cases and compares the whole array, e.g.
+`expect(cases.map(fn)).toEqual([null, null])`, or one `test()` per case.
+
 **The real fix, which needs its own commit:** scope `playwright.configs['flat/recommended']` to
 `files: ['e2e/**/*.{ts,tsx}']` in `eslint.config.js`. Do not fold that into a feature commit — it
 changes linting for the whole repository.
@@ -30,7 +34,7 @@ changes linting for the whole repository.
 
 | Rule | What it wants |
 |---|---|
-| `jsdoc/require-param`, `require-returns` | a **description**, not just the tag. `eslint --fix` inserts the bare tag and then fails on the missing text |
+| `jsdoc/require-param`, `require-returns` | a **description**, not just the tag. `eslint --fix` inserts the bare tag and then fails on the missing text. It fires on any `/** … */` above a function, test helpers included; a plain `//` comment avoids it |
 | `unicorn/prefer-node-protocol` | `node:fs`, `node:path` |
 | `unicorn/prefer-number-properties` | `Number.parseInt`, not `parseInt` |
 | `unicorn/prefer-string-raw` | `String.raw` instead of escaping backslashes |
