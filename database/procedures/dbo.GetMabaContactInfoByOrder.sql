@@ -17,7 +17,9 @@
     (dbo.GetOrderApprovalDetails, MBA-888); this screen did not. PROD has 0 such rows today, but
     the first MBA-1085 sync is expected to mark ~9,000 inactive, and the card would then offer
     people who have left the customer.
-    The flags are ISNULL'd because the hourly SSIS merge can leave them empty.
+    Both flags are NOT NULL DEFAULT 0, but the hourly merge writes ISNULL(staging, 0) on every
+    matched row, so it can reset them to 0: a 0 here may mean "not known" rather than "no" (PROD
+    has 220 IsPrimary rows where Priority flags ~2,500). The ISNULLs below are harmless and stay.
 
     WHAT IS STILL TRUE OF THIS PROCEDURE
     ------------------------------------
