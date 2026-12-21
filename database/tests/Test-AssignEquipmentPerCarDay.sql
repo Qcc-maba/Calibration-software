@@ -14,7 +14,7 @@
       - a new car-day still starts with the equipment of the order's earliest day
         (dbo.AssignCarToOrder; ticket criterion 1).
 
-    An active order with no live equipment, calibrator or car rows, two cars, three Available
+    An active order with no live equipment, calibrator or car rows, two cars, four Available
     devices and one that is not, on 2030 dates. Part 1 runs in one transaction that is rolled
     back. Each refusal in part 2 runs in its own transaction with its own fixtures, because the
     procedure's XACT_ABORT rolls back the harness transaction when it throws. Not for PROD.
@@ -28,7 +28,7 @@ IF DB_NAME() = N'CalibratorProd'
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(120), Expected NVARCHAR(200), Actual NVARCHAR(400), Result NVARCHAR(20));
 
-DECLARE @Wp INT, @Order NCHAR(12), @Car1 INT, @Car2 INT, @A INT, @B INT, @C INT, @X INT, @Email NVARCHAR(100);
+DECLARE @Wp INT, @Order NCHAR(12), @Car1 INT, @Car2 INT, @A INT, @B INT, @C INT, @E INT, @X INT, @Email NVARCHAR(100);
 DECLARE @D1 DATE = '2030-09-02', @D2 DATE = '2030-09-03', @D3 DATE = '2030-09-04', @D4 DATE = '2030-09-05';
 
 SELECT TOP 1 @Wp = wp.OrderWorkPlanId, @Order = wp.OrderNumber
@@ -50,7 +50,7 @@ ORDER BY c.CarId;
 /* Devices by status name: status ids differ between STAGE and PROD. */
 DECLARE @Avail TABLE (Seq INT IDENTITY, Id INT);
 INSERT @Avail (Id)
-SELECT TOP 3 md.ID FROM dbo.MeasurementDevices AS md
+SELECT TOP 4 md.ID FROM dbo.MeasurementDevices AS md
 JOIN dbo.Statuses AS s ON s.StatusId = md.MeasurementDeviceStatusId AND s.StatusDescriptionENG = N'Available'
 WHERE md.IsDeleted = 0
   AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS x WHERE x.MeasurementDeviceId = md.ID AND x.AssigmentDate BETWEEN @D1 AND @D4 AND x.IsDeleted = 0)
@@ -58,6 +58,7 @@ ORDER BY md.ID;
 SELECT @A = Id FROM @Avail WHERE Seq = 1;
 SELECT @B = Id FROM @Avail WHERE Seq = 2;
 SELECT @C = Id FROM @Avail WHERE Seq = 3;
+SELECT @E = Id FROM @Avail WHERE Seq = 4;
 
 SELECT TOP 1 @X = md.ID FROM dbo.MeasurementDevices AS md
 JOIN dbo.Statuses AS s ON s.StatusId = md.MeasurementDeviceStatusId AND s.StatusDescriptionENG <> N'Available'
@@ -68,27 +69,28 @@ SELECT TOP 1 @Email = u.Email FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilte
 WHERE u.IsActive = 1 AND u.ID > 0 AND u.Email LIKE N'%@%' AND f.UserId = u.ID
 ORDER BY u.ID;
 
-IF @Wp IS NULL OR @Car2 IS NULL OR @C IS NULL OR @X IS NULL OR @Email IS NULL
+IF @Wp IS NULL OR @Car2 IS NULL OR @E IS NULL OR @X IS NULL OR @Email IS NULL
 BEGIN
-    INSERT @Out VALUES (N'fixtures', N'an empty order, two cars, three Available devices, one not, a user', N'missing', N'SKIP');
+    INSERT @Out VALUES (N'fixtures', N'an empty order, two cars, four Available devices, one not, a user', N'missing', N'SKIP');
     SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
     RETURN;
 END;
 
 /* The order's live equipment as "A@1D1;B@nocar", sorted; '-' when none. */
 DECLARE @StateSql NVARCHAR(MAX) = N'SELECT @s = ISNULL((SELECT STRING_AGG(x.r, N'';'') WITHIN GROUP (ORDER BY x.r) FROM (
-        SELECT CONCAT(CASE md.MeasurementDeviceId WHEN @a THEN N''A'' WHEN @b THEN N''B'' WHEN @c THEN N''C'' WHEN @x THEN N''X'' ELSE N''?'' END, N''@'',
+        SELECT CONCAT(CASE md.MeasurementDeviceId WHEN @a THEN N''A'' WHEN @b THEN N''B'' WHEN @c THEN N''C'' WHEN @e THEN N''E'' WHEN @x THEN N''X'' ELSE N''?'' END, N''@'',
                CASE WHEN md.CarId IS NULL THEN CONCAT(N''nocar'', IIF(md.AssigmentDate IS NULL, N'''', N''+date''))
                     ELSE CONCAT(CASE md.CarId WHEN @c1 THEN N''1'' WHEN @c2 THEN N''2'' ELSE N''?'' END,
                                 CASE md.AssigmentDate WHEN @d1 THEN N''D1'' WHEN @d2 THEN N''D2'' WHEN @d3 THEN N''D3'' WHEN @d4 THEN N''D4'' ELSE N''D?'' END) END) AS r
         FROM dbo.MeasurementDevicesToOrderHeaders AS md
         WHERE md.OrderWorkPlanId = @w AND md.IsDeleted = 0) AS x), N''-'')';
-DECLARE @StateParams NVARCHAR(300) = N'@s NVARCHAR(400) OUTPUT, @w INT, @a INT, @b INT, @c INT, @x INT, @c1 INT, @c2 INT, @d1 DATE, @d2 DATE, @d3 DATE, @d4 DATE';
+DECLARE @StateParams NVARCHAR(300) = N'@s NVARCHAR(400) OUTPUT, @w INT, @a INT, @b INT, @c INT, @e INT, @x INT, @c1 INT, @c2 INT, @d1 DATE, @d2 DATE, @d3 DATE, @d4 DATE';
 
 DECLARE @S NVARCHAR(400), @Err NVARCHAR(400), @ErrNo INT, @Keep INT, @KeepAfter INT, @Exp NVARCHAR(200), @Before NVARCHAR(400);
 DECLARE @AB NVARCHAR(40) = CONCAT(@A, N',', @B), @AX NVARCHAR(40) = CONCAT(@A, N',', @X),
         @Al NVARCHAR(20) = CAST(@A AS NVARCHAR(20)), @Bl NVARCHAR(20) = CAST(@B AS NVARCHAR(20)),
-        @Cl NVARCHAR(20) = CAST(@C AS NVARCHAR(20)), @Xl NVARCHAR(20) = CAST(@X AS NVARCHAR(20));
+        @Cl NVARCHAR(20) = CAST(@C AS NVARCHAR(20)), @Xl NVARCHAR(20) = CAST(@X AS NVARCHAR(20)),
+        @El NVARCHAR(20) = CAST(@E AS NVARCHAR(20));
 
 /* ---------------------------------------------------------------- part 1: one transaction */
 BEGIN TRANSACTION;
@@ -102,7 +104,7 @@ BEGIN TRY
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AB, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AB, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = @Car1;
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Cl, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = @Car2;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;B@1D1;B@1D2;C@2D2';
     INSERT @Out VALUES (N'1 each day keeps its own save (the old proc kept only the last)', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
@@ -111,7 +113,7 @@ BEGIN TRY
     WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @B AND CarId = @Car1 AND AssigmentDate = @D1 AND IsDeleted = 0;
     DECLARE @BC NVARCHAR(40) = CONCAT(@B, N',', @C);
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @BC, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1;C@2D2';
     INSERT @Out VALUES (N'2 editing D1 leaves D2 and the other car alone', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
     SELECT @KeepAfter = MeasurementDevicesToOrderHeadersId FROM dbo.MeasurementDevicesToOrderHeaders
@@ -120,32 +122,53 @@ BEGIN TRY
 
     /* 3: an empty list empties that car-day only. */
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = N'', @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = @Car2;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1';
     INSERT @Out VALUES (N'3 an empty list clears that car-day only', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
-    /* 4: the no-car call is the no-car set, with no date, and leaves car-days alone.
-          C is listed too, but C is on car1 D1: the no-car set does not take it. */
-    DECLARE @AC NVARCHAR(40) = CONCAT(@A, N',', @C);
-    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Al, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
-    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Al, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = 0;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
-    SET @Exp = N'A@1D2;A@nocar;B@1D1;B@1D2;C@1D1';
+    /* 4: the no-car call is the no-car set, with no date, and leaves car-days alone. E is on
+          none of the order's car-days (A, B and C all are by now), so the no-car set takes it. */
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @El, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @El, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = 0;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1;E@nocar';
     INSERT @Out VALUES (N'4 no car (NULL or 0, any date): one dateless row, car-days untouched', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
-    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AC, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = NULL;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+
+    /* 4b: C is listed too, but C is on car1 D1: the no-car set does not take it. */
+    DECLARE @EC NVARCHAR(40) = CONCAT(@E, N',', @C);
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @EC, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = NULL;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     INSERT @Out VALUES (N'4b the no-car call ignores a device already on a car-day', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
-    /* 5: adding A to a car-day takes it off no car. */
-    DECLARE @BCA NVARCHAR(40) = CONCAT(@B, N',', @C, N',', @A);
-    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @BCA, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
-    SET @Exp = N'A@1D1;A@1D2;B@1D1;B@1D2;C@1D1';
+    /* 4c: A has a stray no-car row next to its car-day row; a no-car call listing A drops it. */
+    INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted)
+    VALUES (@Wp, @A, NULL, NULL, 0);
+    DECLARE @AE NVARCHAR(40) = CONCAT(@A, N',', @E);
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AE, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = NULL;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    INSERT @Out VALUES (N'4c a device on a car-day loses a stray no-car row', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
+
+    /* 4d: a row on a car-day that no longer exists (car2 is not on the order on D3) does not
+           count as "on a car": E stays in the no-car set. */
+    INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted)
+    VALUES (@Wp, @E, @D3, @Car2, 0);
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @El, @CheckDate = NULL, @LoggedInUserEmail = @Email, @CarId = NULL;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1;E@2D3;E@nocar';
+    INSERT @Out VALUES (N'4d a row on a removed car-day does not keep a device off no car', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
+    UPDATE dbo.MeasurementDevicesToOrderHeaders SET IsDeleted = 1
+    WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @E AND CarId = @Car2 AND AssigmentDate = @D3;
+
+    /* 5: adding E to a car-day takes it off no car. */
+    DECLARE @BCE NVARCHAR(40) = CONCAT(@B, N',', @C, N',', @E);
+    EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @BCE, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    SET @Exp = N'A@1D2;B@1D1;B@1D2;C@1D1;E@1D1';
     INSERT @Out VALUES (N'5 a device added to a car-day leaves the no-car set', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
     /* 6: unticking a device's LAST day removes it from the order (not back to no car). */
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AB, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;B@1D1;B@1D2';
     INSERT @Out VALUES (N'6 a device unticked on its last day leaves the order', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
@@ -153,7 +176,7 @@ BEGIN TRY
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted)
     VALUES (@Wp, @A, @D2, @Car1, 0);
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AB, @CheckDate = @D2, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;B@1D1;B@1D2';
     INSERT @Out VALUES (N'7 a duplicate row on the car-day is dropped', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
@@ -161,7 +184,7 @@ BEGIN TRY
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted)
     VALUES (@Wp, @X, @D1, @Car1, 0);
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @AX, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;B@1D2;X@1D1';
     INSERT @Out VALUES (N'8 a device already on the day is kept whatever its status', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 
@@ -169,14 +192,14 @@ BEGIN TRY
     SET @Before = @S;
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Cl, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = @Car2;
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @Cl, @CheckDate = @D3, @LoggedInUserEmail = @Email, @CarId = @Car1;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     INSERT @Out VALUES (N'9 a car not on the order that day: skipped, nothing written', @Before, @S, IIF(@S = @Before, N'PASS', N'FAIL'));
     SET @ErrNo = @@TRANCOUNT;
     INSERT @Out VALUES (N'9b the skip leaves the caller''s transaction open', N'1', CAST(@ErrNo AS NVARCHAR(10)), IIF(@ErrNo = 1, N'PASS', N'FAIL'));
 
     /* 10: ticket criterion 1 - a NEW car-day starts with the order's earliest day's equipment. */
     EXEC dbo.AssignCarToOrder @CarID = @Car1, @OrderNumber = @Order, @Date = @D4, @QuartersOfDay = N'0', @LoggedInUserEmail = @Email;
-    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+    EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
     SET @Exp = N'A@1D1;A@1D2;A@1D4;B@1D2;X@1D1;X@1D4';
     INSERT @Out VALUES (N'10 a new car-day copies the earliest day (AssignCarToOrder)', @Exp, @S, IIF(@S = @Exp, N'PASS', N'FAIL'));
 END TRY
@@ -220,7 +243,7 @@ BEGIN
 END;
 
 /* Nothing from parts 1 and 2 may survive. */
-EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
+EXEC sys.sp_executesql @StateSql, @StateParams, @s = @S OUTPUT, @w = @Wp, @a = @A, @b = @B, @c = @C, @e = @E, @x = @X, @c1 = @Car1, @c2 = @Car2, @d1 = @D1, @d2 = @D2, @d3 = @D3, @d4 = @D4;
 SET @n = (SELECT COUNT(*) FROM dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0);
 INSERT @Out VALUES (N'18 the test left nothing behind', N'- and 0 car-days', CONCAT(@S, N' and ', @n, N' car-days'), IIF(@S = N'-' AND @n = 0, N'PASS', N'FAIL'));
 

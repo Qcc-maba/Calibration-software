@@ -63,7 +63,7 @@
 --
 -- Output:      None (no result set).
 -- Errors:      51000 bad list, car call with no date, or an added device missing / not Available;
---              51001 order number not found or cancelled;
+--              51001 order number not found (a cancelled order still saves, as before);
 --              51046 another change to the order's assignments is still running (lock timeout).
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[AssignEquipmentToOrder]
@@ -103,12 +103,15 @@ BEGIN
         THROW 51000, 'A date is required when saving the equipment of a car.', 1;
 
     DECLARE @OrderWorkPlanId INT;
-    SELECT @OrderWorkPlanId = wp.OrderWorkPlanId
+    /* Same lookup as before MBA-1111: a cancelled order still saves (PR #149 review round 2).
+       OrderNumber is unique on STAGE and PROD (2026-12-21); the live row wins if that changes. */
+    SELECT TOP (1) @OrderWorkPlanId = wp.OrderWorkPlanId
     FROM [dbo].[OrderWorkPlans] AS wp
-    WHERE wp.OrderNumber = @OrderID AND wp.IsCancelled = 0;
+    WHERE wp.OrderNumber = @OrderID
+    ORDER BY wp.IsCancelled, wp.OrderWorkPlanId DESC;
 
     IF @OrderWorkPlanId IS NULL
-        THROW 51001, 'Order number was not found or is cancelled.', 1;
+        THROW 51001, 'Order number was not found.', 1;
 
     DROP TABLE IF EXISTS #Wanted;
     CREATE TABLE #Wanted (EquipmentId INT PRIMARY KEY);
@@ -146,13 +149,18 @@ BEGIN
         END;
 
         /* Rule 3, the no-car direction: a device already on one of the order's car-days is on a
-           car, so the no-car set does not take it (and drops a no-car row it may still have). */
+           car, so the no-car set does not take it (and drops a no-car row it may still have).
+           Only a car-day that still exists counts (PR #149 review round 2): a row left on a
+           removed car-day (STAGE had 6 on 2026-12-20) must not keep the device off no car. */
         IF @Car IS NULL
             DELETE w
             FROM #Wanted AS w
             WHERE EXISTS (SELECT 1 FROM [dbo].[MeasurementDevicesToOrderHeaders] AS md
+                          JOIN [dbo].[CarsToOrder] AS c
+                            ON c.OrderWorkPlanId = md.OrderWorkPlanId AND c.CarId = md.CarId
+                           AND c.AssignDate = md.AssigmentDate AND c.IsDeleted = 0
                           WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.MeasurementDeviceId = w.EquipmentId
-                            AND md.CarId IS NOT NULL AND md.IsDeleted = 0);
+                            AND md.IsDeleted = 0);
 
         /* The set being replaced: the car-day, or the order's no-car rows. */
         DROP TABLE IF EXISTS #Current;
