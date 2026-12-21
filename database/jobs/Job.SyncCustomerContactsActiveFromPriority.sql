@@ -53,7 +53,7 @@ IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = @JobName)
 EXEC msdb.dbo.sp_add_job
      @job_name    = @JobName,
      @enabled     = 1,
-     @description = N'MBA-1085. Copies Priority PHONEBOOK.INACTIVE onto CustomerContacts.IsActive and revokes the portal sessions of contacts left with no active row. Read-only against Priority.',
+     @description = N'MBA-1085. Copies Priority PHONEBOOK.INACTIVE onto CustomerContacts.IsActive and revokes the portal sessions of contacts left with no active row. MBA-1115: also copies ORDFLAG onto IsPrimary and MBA_NOTMAIL onto DoNotMail. Read-only against Priority.',
      @owner_login_name = N'sa',
      @job_id      = @JobId OUTPUT;
 
