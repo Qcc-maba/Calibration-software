@@ -3,7 +3,7 @@ GO
 SET QUOTED_IDENTIFIER ON;
 GO
 /*
-    stg.MergeCustomersContactsData                                            MBA-922, MBA-1085
+    stg.MergeCustomersContactsData                                  MBA-922, MBA-1085, MBA-1115
     ---------------------------------------------------------------------------------------------
     Carries IsPrimary, DoNotMail and IsActive through from staging, and fixes the match test.
     IsActive is Priority's INACTIVE flag inverted: the row is kept and updated like any other,
@@ -26,6 +26,19 @@ GO
     When this merge does deactivate a row (the full loader ran) or moves an e-mail off a row
     (Priority changed the contact's address), the old address is handed to
     dbo.RevokeCustomerPortalAccess, which revokes its portal sessions if nothing active is left.
+
+    MBA-1115 - the same for IsPrimary and DoNotMail
+    ---------------------------------------------------------------------------------------------
+    The two flags were still read as ISNULL(staging, 0), so every hourly SSIS run reset them to 0
+    on the contacts it carries. Measured 2026-12-21 against Priority's PHONEBOOK:
+        PROD   2,511 ORDFLAG contacts with IsPrimary = 0 (only 220 IsPrimary rows in all);
+               49 MBA_NOTMAIL contacts with DoNotMail = 0, all live and active - people who asked
+               not to be mailed, whom dbo.GetOrderApprovalDetails could pick as the recipient.
+        STAGE  2,510 and 49.
+    Now an empty flag keeps the row's value, and only a staged 0/1 (the MBA-922 full loader)
+    changes it; a new row with an empty flag is still inserted as 0. The damage already done is
+    repaired once by database/data/Reload-CustomerContactsPrimaryDoNotMail.sql, and from then on
+    stg.SyncCustomerContactsActiveFromPriority keeps both flags in step every 5 minutes.
 */
 CREATE OR ALTER PROCEDURE [stg].[MergeCustomersContactsData]
 -- =============================================
@@ -63,8 +76,10 @@ BEGIN
 			,cc.[CustomerContactIdFromSource]
 			,ss.SourceId as [SourceId]
 			,0 [UpdateUserID]
-			,ISNULL(cc.[IsPrimary],0) as [IsPrimary]
-			,ISNULL(cc.[DoNotMail],0) as [DoNotMail]
+			/* MBA-1115: NULL on purpose, like IsActive below. The hourly SSIS load does not carry
+			   either flag; NULL keeps the row's current value instead of resetting it to 0. */
+			,cc.[IsPrimary] as [IsPrimary]
+			,cc.[DoNotMail] as [DoNotMail]
 			/* Priority's INACTIVE. A contact who has left stays in both systems and keeps this
 			   flag; the portal simply will not resolve a visitor to them.
 			   MBA-1085: left NULL here on purpose. The hourly SSIS load does not carry the flag,
@@ -85,8 +100,8 @@ BEGIN
 			 OR ISNULL(dest.[CustomerContactPhone],N'')                 <> ISNULL(source.[CustomerContactPhone],N'')
 			 OR ISNULL(dest.[CustomerContactAdditionalPhoneNumber],N'') <> ISNULL(source.[CustomerContactAdditionalPhoneNumber],N'')
 			 OR ISNULL(dest.[CustomerContactEmail],N'')                 <> ISNULL(source.[CustomerContactEmail],N'')
-			 OR ISNULL(dest.[IsPrimary],0)                              <> source.[IsPrimary]
-			 OR ISNULL(dest.[DoNotMail],0)                              <> source.[DoNotMail]
+			 OR (source.[IsPrimary] IS NOT NULL AND dest.[IsPrimary]    <> source.[IsPrimary])
+			 OR (source.[DoNotMail] IS NOT NULL AND dest.[DoNotMail]    <> source.[DoNotMail])
 			 OR (source.[IsActive] IS NOT NULL AND dest.[IsActive]      <> source.[IsActive]))
 		THEN
 			UPDATE
@@ -97,8 +112,8 @@ BEGIN
 				,dest.[CustomerContactAdditionalPhoneNumber] = source.[CustomerContactAdditionalPhoneNumber]
 				,dest.[CustomerContactEmail] = source.[CustomerContactEmail]
 				,dest.[CustomerContactIdFromSource] = source.[CustomerContactIdFromSource]
-				,dest.[IsPrimary] = source.[IsPrimary]
-				,dest.[DoNotMail] = source.[DoNotMail]
+				,dest.[IsPrimary] = ISNULL(source.[IsPrimary], dest.[IsPrimary])
+				,dest.[DoNotMail] = ISNULL(source.[DoNotMail], dest.[DoNotMail])
 				,dest.[IsActive] = ISNULL(source.[IsActive], dest.[IsActive])
 				,dest.[UpdatedDate] = GETDATE()
 				,dest.[UpdateUserID] = 0
@@ -128,8 +143,8 @@ BEGIN
 				,source.[CustomerContactIdFromSource]
 				,source.[SourceId]
 				,source.[UpdateUserID]
-				,source.[IsPrimary]
-				,source.[DoNotMail]
+				,ISNULL(source.[IsPrimary], 0)
+				,ISNULL(source.[DoNotMail], 0)
 				,ISNULL(source.[IsActive], 1)
 				)
 	OUTPUT LOWER(LTRIM(RTRIM(deleted.[CustomerContactEmail])))
