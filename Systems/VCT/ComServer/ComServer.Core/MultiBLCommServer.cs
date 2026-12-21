@@ -21,6 +21,8 @@ namespace Maba.VCT.CommServer.Core
         private System.Threading.Timer _networkLoggerRefresh;
         private int _networkLoggerRefreshRunning;
         private EventHandler<string> _onEmailChanged;
+        // MBA-1113: one sign-in reload at a time (see ReloadForSignIn)
+        private readonly object _signInReloadGate = new object();
         // one per Start; Stop closes it, and a load still running after that changes nothing (NetworkLoggerLoads.Close)
         private VCT.Core.Settings.NetworkLoggerLoads _networkLoads;
         // MBA-1096: hands each network-logger list to the VCT server's journal; removed by StopNetworkLoggers
@@ -69,27 +71,27 @@ namespace Maba.VCT.CommServer.Core
                 does - so the two loads above fall back to App.config and usually find nothing.
                 When the web app announces the signed-in calibrator they are run again for that
                 user. HardwareBL_Settings.Read() is a process-wide singleton, so a later load is
-                seen by everything that reads it from then on; a BL module that already copied a
-                value into its own field at Start keeps the old one until the next restart, which
-                is why the reload says so out loud rather than implying a clean swap. */
+                seen by everything that reads it from then on, and a live logger whose family the
+                reload changed is re-initialised with it (MBA-1113, see ReloadForSignIn). */
             // kept in a field so Stop() can unsubscribe it: CalibratorSession is process-wide, and a service
             // stopped and started in the same process must not leave this instance reloading on every sign-in
+            /*  MBA-1113 (review of app #314): EmailChanged is raised on the WebSocket's receive thread, while the
+                web app's message is still being handled, and the reload opens two SQL connections one after the
+                other. With SQL slow or unreachable (15 s connect timeout each) that held the socket for up to
+                ~30 s: the page's journal Subscribe, GetEvents and any Start/Stop waited behind it and timed out.
+                The reload now runs on a pool thread; one at a time, so two quick sign-ins do not overlap. Each
+                reads CalibratorSession.Email when it runs, so the last one leaves the latest calibrator loaded.
+                The 30 s network-logger refresh already runs these loads off the receive thread.
+                Running in the background, the reload can finish after the page has configured the logger, so the
+                web-config stamp is taken here, still on the receive thread, before the next message is read - and
+                before the message that carried the address applies its own configuration, since WebSocketDeviceHost
+                records the address first (review of CS #150): a field the page set after it keeps the page's value
+                (review of app #314, re-check). */
             _onEmailChanged = (sender, email) =>
             {
                 if (loads.IsClosed) return; // Stop() ran; a sign-in that raced it changes nothing
-                try
-                {
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
-                    CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read());
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done. BL modules already running keep "
-                        + "their cached channel set until the server is restarted.");
-                }
-                catch (Exception ex)
-                {
-                    // a failed reload must never take the server down
-                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
-                }
+                var signedInAt = HardwareBL_Settings.CurrentWebConfigStamp;
+                System.Threading.ThreadPool.QueueUserWorkItem(_ => ReloadForSignIn(loads, email, signedInAt));
             };
             Maba.VCT.Common.CalibratorSession.EmailChanged += _onEmailChanged;
             StartNetworkLoggerRefresh(loads);
@@ -233,6 +235,48 @@ namespace Maba.VCT.CommServer.Core
         public void EnableHardwareIdentification()
         {
             VCTServer?.EnableHardwareIdentification();
+        }
+
+        /// <summary>
+        /// MBA-1113: re-reads the station configuration for a newly signed-in calibrator. Runs on a pool thread, never
+        /// on the WebSocket's receive thread (see Start), one at a time; it must never throw, since nothing on a pool
+        /// thread would catch it and an unhandled exception there ends the process. <paramref name="signedInAt"/> is
+        /// <see cref="HardwareBL_Settings.CurrentWebConfigStamp"/> when the sign-in arrived: a family the web app
+        /// configured after it keeps the page's setup (review of app #314).
+        /// </summary>
+        private void ReloadForSignIn(VCT.Core.Settings.NetworkLoggerLoads loads, string email, long signedInAt)
+        {
+            lock (_signInReloadGate)
+            {
+                if (loads.IsClosed) return; // Stop() ran while this waited
+                try
+                {
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
+                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
+                    // review of CS #150: Stop() may have run while the network loggers were read
+                    if (loads.IsClosed) return;
+                    /*  MBA-1113 (review of CS #150): a logger may already be programmed or scanning - a Start can come
+                        while this reload waits on SQL - and its readings are mapped by index into the live channel
+                        list, so changing that list under it reports readings on the wrong channels. A family this
+                        changes is re-initialised exactly as a web LoggerConfiguration's change is: ServerCore marks
+                        the live device and re-inits it on its next tick, not on this thread. Requested as soon as
+                        that family is written, not after the other families' queries (round 2): those can take up
+                        to their command timeout. */
+                    var bus = VCTServer?.MainEventsBus;
+                    var changed = CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(
+                        HardwareBL_Settings.Read(), signedInAt, () => loads.IsClosed,
+                        family => bus?.Fire_LiveHardwareReconfigured(this,
+                            new VCT.Core.Events.LiveHardwareReconfiguredEventArgs(family, "sign-in reload from the database")));
+
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done; re-initialising {0}.",
+                        changed.Count == 0 ? "nothing" : string.Join(", ", changed));
+                }
+                catch (Exception ex)
+                {
+                    // a failed reload must never take the server down
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload for {0} failed: {1}", email, ex.Message);
+                }
+            }
         }
 
         /// <summary>
