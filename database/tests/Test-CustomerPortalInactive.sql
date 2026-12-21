@@ -42,7 +42,11 @@ DROP TABLE IF EXISTS #PortalRevokeCandidates;
 CREATE TABLE #PortalRevokeCandidates (Email NVARCHAR(100) COLLATE DATABASE_DEFAULT);
 DROP TABLE IF EXISTS #PhonebookFixture;
 CREATE TABLE #PhonebookFixture (PHONE INT, CUST INT, EMAIL NVARCHAR(100) COLLATE DATABASE_DEFAULT,
-                                INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT);
+                                INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT,
+                                /* MBA-1115: the sync also carries ORDFLAG / MBA_NOTMAIL. NULL = not
+                                   known, keeps the row's value; sections 8a-8c and 9 leave them NULL. */
+                                ORDFLAG NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL,
+                                NOTMAIL NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL);
 
 DECLARE @CustA INT, @CustB INT, @CustAFromSource INT, @MabaSource TINYINT;
 
@@ -295,8 +299,9 @@ BEGIN TRANSACTION;
            (@CustA, N'MBA-1085 sync hand-made', @Email, NULL, NULL, SYSDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
-    INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
-                                         (-10852, @CustAFromSource, @Email, N'Y');
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE)
+    VALUES (-10851, @CustAFromSource, @Email, N'Y'),
+           (-10852, @CustAFromSource, @Email, N'Y');
 
     EXEC stg.SyncCustomerContactsActiveFromPriority;   /* dry run */
     SET @A = CONVERT(NVARCHAR(60), (SELECT COUNT(*) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND IsActive = 0));
@@ -326,8 +331,9 @@ BEGIN TRANSACTION;
            (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
-    INSERT INTO #PhonebookFixture VALUES (-10851, @CustAFromSource, @Email, N'Y'),
-                                         (-10852, @CustAFromSource, @Email, N'Y');
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE)
+    VALUES (-10851, @CustAFromSource, @Email, N'Y'),
+           (-10852, @CustAFromSource, @Email, N'Y');
 
     EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 10;
 
@@ -338,6 +344,47 @@ BEGIN TRANSACTION;
                     (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email));
     INSERT INTO @Out VALUES (N'8c sync applies: deactivates, skips the deleted row, revokes', N'0 / deleted 1 / revoked 1', @A,
                              IIF(@A = N'0 / deleted 1 / revoked 1', N'PASS', N'FAIL'));
+    DELETE FROM #PhonebookFixture;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+/* MBA-1115: the sync also carries ORDFLAG -> IsPrimary and MBA_NOTMAIL -> DoNotMail.
+     -10854 active, 0/0, Priority Y/Y             -> 1/1, stays active
+     -10855 already inactive, 1/0, Priority ''/Y  -> 0/1; no IsActive change, so no revocation
+     -10856 1/1, fixture flags NULL (not known)   -> untouched                                  */
+SET @Email = CONCAT(N'mba1115.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1115 sync on',      @Email, -10854, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 sync inactive', @Email, -10855, @MabaSource, SYSDATETIME(), 0, 1, 0, 0),
+           (@CustA, N'MBA-1115 sync unknown',  @Email, -10856, @MabaSource, SYSDATETIME(), 0, 1, 1, 1);
+
+    DELETE FROM #PhonebookFixture;
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE, ORDFLAG, NOTMAIL)
+    VALUES (-10854, @CustAFromSource, @Email, N'',  N'Y', N'Y'),
+           (-10855, @CustAFromSource, @Email, N'Y', N'',  N'Y'),
+           (-10856, @CustAFromSource, @Email, N'',  NULL, NULL);
+
+    EXEC stg.SyncCustomerContactsActiveFromPriority;   /* dry run */
+    SET @A = CONCAT((SELECT CONCAT(IsPrimary, DoNotMail) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10854),
+                    N' ',
+                    (SELECT CONCAT(IsPrimary, DoNotMail) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10855));
+    INSERT INTO @Out VALUES (N'8d sync dry run leaves IsPrimary/DoNotMail alone', N'00 10', @A,
+                             IIF(@A = N'00 10', N'PASS', N'FAIL'));
+
+    EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 10;
+
+    SET @A = CONCAT((SELECT CONCAT(IsPrimary, DoNotMail, IsActive) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10854),
+                    N' ',
+                    (SELECT CONCAT(IsPrimary, DoNotMail, IsActive) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10855),
+                    N' ',
+                    (SELECT CONCAT(IsPrimary, DoNotMail, IsActive) FROM dbo.CustomerContacts WHERE EmailNormalized = @Email AND CustomerContactIdFromSource = -10856),
+                    N' / revoked ',
+                    (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email));
+    INSERT INTO @Out VALUES (N'8e sync applies flags (P,D,A): on / off+on, no revoke / NULL kept',
+                             N'111 010 111 / revoked 0', @A,
+                             IIF(@A = N'111 010 111 / revoked 0', N'PASS', N'FAIL'));
     DELETE FROM #PhonebookFixture;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
@@ -358,7 +405,7 @@ BEGIN TRANSACTION;
     VALUES (@CustA, N'MBA-1085 refresh', @OldEmail, -10853, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
-    INSERT INTO #PhonebookFixture VALUES (-10853, @CustAFromSource, @Email, N'Y');
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE) VALUES (-10853, @CustAFromSource, @Email, N'Y');
 
     DELETE FROM #Ref;
     INSERT INTO #Ref EXEC dbo.RefreshCustomerContactActiveFromPriority @Email = @Email;

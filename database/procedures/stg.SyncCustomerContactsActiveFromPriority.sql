@@ -3,10 +3,18 @@ GO
 SET QUOTED_IDENTIFIER ON;
 GO
 /*
-    stg.SyncCustomerContactsActiveFromPriority                                         MBA-1085
+    stg.SyncCustomerContactsActiveFromPriority                               MBA-1085, MBA-1115
     ---------------------------------------------------------------------------------------------
     Keeps dbo.CustomerContacts.IsActive equal to Priority's PHONEBOOK.INACTIVE, every 5 minutes,
     so a contact deactivated in Priority loses the customer portal within minutes.
+
+    MBA-1115: also keeps IsPrimary = ORDFLAG and DoNotMail = MBA_NOTMAIL. The hourly SSIS load
+    carries neither flag, and since MBA-1115 the merge keeps an empty one, so without this a
+    contact marked do-not-mail in Priority later would stay mailable here until someone ran the
+    full loader by hand. Same read, same match, same @MaxChanges guard; the two flags never
+    revoke portal access - only an IsActive change does. A NULL flag in the test fixture means
+    "not known" and changes nothing (Priority itself always answers '' or 'Y').
+    The name keeps "Active" so the SQL Agent job that calls it needs no change.
 
     WHY THIS EXISTS (measured 2026-12-20)
     -------------------------------------
@@ -50,7 +58,8 @@ GO
     Deleted contact rows (IsDeleted = 1) are left alone: they are nobody's portal identity.
 
     TEST HOOK: when the caller has created #PhonebookFixture (PHONE INT, CUST INT, EMAIL
-    NVARCHAR(100), INACTIVE NVARCHAR(10)), its rows are read INSTEAD of Priority, so the logic can
+    NVARCHAR(100), INACTIVE NVARCHAR(10), ORDFLAG NVARCHAR(10), NOTMAIL NVARCHAR(10)), its rows
+    are read INSTEAD of Priority, so the logic can
     be tested on a database with no Priority link (database/tests/Test-CustomerPortalInactive.sql).
     Nothing in production creates that table.
 */
@@ -66,24 +75,29 @@ BEGIN
     (
         PHONE    INT NULL,
         CUST     INT NULL,
-        INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL
+        INACTIVE NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL,
+        ORDFLAG  NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL,   /* MBA-1115 */
+        NOTMAIL  NVARCHAR(10) COLLATE DATABASE_DEFAULT NULL    /* MBA-1115 */
     );
 
     IF OBJECT_ID('tempdb..#PhonebookFixture') IS NOT NULL
     BEGIN
         /* Test hook (see header): the caller's rows stand in for Priority. */
-        INSERT INTO #Raw (PHONE, CUST, INACTIVE)
-        SELECT f.PHONE, f.CUST, f.INACTIVE FROM #PhonebookFixture AS f;
+        INSERT INTO #Raw (PHONE, CUST, INACTIVE, ORDFLAG, NOTMAIL)
+        SELECT f.PHONE, f.CUST, f.INACTIVE, f.ORDFLAG, f.NOTMAIL FROM #PhonebookFixture AS f;
     END
     ELSE
     BEGIN
         DECLARE @Oq NVARCHAR(MAX), @Sql NVARCHAR(MAX);
         EXEC dbo.BuildPriorityOpenQuery @OpenQuery = @Oq OUTPUT, @RemoteQuery = N'
-            SELECT PHONE, CUST, INACTIVE = LTRIM(RTRIM(ISNULL(INACTIVE, '''')))
+            SELECT PHONE, CUST,
+                   INACTIVE = LTRIM(RTRIM(ISNULL(INACTIVE, ''''))),
+                   ORDFLAG  = LTRIM(RTRIM(ISNULL(ORDFLAG, ''''))),
+                   NOTMAIL  = LTRIM(RTRIM(ISNULL(MBA_NOTMAIL, '''')))
             FROM amaba.dbo.PHONEBOOK
             WHERE CUST > 0';
-        SET @Sql = N'SELECT PHONE, CUST, INACTIVE FROM ' + @Oq;
-        INSERT INTO #Raw (PHONE, CUST, INACTIVE)
+        SET @Sql = N'SELECT PHONE, CUST, INACTIVE, ORDFLAG, NOTMAIL FROM ' + @Oq;
+        INSERT INTO #Raw (PHONE, CUST, INACTIVE, ORDFLAG, NOTMAIL)
         EXEC sys.sp_executesql @Sql;
     END
 
@@ -91,12 +105,15 @@ BEGIN
     SELECT DISTINCT
            r.PHONE,
            r.CUST,
-           CAST(CASE WHEN r.INACTIVE = N'Y' THEN 0 ELSE 1 END AS BIT) AS IsActive
+           CAST(CASE WHEN r.INACTIVE = N'Y' THEN 0 ELSE 1 END AS BIT) AS IsActive,
+           /* MBA-1115: NULL (fixture only) = not known, keeps the row's value */
+           CAST(CASE WHEN r.ORDFLAG IS NULL THEN NULL WHEN r.ORDFLAG = N'Y' THEN 1 ELSE 0 END AS BIT) AS IsPrimary,
+           CAST(CASE WHEN r.NOTMAIL IS NULL THEN NULL WHEN r.NOTMAIL = N'Y' THEN 1 ELSE 0 END AS BIT) AS DoNotMail
     INTO #PB
     FROM #Raw AS r
     WHERE r.PHONE IS NOT NULL;
 
-    /* Every contact row whose flag differs from Priority's. */
+    /* Every contact row where any of the three flags differs from Priority's. */
     SELECT DISTINCT
            cc.CustomerContactId,
            cc.CustomerId,
@@ -104,7 +121,11 @@ BEGIN
            p.CUST,
            cc.EmailNormalized             AS Email,
            cc.IsActive                    AS OldActive,
-           p.IsActive                     AS NewActive
+           p.IsActive                     AS NewActive,
+           cc.IsPrimary                   AS OldPrimary,
+           ISNULL(p.IsPrimary, cc.IsPrimary) AS NewPrimary,
+           cc.DoNotMail                   AS OldDoNotMail,
+           ISNULL(p.DoNotMail, cc.DoNotMail) AS NewDoNotMail
     INTO #Chg
     FROM #PB AS p
     INNER JOIN dbo.Customers AS c
@@ -113,7 +134,9 @@ BEGIN
             ON cc.CustomerContactIdFromSource = p.PHONE
            AND cc.SourceId = c.SourceId
     WHERE cc.IsDeleted = 0   /* MBA-1085 review: deleted rows are nobody's identity and must not trip @MaxChanges */
-      AND cc.IsActive <> p.IsActive;
+      AND (   cc.IsActive  <> p.IsActive
+           OR cc.IsPrimary <> ISNULL(p.IsPrimary, cc.IsPrimary)
+           OR cc.DoNotMail <> ISNULL(p.DoNotMail, cc.DoNotMail));
 
     DECLARE @Changes INT = (SELECT COUNT(*) FROM #Chg);
 
@@ -122,6 +145,7 @@ BEGIN
     INTO #Losing
     FROM #Chg AS ch
     WHERE ch.NewActive = 0
+      AND ch.OldActive = 1   /* MBA-1115: a flag-only change on an inactive row loses nothing */
       AND ch.Email IS NOT NULL
       AND ch.Email <> N''
       AND NOT EXISTS (
@@ -136,15 +160,20 @@ BEGIN
 
     SELECT (SELECT COUNT(*) FROM #PB)                              AS PhonebookRows,
            (SELECT COUNT(*) FROM #PB WHERE IsActive = 0)           AS PhonebookInactive,
-           (SELECT COUNT(*) FROM #Chg WHERE NewActive = 0)         AS WouldDeactivate,
-           (SELECT COUNT(*) FROM #Chg WHERE NewActive = 1)         AS WouldReactivate,
+           (SELECT COUNT(*) FROM #Chg WHERE NewActive = 0 AND OldActive = 1) AS WouldDeactivate,
+           (SELECT COUNT(*) FROM #Chg WHERE NewActive = 1 AND OldActive = 0) AS WouldReactivate,
            (SELECT COUNT(*) FROM #Losing)                          AS EmailsLosingAccess,
-           @MaxChanges                                             AS MaxChanges;
+           @MaxChanges                                             AS MaxChanges,
+           /* MBA-1115: appended at the end so a reader of the first columns is unaffected */
+           (SELECT COUNT(*) FROM #Chg WHERE NewPrimary   <> OldPrimary)   AS WouldChangePrimary,
+           (SELECT COUNT(*) FROM #Chg WHERE NewDoNotMail <> OldDoNotMail) AS WouldChangeDoNotMail,
+           @Changes                                                AS RowsToChange;
 
     IF @Apply = 0
     BEGIN
         SELECT TOP (50) ch.CustomerContactId, ch.PHONE, ch.CUST, ch.OldActive, ch.NewActive,
-               CAST(CASE WHEN l.Email IS NULL THEN 0 ELSE 1 END AS BIT) AS LosesPortal
+               CAST(CASE WHEN l.Email IS NULL THEN 0 ELSE 1 END AS BIT) AS LosesPortal,
+               ch.OldPrimary, ch.NewPrimary, ch.OldDoNotMail, ch.NewDoNotMail
         FROM #Chg AS ch
         LEFT JOIN #Losing AS l ON l.Email = ch.Email
         ORDER BY ch.NewActive, ch.CustomerContactId;
@@ -168,18 +197,24 @@ BEGIN
 
         UPDATE cc
         SET cc.IsActive     = ch.NewActive,
+            cc.IsPrimary    = ch.NewPrimary,     /* MBA-1115 */
+            cc.DoNotMail    = ch.NewDoNotMail,   /* MBA-1115 */
             cc.UpdatedDate  = GETDATE(),
             cc.UpdateUserID = 0
         FROM dbo.CustomerContacts AS cc
         INNER JOIN #Chg AS ch
                 ON ch.CustomerContactId = cc.CustomerContactId
                AND ch.CustomerId = cc.CustomerId
-        WHERE cc.IsActive <> ch.NewActive;   /* re-checked: the row may have moved since the read */
+        /* re-checked: the row may have moved since the read */
+        WHERE cc.IsActive  <> ch.NewActive
+           OR cc.IsPrimary <> ch.NewPrimary
+           OR cc.DoNotMail <> ch.NewDoNotMail;
 
         SET @Updated = @@ROWCOUNT;
 
         INSERT INTO #PortalRevokeCandidates (Email)
-        SELECT DISTINCT ch.Email FROM #Chg AS ch WHERE ch.NewActive = 0 AND ch.Email IS NOT NULL;
+        SELECT DISTINCT ch.Email FROM #Chg AS ch
+        WHERE ch.NewActive = 0 AND ch.OldActive = 1 AND ch.Email IS NOT NULL;
 
         EXEC dbo.RevokeCustomerPortalAccess @Reason = N'Sync', @Revoked = @Revoked OUTPUT;
 

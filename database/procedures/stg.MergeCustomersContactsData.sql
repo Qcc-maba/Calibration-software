@@ -37,7 +37,8 @@ GO
         STAGE  2,510 and 49.
     Now an empty flag keeps the row's value, and only a staged 0/1 (the MBA-922 full loader)
     changes it; a new row with an empty flag is still inserted as 0. The damage already done is
-    repaired once by database/data/Reload-CustomerContactsPrimaryDoNotMail.sql.
+    repaired once by database/data/Reload-CustomerContactsPrimaryDoNotMail.sql, and from then on
+    stg.SyncCustomerContactsActiveFromPriority keeps both flags in step every 5 minutes.
 */
 CREATE OR ALTER PROCEDURE [stg].[MergeCustomersContactsData]
 -- =============================================
