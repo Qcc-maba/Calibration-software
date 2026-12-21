@@ -11,15 +11,23 @@
 
     BEFORE CREATING THE JOB ON A SERVER
     -----------------------------------
-    The job applies with the procedure's default @MaxChanges = 500, and refuses (fails, writes
-    nothing) a run that would change more. The first run on each database catches up the
-    backlog - about 9,000 rows on PROD - so do it by hand first:
+    The job applies with the procedure's defaults: @MaxChanges = 500 IsActive changes and
+    (MBA-1115) @MaxFlagChanges = 500 IsPrimary / DoNotMail changes, each guarded on its own.
+    A kind over its limit is refused and the other kind is still written; the run then fails
+    with 51086 (IsActive refused) or 51087 (flags refused). Only when both are refused is
+    nothing written.
+
+    Before the first run on a database:
+      1. MBA-1115: repair the flags with database/data/Reload-CustomerContactsPrimaryDoNotMail.sql
+         (dry run, @Apply = 1, dry run again = 0), so the flag backlog (~2,500 rows) does not
+         trip @MaxFlagChanges.
+      2. Catch up the IsActive backlog - about 9,000 rows on PROD - by hand:
 
         EXEC stg.SyncCustomerContactsActiveFromPriority;                                -- read it
         EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = NULL; -- once
 
-    and only then create the job. A later failure with error 51086 means a mass change arrived
-    from Priority; read the dry run before doing anything.
+    and only then create the job. A later failure with 51086 or 51087 means a mass change
+    arrived from Priority; read the dry run before doing anything.
 
     HOW TO RUN THIS
     ---------------
@@ -63,11 +71,11 @@ EXEC msdb.dbo.sp_add_jobstep
      @subsystem         = N'TSQL',
      @database_name     = @Database,
      @command           = N'EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1;',
-     /* No retries: the next run is 5 minutes away anyway, and a retry of a 51086 refusal would
-        only fail again. */
+     /* No retries: the next run is 5 minutes away anyway, and a retry of a 51086 / 51087
+        refusal would only fail again. */
      @retry_attempts    = 0,
      @on_success_action = 1,   /* quit reporting success */
-     @on_fail_action    = 2;   /* quit reporting failure, so a broken link or 51086 is visible */
+     @on_fail_action    = 2;   /* quit reporting failure, so a broken link or 51086 / 51087 is visible */
 
 EXEC msdb.dbo.sp_add_jobschedule
      @job_id               = @JobId,

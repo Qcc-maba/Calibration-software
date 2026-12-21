@@ -11,8 +11,9 @@ GO
     MBA-1115: also keeps IsPrimary = ORDFLAG and DoNotMail = MBA_NOTMAIL. The hourly SSIS load
     carries neither flag, and since MBA-1115 the merge keeps an empty one, so without this a
     contact marked do-not-mail in Priority later would stay mailable here until someone ran the
-    full loader by hand. Same read, same match, same @MaxChanges guard; the two flags never
-    revoke portal access - only an IsActive change does. A NULL flag in the test fixture means
+    full loader by hand. Same read and same match; the flags have a guard of their own
+    (@MaxFlagChanges, error 51087 - see SAFETY). The two flags never revoke portal access - only
+    an IsActive change does. A NULL flag in the test fixture means
     "not known" and changes nothing (Priority itself always answers '' or 'Y').
     The name keeps "Active" so the SQL Agent job that calls it needs no change.
 
