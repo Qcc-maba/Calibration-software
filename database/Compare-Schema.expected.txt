@@ -129,7 +129,7 @@ BODIES      | DIFFERS    | dbo.RemoveCarAssignment                             |
 BODIES      | DIFFERS    | dbo.AssignCalibratorsToOrder                        | MBA-1046 no-car rows dateless, emptied car-day kept; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetOrderApprovalDetails                         | MBA-1046 placement date from the first car-day, one entry per calibrator; not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetWorkPlanData                                 | MBA-1046 diary lists a car-day only for the people on it (also MBA-927, see its block); not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.AssignEquipmentToOrder                          | MBA-1046 a device on no car gets no date; not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.AssignEquipmentToOrder                          | MBA-1046 a device on no car gets no date, and MBA-1111 one car-day per save (this file carries both); not deployed to PROD yet
 # ---- MBA-927 company filter fails closed: STAGE ahead of PROD once CS #138 + app #301 are deployed ----
 # STAGE gets these together with app #301; PROD when that app change reaches main. Delete this block in
 # the change that deploys them to PROD (and drop "also MBA-927" from the MBA-1046 GetWorkPlanData line).

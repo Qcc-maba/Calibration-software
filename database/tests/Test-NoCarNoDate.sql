@@ -25,7 +25,7 @@ IF DB_NAME() = N'CalibratorProd'
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(120), Expected NVARCHAR(80), Actual NVARCHAR(400), Result NVARCHAR(20));
 
-DECLARE @Wp INT, @Order NCHAR(12), @Car INT, @Cal INT, @Cal2 INT, @Dev INT, @Email NVARCHAR(100);
+DECLARE @Wp INT, @Order NCHAR(12), @Car INT, @Cal INT, @Cal2 INT, @Dev INT, @Dev2 INT, @Email NVARCHAR(100);
 DECLARE @D1 DATE = '2030-08-05', @D2 DATE = '2030-08-06', @D3 DATE = '2030-08-07';
 
 SELECT TOP 1 @Wp = wp.OrderWorkPlanId, @Order = wp.OrderNumber
@@ -56,14 +56,21 @@ JOIN dbo.Statuses AS s ON s.StatusId = md.MeasurementDeviceStatusId AND s.Status
 WHERE md.IsDeleted = 0
   AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS x WHERE x.MeasurementDeviceId = md.ID AND x.AssigmentDate IN (@D1, @D2, @D3) AND x.IsDeleted = 0)
 ORDER BY md.ID;
+/* A second one for check 6: @Dev rides the order's car-days by then, and since MBA-1111 a device
+   on a car-day is not added to the no-car set. */
+SELECT TOP 1 @Dev2 = md.ID FROM dbo.MeasurementDevices AS md
+JOIN dbo.Statuses AS s ON s.StatusId = md.MeasurementDeviceStatusId AND s.StatusDescriptionENG = N'Available'
+WHERE md.IsDeleted = 0 AND md.ID > @Dev
+  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS x WHERE x.MeasurementDeviceId = md.ID AND x.AssigmentDate IN (@D1, @D2, @D3) AND x.IsDeleted = 0)
+ORDER BY md.ID;
 
 SELECT TOP 1 @Email = u.Email FROM dbo.Users AS u CROSS APPLY dbo.GetSourceFilterByEmail(u.Email) AS f
 WHERE u.IsActive = 1 AND u.ID > 0 AND u.Email LIKE N'%@%' AND f.UserId = u.ID
 ORDER BY u.ID;
 
-IF @Wp IS NULL OR @Car IS NULL OR @Cal IS NULL OR @Cal2 IS NULL OR @Dev IS NULL OR @Email IS NULL
+IF @Wp IS NULL OR @Car IS NULL OR @Cal IS NULL OR @Cal2 IS NULL OR @Dev IS NULL OR @Dev2 IS NULL OR @Email IS NULL
 BEGIN
-    INSERT @Out VALUES (N'fixtures', N'an order, a car, two users, a device', N'missing', N'SKIP');
+    INSERT @Out VALUES (N'fixtures', N'an order, a car, two users, two devices', N'missing', N'SKIP');
     SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;
     RETURN;
 END;
@@ -117,10 +124,11 @@ BEGIN TRY
     INSERT @Out VALUES (N'5 a move onto an existing empty car-day keeps the crew', N'2 calibrators, 1 device on D3',
         CONCAT(@N, N' calibrators, ', @NDev, N' device on D3'), IIF(@N = 2 AND @NDev = 1, N'PASS', N'FAIL'));
 
-    /* 6: the equipment dialog with no car. (It replaces the order's whole equipment set.) */
-    DECLARE @DevIds NVARCHAR(20) = CAST(@Dev AS NVARCHAR(20));
+    /* 6: the equipment dialog with no car. (It replaces the order's no-car set, MBA-1111; @Dev2
+          is on none of the order's car-days, so the no-car set takes it.) */
+    DECLARE @DevIds NVARCHAR(20) = CAST(@Dev2 AS NVARCHAR(20));
     EXEC dbo.AssignEquipmentToOrder @OrderID = @Order, @EquipmentIDs = @DevIds, @CheckDate = @D1, @LoggedInUserEmail = @Email, @CarId = NULL;
-    SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev AND IsDeleted = 0 AND CarId IS NULL AND AssigmentDate IS NULL;
+    SELECT @NDev = COUNT(*) FROM dbo.MeasurementDevicesToOrderHeaders WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @Dev2 AND IsDeleted = 0 AND CarId IS NULL AND AssigmentDate IS NULL;
     INSERT @Out VALUES (N'6 a device saved with no car has no date', N'1', CAST(@NDev AS NVARCHAR(10)), IIF(@NDev = 1, N'PASS', N'FAIL'));
 
     /* 7: the scheduling grid ticks another slot on a car-day that was emptied on purpose. */
