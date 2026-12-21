@@ -174,6 +174,17 @@ namespace Maba.VCT.Core.Device
 
         private void handlePacket(object o, Common.PacketEventArgs e)
         {
+            /*  MBA-1113 (review of CS #150): a configuration message may itself be the one that announces a new
+                calibrator (the app puts Email on every CMD). The address is recorded before the configuration is
+                applied, so the sign-in reload it starts takes its web-config stamp first and keeps this message's
+                setup; recorded after, the reload would overwrite it. ServerCore records it again from the event
+                below, which changes nothing for the same address. */
+            if (e.P is BaseMessage announced && !string.IsNullOrWhiteSpace(announced.Email)
+                && Common.CalibratorSession.SetEmail(announced.Email))
+            {
+                Libs.Trace.Tracer.Info("[WS] Signed-in calibrator announced by the web app: {0}", Common.CalibratorSession.Email);
+            }
+
             if (e.P is SensorsAssociationMessage association)
             {
                 AssociatedDeviceId = association.DeviceId;

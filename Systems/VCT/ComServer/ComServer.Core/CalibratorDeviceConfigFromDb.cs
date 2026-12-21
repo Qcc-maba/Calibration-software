@@ -136,31 +136,39 @@ namespace Maba.VCT.CommServer.Core
         /// arrived. A family the web app configured after it keeps the page's rate, interval and channels. Null at
         /// startup, where nothing has been configured yet.
         /// </param>
-        public static void TryApplyToHardwareSettings(HardwareBL_Settings settings, long? keepWebConfigAfter = null)
+        /// <param name="isCancelled">
+        /// MBA-1113 (review of CS #150): true once the server that queued this reload has stopped. Checked just before
+        /// each write, so a reload still waiting on SQL never writes into the next start's settings.
+        /// </param>
+        /// <returns>The families whose rate, interval or channels this changed (empty when none), so a sign-in reload
+        /// can have a live logger re-initialised with them.</returns>
+        public static List<string> TryApplyToHardwareSettings(
+            HardwareBL_Settings settings, long? keepWebConfigAfter = null, Func<bool> isCancelled = null)
         {
+            var changed = new List<string>();
             if (settings == null)
             {
-                return;
+                return changed;
             }
 
             if (IsExplicitlyDisabled())
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] SkipCalibratorLoggerFromDatabase is set; using HydraBL_Settings.json only.");
-                return;
+                return changed;
             }
 
             var email = GetCalibratorEmail();
             if (string.IsNullOrEmpty(email))
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No CalibratorUserEmail; measurement config from HydraBL_Settings.json only.");
-                return;
+                return changed;
             }
 
             var cs = GetConnectionString();
             if (string.IsNullOrEmpty(cs))
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No SQL connection string; cannot load calibrator device config.");
-                return;
+                return changed;
             }
 
             // The BL families we can drive, each keyed by the MabaID it declares as its master.
@@ -189,7 +197,10 @@ namespace Maba.VCT.CommServer.Core
                             continue;
                         }
 
-                        ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter);
+                        if (ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter, isCancelled))
+                        {
+                            changed.Add(bucket.Name);
+                        }
                     }
                 }
             }
@@ -197,60 +208,89 @@ namespace Maba.VCT.CommServer.Core
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] Failed to load/apply calibrator device config: {0}", ex.Message);
             }
+
+            return changed;
         }
 
         /// <summary>
-        /// Writes the database's rate, interval and channels to a family - unless, on a sign-in reload, the web app
-        /// configured that family after the sign-in (MBA-1113, review of app #314). The reload runs in the
-        /// background, so the page's LoggerConfiguration can be applied while its queries run; the page does not
-        /// send it again, so overwriting it would leave the logger on the database's setup. Checked and written
-        /// under the gate the web configuration takes, so neither lands between the check and the write.
+        /// Writes the database's rate, interval and channels to a family, each one unless, on a sign-in reload, the web
+        /// app set that field after the sign-in (MBA-1113, reviews of app #314 and CS #150). The reload runs in the
+        /// background, so the page's LoggerConfiguration can be applied while its queries run; the page does not send
+        /// it again, so overwriting it would leave the logger on the database's setup. Per field: a SensorsAssociation
+        /// sets channels only, and the database still sets the rate and interval. Checked and written under the gate
+        /// the web configuration takes, so neither lands between the check and the write.
         /// </summary>
-        /// <returns>true when the database's values were applied.</returns>
-        public static bool ApplyMeasurementConfig(
+        /// <returns>What the database changed ("rate=SLOW, channels=[5,6,7]"), or null when it changed nothing.</returns>
+        public static string ApplyMeasurementConfig(
             string familyName,
             HardwareBL_DeviceType type,
             HardwareBL_DeviceType.MeasurementRates? rate,
             int? interval,
             List<int> channels,
-            long? keepWebConfigAfter)
+            long? keepWebConfigAfter,
+            Func<bool> isCancelled = null)
         {
             lock (HardwareBL_Settings.WebConfigGate)
             {
-                if (keepWebConfigAfter.HasValue && type.WebConfigStamp > keepWebConfigAfter.Value)
+                if (isCancelled != null && isCancelled())
                 {
-                    VCT.Libs.Trace.Tracer.Info(
-                        "[DB->HW] {0}: configured by the web app after the sign-in; keeping its rate, interval and channels.",
-                        familyName);
-                    return false;
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] {0}: the server stopped during the reload; nothing applied.", familyName);
+                    return null;
                 }
+
+                bool KeptForWeb(long stamp) => keepWebConfigAfter.HasValue && stamp > keepWebConfigAfter.Value;
+                var applied = new List<string>();
+                var kept = new List<string>();
 
                 if (rate.HasValue)
                 {
-                    type.MeasurementRate = rate.Value;
+                    if (KeptForWeb(type.RateStamp)) kept.Add("rate");
+                    else if (type.MeasurementRate != rate.Value)
+                    {
+                        type.MeasurementRate = rate.Value;
+                        applied.Add("rate=" + rate.Value);
+                    }
                 }
 
                 if (interval.HasValue && interval.Value > 0)
                 {
-                    type.Interval = interval.Value;
+                    if (KeptForWeb(type.IntervalStamp)) kept.Add("interval");
+                    else if (type.Interval != interval.Value)
+                    {
+                        type.Interval = interval.Value;
+                        applied.Add("interval=" + interval.Value);
+                    }
                 }
 
                 if (channels != null && channels.Count > 0)
                 {
-                    type.Channels = channels;
+                    if (KeptForWeb(type.ChannelsStamp)) kept.Add("channels");
+                    else if (!channels.SequenceEqual(type.Channels ?? new List<int>()))
+                    {
+                        type.Channels = channels;
+                        applied.Add("channels=[" + string.Join(",", channels) + "]");
+                    }
                 }
 
-                return true;
+                if (kept.Count > 0)
+                {
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] {0}: set by the web app after the sign-in, kept: {1}.", familyName, string.Join(", ", kept));
+                }
+
+                return applied.Count == 0 ? null : string.Join(", ", applied);
             }
         }
 
-        private static void ApplyBucketFromDb(
+        /// <returns>true when the database changed the family's rate, interval or channels.</returns>
+        private static bool ApplyBucketFromDb(
             SqlConnection conn,
             string email,
             string familyName,
             string mabaId,
             HardwareBL_DeviceType type,
-            long? keepWebConfigAfter)
+            long? keepWebConfigAfter,
+            Func<bool> isCancelled)
         {
             // 1) Resolve the master (data logger) row + its saved rate/interval/protocol by MabaID.
             int loggerId;
@@ -270,7 +310,7 @@ namespace Maba.VCT.CommServer.Core
                         VCT.Libs.Trace.Tracer.Info(
                             "[DB->HW] {0}: master MabaID '{1}' not found as a data logger; keeping local settings.",
                             familyName, mabaId);
-                        return;
+                        return false;
                     }
 
                     loggerId = r.GetInt32(0);
@@ -312,7 +352,7 @@ namespace Maba.VCT.CommServer.Core
             // 3) Apply what the DB actually specifies; leave the rest as the local default.
             var rate = ParseRate(flowRate);
             var channels = ParseChannels(channelLists);
-            ApplyMeasurementConfig(familyName, type, rate, interval, channels, keepWebConfigAfter);
+            var fromDb = ApplyMeasurementConfig(familyName, type, rate, interval, channels, keepWebConfigAfter, isCancelled);
 
             // 4) Connection: serial/GPIB masters keep their VCT.json tunnel. A network logger (protocol IP) is dialled from
             //    its DB address by CalibratorLoggerSettingsFromDb (MBA-1071); anything else is only reported.
@@ -324,17 +364,22 @@ namespace Maba.VCT.CommServer.Core
                     familyName, mabaId, protocol ?? "(none)", details ?? "(no details)");
             }
 
+            // MBA-1113 (review of CS #150): what is in effect now, and what of it came from the database - a field the
+            // web app set after the sign-in was kept, so printing the database's value would misreport it
             VCT.Libs.Trace.Tracer.Info(
-                "[DB->HW] {0}: applied master '{1}' (id {2}, model {3}) — rate={4}, interval={5}, channels=[{6}], sensors=[{7}], protocol={8}.",
+                "[DB->HW] {0}: master '{1}' (id {2}, model {3}) — in effect rate={4}, interval={5}, channels=[{6}]; changed from the database: {7}; sensors=[{8}], protocol={9}.",
                 familyName,
                 mabaId,
                 loggerId,
                 model ?? "?",
-                rate.HasValue ? rate.Value.ToString() : type.MeasurementRate + " (local)",
-                (interval.HasValue && interval.Value > 0) ? interval.Value.ToString() : type.Interval + " (local)",
+                type.MeasurementRate,
+                type.Interval,
                 string.Join(",", type.Channels ?? new List<int>()),
+                fromDb ?? "nothing",
                 string.Join(",", sensorIds),
                 protocol ?? "(none)");
+
+            return fromDb != null;
         }
     }
 }

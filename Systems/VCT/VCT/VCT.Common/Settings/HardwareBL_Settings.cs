@@ -661,7 +661,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         /// <summary>
         /// MBA-1113: guards a family's rate, interval and channels between the web app's configuration (applied on
         /// the WebSocket thread) and the database's (a sign-in reload, on a pool thread), together with
-        /// <see cref="HardwareBL_DeviceType.WebConfigStamp"/>.
+        /// the family's RateStamp, IntervalStamp and ChannelsStamp.
         /// </summary>
         public static readonly object WebConfigGate = new object();
 
@@ -669,8 +669,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
 
         /// <summary>
         /// MBA-1113: the stamp of the last web configuration applied to any family (0 before the first). A sign-in
-        /// reload takes it when it is queued; a family whose own stamp is higher was configured by the page after
-        /// that sign-in, and the reload leaves it as the page set it.
+        /// reload takes it when the sign-in arrives; a field whose own stamp is higher was set by the page after that
+        /// sign-in, and the reload leaves it as the page set it.
         /// </summary>
         public static long CurrentWebConfigStamp => System.Threading.Interlocked.Read(ref _webConfigStamp);
 
@@ -679,8 +679,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         {
             lock (WebConfigGate)
             {
-                // stamped even when nothing differs: the page has said what it wants, and the database must not undo it
-                target.WebConfigStamp = System.Threading.Interlocked.Increment(ref _webConfigStamp);
+                /*  Each field the message carries a value for is stamped, even when the value does not differ: the
+                    page has said what it wants, and the database must not undo it. A field the message leaves out
+                    (a SensorsAssociation's rate and interval) is not, so the database may still set it. */
+                var stamp = System.Threading.Interlocked.Increment(ref _webConfigStamp);
+                if (ParseRate(rate).HasValue) target.RateStamp = stamp;
+                if (int.TryParse((interval ?? "").Trim(), out var iv) && iv > 0) target.IntervalStamp = stamp;
+                if (ParseChannels(channelsCsv).Count > 0) target.ChannelsStamp = stamp;
                 return ApplyToUnderGate(target, targetName, id, rate, interval, channelsCsv, addChannels);
             }
         }

@@ -48,15 +48,25 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         /// </summary>
         public event Action<ChannelMasterMap> ChannelMastersChanged;
 
-        /// <summary>
-        /// MBA-1113: when the web app last configured this family (LoggerConfiguration or SensorsAssociation),
-        /// as a value of <see cref="HardwareBL_Settings.CurrentWebConfigStamp"/>; 0 before it ever did. A sign-in
-        /// reload runs in the background, so it can finish after the page has configured the logger; it keeps a
-        /// family stamped after the sign-in rather than overwrite the page's setup with the database's.
-        /// Never saved to the file. Read and written under <see cref="HardwareBL_Settings.WebConfigGate"/>.
-        /// </summary>
+        /*  MBA-1113: when the web app last set each of this family's rate, interval and channels
+            (LoggerConfiguration or SensorsAssociation), as values of HardwareBL_Settings.CurrentWebConfigStamp;
+            0 before it ever did. A sign-in reload runs in the background, so it can finish after the page has
+            configured the logger; it keeps a field stamped after the sign-in rather than overwrite the page's
+            value with the database's. Per field (review of CS #150): a SensorsAssociation carries channels only,
+            and must not keep the previous calibrator's rate and interval too. Never saved to the file. Read and
+            written under HardwareBL_Settings.WebConfigGate. */
+
+        /// <summary>MBA-1113: the stamp of the web app's last rate for this family (see the note above).</summary>
         [JsonIgnore]
-        public long WebConfigStamp { get; set; }
+        public long RateStamp { get; set; }
+
+        /// <summary>MBA-1113: the stamp of the web app's last interval for this family.</summary>
+        [JsonIgnore]
+        public long IntervalStamp { get; set; }
+
+        /// <summary>MBA-1113: the stamp of the web app's last channel list for this family.</summary>
+        [JsonIgnore]
+        public long ChannelsStamp { get; set; }
 
         public HardwareBL_DeviceType()
         {
