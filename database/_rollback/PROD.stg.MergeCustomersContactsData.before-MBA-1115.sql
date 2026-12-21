@@ -15,7 +15,7 @@ GO
     rather than difference. In practice nothing was ever updated; only inserts worked. It is an OR
     now, which is what was meant.
 */
-CREATE   PROCEDURE [stg].[MergeCustomersContactsData]
+CREATE OR ALTER PROCEDURE [stg].[MergeCustomersContactsData]
 -- =============================================
 -- Author:		Eduard Kudlaiev
 -- Create date: 04/06/2025

@@ -55,7 +55,7 @@ GO
     be tested on a database with no Priority link (database/tests/Test-CustomerPortalInactive.sql).
     Nothing in production creates that table.
 */
-CREATE   PROCEDURE stg.SyncCustomerContactsActiveFromPriority
+CREATE OR ALTER PROCEDURE stg.SyncCustomerContactsActiveFromPriority
     @Apply      BIT = 0,
     @MaxChanges INT = 500
 AS

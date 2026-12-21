@@ -388,6 +388,74 @@ BEGIN TRANSACTION;
     DELETE FROM #PhonebookFixture;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 
+/* MBA-1115 review: IsActive and the flags are guarded separately; one refused kind does not
+   block the other, and the refusal still raises so the job fails visibly.
+     -10857 active, 0/0, Priority INACTIVE=Y, flags ''/''  -> an IsActive change only
+     -10858 active, 0/0, Priority INACTIVE='', flags Y/Y   -> a flag change only
+   8f: flags refused (@MaxFlagChanges = 0)  -> -10857 deactivated + revoked, -10858 untouched, 51087
+   8g: IsActive refused (@MaxChanges = 0)   -> -10858 gets 1/1, -10857 stays active, 51086
+   The refusal dooms the harness transaction (as in 8b): read, roll back, then record. */
+SET @Email = CONCAT(N'mba1115.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'-', N''), 12), N'@example.invalid');
+DECLARE @Email2 NVARCHAR(100) = CONCAT(N'b.', @Email);
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+
+    DELETE FROM #PhonebookFixture;
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE, ORDFLAG, NOTMAIL)
+    VALUES (-10857, @CustAFromSource, @Email,  N'Y', N'',  N''),
+           (-10858, @CustAFromSource, @Email2, N'',  N'Y', N'Y');
+
+    SET @Err = 0;
+    BEGIN TRY
+        EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 10, @MaxFlagChanges = 0;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+    END CATCH
+    SET @A = CONCAT(@Err, N' / A=',
+                    (SELECT IsActive FROM dbo.CustomerContacts WHERE CustomerContactIdFromSource = -10857 AND CustomerId = @CustA),
+                    N' revoked ', (SELECT COUNT(*) FROM dbo.CustomerPortalRevocation WHERE Email = @Email),
+                    N' / PD=',
+                    (SELECT CONCAT(IsPrimary, DoNotMail) FROM dbo.CustomerContacts WHERE CustomerContactIdFromSource = -10858 AND CustomerId = @CustA));
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+INSERT INTO @Out VALUES (N'8f flags refused: IsActive still applied and revoked, 51087',
+                         N'51087 / A=0 revoked 1 / PD=00', @A,
+                         IIF(@A = N'51087 / A=0 revoked 1 / PD=00', N'PASS', N'FAIL'));
+
+BEGIN TRANSACTION;
+    INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
+                                      CustomerContactIdFromSource, SourceId, CreateDate,
+                                      IsDeleted, IsPrimary, DoNotMail, IsActive)
+    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+
+    /* again: 8f's fixture rows went with its rollback (temp tables are transactional) */
+    DELETE FROM #PhonebookFixture;
+    INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE, ORDFLAG, NOTMAIL)
+    VALUES (-10857, @CustAFromSource, @Email,  N'Y', N'',  N''),
+           (-10858, @CustAFromSource, @Email2, N'',  N'Y', N'Y');
+
+    SET @Err = 0;
+    BEGIN TRY
+        EXEC stg.SyncCustomerContactsActiveFromPriority @Apply = 1, @MaxChanges = 0, @MaxFlagChanges = 10;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_NUMBER();
+    END CATCH
+    SET @A = CONCAT(@Err, N' / A=',
+                    (SELECT IsActive FROM dbo.CustomerContacts WHERE CustomerContactIdFromSource = -10857 AND CustomerId = @CustA),
+                    N' / PD=',
+                    (SELECT CONCAT(IsPrimary, DoNotMail) FROM dbo.CustomerContacts WHERE CustomerContactIdFromSource = -10858 AND CustomerId = @CustA));
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+DELETE FROM #PhonebookFixture;
+INSERT INTO @Out VALUES (N'8g IsActive refused: flags still applied, 51086',
+                         N'51086 / A=1 / PD=11', @A,
+                         IIF(@A = N'51086 / A=1 / PD=11', N'PASS', N'FAIL'));
+
 /* ---------------------------------------------------------------------------------------------
    9. The sign-in refresh (dbo.RefreshCustomerContactActiveFromPriority), against the fixture.
    --------------------------------------------------------------------------------------------- */

@@ -106,7 +106,6 @@ INNER JOIN dbo.Customers AS c
 INNER JOIN dbo.CustomerContacts AS cc
         ON cc.CustomerContactIdFromSource = p.PHONE
        AND cc.SourceId = c.SourceId
-       AND cc.CustomerId = c.CustomerId
 WHERE cc.IsDeleted = 0
   AND (cc.IsPrimary <> p.IsPrimary OR cc.DoNotMail <> p.DoNotMail);
 

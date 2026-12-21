@@ -50,6 +50,7 @@ BEGIN TRANSACTION;
 
     EXEC stg.MergeCustomersContactsData;
 
+    SET @A = NULL;
     SELECT @A = CONCAT(CustomerContactName, N' / P=', IsPrimary, N' D=', DoNotMail)
     FROM dbo.CustomerContacts WHERE CustomerContactId = @Id AND CustomerId = @CustA;
     INSERT INTO @Out VALUES (N'1 empty flags + renamed: name updated, 1/1 kept',
@@ -75,6 +76,7 @@ BEGIN TRANSACTION;
 
     EXEC stg.MergeCustomersContactsData;
 
+    SET @A = NULL;
     SELECT @A = CONCAT(IIF(UpdatedDate = @Before, N'untouched', N'updated'), N' / P=', IsPrimary, N' D=', DoNotMail)
     FROM dbo.CustomerContacts WHERE CustomerContactId = @Id AND CustomerId = @CustA;
     INSERT INTO @Out VALUES (N'2 empty flags, nothing else differs: row untouched',
@@ -98,6 +100,7 @@ BEGIN TRANSACTION;
 
     EXEC stg.MergeCustomersContactsData;
 
+    SET @A = NULL;
     SELECT @A = CONCAT(N'P=', IsPrimary, N' D=', DoNotMail)
     FROM dbo.CustomerContacts WHERE CustomerContactId = @Id AND CustomerId = @CustA;
     INSERT INTO @Out VALUES (N'3 staged IsPrimary 0: turned off, DoNotMail kept',
@@ -120,6 +123,7 @@ BEGIN TRANSACTION;
 
     EXEC stg.MergeCustomersContactsData;
 
+    SET @A = NULL;
     SELECT @A = CONCAT(N'P=', IsPrimary, N' D=', DoNotMail)
     FROM dbo.CustomerContacts WHERE CustomerContactId = @Id AND CustomerId = @CustA;
     INSERT INTO @Out VALUES (N'4 staged DoNotMail 1 as the only change: turned on',

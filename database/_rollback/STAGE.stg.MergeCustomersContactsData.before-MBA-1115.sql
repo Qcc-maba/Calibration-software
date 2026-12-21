@@ -28,7 +28,7 @@ GO
     (Priority changed the contact's address), the old address is handed to
     dbo.RevokeCustomerPortalAccess, which revokes its portal sessions if nothing active is left.
 */
-CREATE   PROCEDURE [stg].[MergeCustomersContactsData]
+CREATE OR ALTER PROCEDURE [stg].[MergeCustomersContactsData]
 -- =============================================
 -- Author:		Eduard Kudlaiev
 -- Create date: 04/06/2025
