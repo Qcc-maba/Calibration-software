@@ -133,6 +133,18 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AChangedFamily_IsReportedToTheCaller_WhoseFailureIsSwallowed()
+        {
+            string reported = null;
+            CalibratorDeviceConfigFromDb.NotifyFamilyChanged(family => reported = family, "Hydra2");
+            Assert.AreEqual("Hydra2", reported);
+
+            // a failing re-init request must not stop the other families from loading
+            CalibratorDeviceConfigFromDb.NotifyFamilyChanged(family => throw new InvalidOperationException("bus gone"), "Hydra3");
+            CalibratorDeviceConfigFromDb.NotifyFamilyChanged(null, "Agilent");
+        }
+
+        [TestMethod]
         public void AtStartup_TheDatabaseIsAppliedWhateverTheStamps()
         {
             var s = SettingsWithMaster();

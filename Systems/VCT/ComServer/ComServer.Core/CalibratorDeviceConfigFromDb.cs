@@ -140,10 +140,16 @@ namespace Maba.VCT.CommServer.Core
         /// MBA-1113 (review of CS #150): true once the server that queued this reload has stopped. Checked just before
         /// each write, so a reload still waiting on SQL never writes into the next start's settings.
         /// </param>
-        /// <returns>The families whose rate, interval or channels this changed (empty when none), so a sign-in reload
-        /// can have a live logger re-initialised with them.</returns>
+        /// <param name="onFamilyChanged">
+        /// MBA-1113 (review of CS #150, round 2): called with a family's name right after the database changed its
+        /// rate, interval or channels, before the next family's queries run. A live logger of that family is scanning
+        /// with the old channel list until it is re-initialised, and a later family's query can take up to its
+        /// command timeout, so the re-init must not wait for the whole load.
+        /// </param>
+        /// <returns>The families whose rate, interval or channels this changed (empty when none).</returns>
         public static List<string> TryApplyToHardwareSettings(
-            HardwareBL_Settings settings, long? keepWebConfigAfter = null, Func<bool> isCancelled = null)
+            HardwareBL_Settings settings, long? keepWebConfigAfter = null, Func<bool> isCancelled = null,
+            Action<string> onFamilyChanged = null)
         {
             var changed = new List<string>();
             if (settings == null)
@@ -200,6 +206,7 @@ namespace Maba.VCT.CommServer.Core
                         if (ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter, isCancelled))
                         {
                             changed.Add(bucket.Name);
+                            NotifyFamilyChanged(onFamilyChanged, bucket.Name);
                         }
                     }
                 }
@@ -210,6 +217,23 @@ namespace Maba.VCT.CommServer.Core
             }
 
             return changed;
+        }
+
+        /// <summary>
+        /// MBA-1113: tells the caller a family changed. Its failure is logged and never stops the remaining families
+        /// from loading.
+        /// </summary>
+        public static void NotifyFamilyChanged(Action<string> onFamilyChanged, string familyName)
+        {
+            if (onFamilyChanged == null) return;
+            try
+            {
+                onFamilyChanged(familyName);
+            }
+            catch (Exception ex)
+            {
+                VCT.Libs.Trace.Tracer.Info("[DB->HW] {0}: could not request its re-initialisation: {1}", familyName, ex.Message);
+            }
         }
 
         /// <summary>

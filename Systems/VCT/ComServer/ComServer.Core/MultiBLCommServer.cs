@@ -255,20 +255,18 @@ namespace Maba.VCT.CommServer.Core
                     CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
                     // review of CS #150: Stop() may have run while the network loggers were read
                     if (loads.IsClosed) return;
-                    var changed = CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(
-                        HardwareBL_Settings.Read(), signedInAt, () => loads.IsClosed);
-
                     /*  MBA-1113 (review of CS #150): a logger may already be programmed or scanning - a Start can come
                         while this reload waits on SQL - and its readings are mapped by index into the live channel
                         list, so changing that list under it reports readings on the wrong channels. A family this
-                        changed is re-initialised exactly as a web LoggerConfiguration's change is: ServerCore marks
-                        the live device and re-inits it on its next tick, not on this thread. */
+                        changes is re-initialised exactly as a web LoggerConfiguration's change is: ServerCore marks
+                        the live device and re-inits it on its next tick, not on this thread. Requested as soon as
+                        that family is written, not after the other families' queries (round 2): those can take up
+                        to their command timeout. */
                     var bus = VCTServer?.MainEventsBus;
-                    foreach (var family in changed)
-                    {
-                        bus?.Fire_LiveHardwareReconfigured(this,
-                            new VCT.Core.Events.LiveHardwareReconfiguredEventArgs(family, "sign-in reload from the database"));
-                    }
+                    var changed = CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(
+                        HardwareBL_Settings.Read(), signedInAt, () => loads.IsClosed,
+                        family => bus?.Fire_LiveHardwareReconfigured(this,
+                            new VCT.Core.Events.LiveHardwareReconfiguredEventArgs(family, "sign-in reload from the database")));
 
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done; re-initialising {0}.",
                         changed.Count == 0 ? "nothing" : string.Join(", ", changed));
