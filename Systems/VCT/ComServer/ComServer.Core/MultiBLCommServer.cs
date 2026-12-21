@@ -82,11 +82,15 @@ namespace Maba.VCT.CommServer.Core
                 ~30 s: the page's journal Subscribe, GetEvents and any Start/Stop waited behind it and timed out.
                 The reload now runs on a pool thread; one at a time, so two quick sign-ins do not overlap. Each
                 reads CalibratorSession.Email when it runs, so the last one leaves the latest calibrator loaded.
-                The 30 s network-logger refresh already runs these loads off the receive thread. */
+                The 30 s network-logger refresh already runs these loads off the receive thread.
+                Running in the background, the reload can finish after the page has configured the logger, so the
+                web-config stamp is taken here, still on the receive thread, before the next message is read: a
+                family configured after it keeps the page's setup (review of app #314, re-check). */
             _onEmailChanged = (sender, email) =>
             {
                 if (loads.IsClosed) return; // Stop() ran; a sign-in that raced it changes nothing
-                System.Threading.ThreadPool.QueueUserWorkItem(_ => ReloadForSignIn(loads, email));
+                var signedInAt = HardwareBL_Settings.CurrentWebConfigStamp;
+                System.Threading.ThreadPool.QueueUserWorkItem(_ => ReloadForSignIn(loads, email, signedInAt));
             };
             Maba.VCT.Common.CalibratorSession.EmailChanged += _onEmailChanged;
             StartNetworkLoggerRefresh(loads);
@@ -233,17 +237,13 @@ namespace Maba.VCT.CommServer.Core
         }
 
         /// <summary>
-        /// MBA-1071 (review of #129): the calibrator usually signs in first and saves a logger's setup in the app
-        /// afterwards, and a save sends the station nothing. So the network-logger list is re-read every rediscovery
-        /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
-        /// One small query per interval; quiet unless the list changes.
-        /// </summary>
-        /// <summary>
         /// MBA-1113: re-reads the station configuration for a newly signed-in calibrator. Runs on a pool thread, never
         /// on the WebSocket's receive thread (see Start), one at a time; it must never throw, since nothing on a pool
-        /// thread would catch it and an unhandled exception there ends the process.
+        /// thread would catch it and an unhandled exception there ends the process. <paramref name="signedInAt"/> is
+        /// <see cref="HardwareBL_Settings.CurrentWebConfigStamp"/> when the sign-in arrived: a family the web app
+        /// configured after it keeps the page's setup (review of app #314).
         /// </summary>
-        private void ReloadForSignIn(VCT.Core.Settings.NetworkLoggerLoads loads, string email)
+        private void ReloadForSignIn(VCT.Core.Settings.NetworkLoggerLoads loads, string email, long signedInAt)
         {
             lock (_signInReloadGate)
             {
@@ -252,7 +252,7 @@ namespace Maba.VCT.CommServer.Core
                 {
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
                     CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
-                    CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read());
+                    CalibratorDeviceConfigFromDb.TryApplyToHardwareSettings(HardwareBL_Settings.Read(), signedInAt);
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reload done. BL modules already running keep "
                         + "their cached channel set until the server is restarted.");
                 }
@@ -264,6 +264,12 @@ namespace Maba.VCT.CommServer.Core
             }
         }
 
+        /// <summary>
+        /// MBA-1071 (review of #129): the calibrator usually signs in first and saves a logger's setup in the app
+        /// afterwards, and a save sends the station nothing. So the network-logger list is re-read every rediscovery
+        /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
+        /// One small query per interval; quiet unless the list changes.
+        /// </summary>
         private void StartNetworkLoggerRefresh(VCT.Core.Settings.NetworkLoggerLoads loads)
         {
             var seconds = this.Settings4VCTServer?.RediscoverIntervalSeconds ?? 0;

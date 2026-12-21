@@ -658,8 +658,35 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             return ApplyTo(target, targetName, id, rate, interval, channelsCsv, addChannels);
         }
 
+        /// <summary>
+        /// MBA-1113: guards a family's rate, interval and channels between the web app's configuration (applied on
+        /// the WebSocket thread) and the database's (a sign-in reload, on a pool thread), together with
+        /// <see cref="HardwareBL_DeviceType.WebConfigStamp"/>.
+        /// </summary>
+        public static readonly object WebConfigGate = new object();
+
+        private static long _webConfigStamp;
+
+        /// <summary>
+        /// MBA-1113: the stamp of the last web configuration applied to any family (0 before the first). A sign-in
+        /// reload takes it when it is queued; a family whose own stamp is higher was configured by the page after
+        /// that sign-in, and the reload leaves it as the page set it.
+        /// </summary>
+        public static long CurrentWebConfigStamp => System.Threading.Interlocked.Read(ref _webConfigStamp);
+
         private static string ApplyTo(HardwareBL_DeviceType target, string targetName, string id,
                                       string rate, string interval, string channelsCsv, bool addChannels = false)
+        {
+            lock (WebConfigGate)
+            {
+                // stamped even when nothing differs: the page has said what it wants, and the database must not undo it
+                target.WebConfigStamp = System.Threading.Interlocked.Increment(ref _webConfigStamp);
+                return ApplyToUnderGate(target, targetName, id, rate, interval, channelsCsv, addChannels);
+            }
+        }
+
+        private static string ApplyToUnderGate(HardwareBL_DeviceType target, string targetName, string id,
+                                               string rate, string interval, string channelsCsv, bool addChannels)
         {
             /*  MBA-974: only report a field as applied when it actually differs from what target
                 already holds. Before this, resending the same rate/interval/channels (e.g. the app

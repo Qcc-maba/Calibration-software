@@ -131,7 +131,12 @@ namespace Maba.VCT.CommServer.Core
         /// For every family bucket that names a local master MabaID, replaces its scan rate, interval
         /// and channel set with the coordinator-saved DB config for that master.
         /// </summary>
-        public static void TryApplyToHardwareSettings(HardwareBL_Settings settings)
+        /// <param name="keepWebConfigAfter">
+        /// MBA-1113: for a sign-in reload, <see cref="HardwareBL_Settings.CurrentWebConfigStamp"/> when the sign-in
+        /// arrived. A family the web app configured after it keeps the page's rate, interval and channels. Null at
+        /// startup, where nothing has been configured yet.
+        /// </param>
+        public static void TryApplyToHardwareSettings(HardwareBL_Settings settings, long? keepWebConfigAfter = null)
         {
             if (settings == null)
             {
@@ -184,7 +189,7 @@ namespace Maba.VCT.CommServer.Core
                             continue;
                         }
 
-                        ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type);
+                        ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter);
                     }
                 }
             }
@@ -194,12 +199,58 @@ namespace Maba.VCT.CommServer.Core
             }
         }
 
+        /// <summary>
+        /// Writes the database's rate, interval and channels to a family - unless, on a sign-in reload, the web app
+        /// configured that family after the sign-in (MBA-1113, review of app #314). The reload runs in the
+        /// background, so the page's LoggerConfiguration can be applied while its queries run; the page does not
+        /// send it again, so overwriting it would leave the logger on the database's setup. Checked and written
+        /// under the gate the web configuration takes, so neither lands between the check and the write.
+        /// </summary>
+        /// <returns>true when the database's values were applied.</returns>
+        public static bool ApplyMeasurementConfig(
+            string familyName,
+            HardwareBL_DeviceType type,
+            HardwareBL_DeviceType.MeasurementRates? rate,
+            int? interval,
+            List<int> channels,
+            long? keepWebConfigAfter)
+        {
+            lock (HardwareBL_Settings.WebConfigGate)
+            {
+                if (keepWebConfigAfter.HasValue && type.WebConfigStamp > keepWebConfigAfter.Value)
+                {
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] {0}: configured by the web app after the sign-in; keeping its rate, interval and channels.",
+                        familyName);
+                    return false;
+                }
+
+                if (rate.HasValue)
+                {
+                    type.MeasurementRate = rate.Value;
+                }
+
+                if (interval.HasValue && interval.Value > 0)
+                {
+                    type.Interval = interval.Value;
+                }
+
+                if (channels != null && channels.Count > 0)
+                {
+                    type.Channels = channels;
+                }
+
+                return true;
+            }
+        }
+
         private static void ApplyBucketFromDb(
             SqlConnection conn,
             string email,
             string familyName,
             string mabaId,
-            HardwareBL_DeviceType type)
+            HardwareBL_DeviceType type,
+            long? keepWebConfigAfter)
         {
             // 1) Resolve the master (data logger) row + its saved rate/interval/protocol by MabaID.
             int loggerId;
@@ -260,21 +311,8 @@ namespace Maba.VCT.CommServer.Core
 
             // 3) Apply what the DB actually specifies; leave the rest as the local default.
             var rate = ParseRate(flowRate);
-            if (rate.HasValue)
-            {
-                type.MeasurementRate = rate.Value;
-            }
-
-            if (interval.HasValue && interval.Value > 0)
-            {
-                type.Interval = interval.Value;
-            }
-
             var channels = ParseChannels(channelLists);
-            if (channels.Count > 0)
-            {
-                type.Channels = channels;
-            }
+            ApplyMeasurementConfig(familyName, type, rate, interval, channels, keepWebConfigAfter);
 
             // 4) Connection: serial/GPIB masters keep their VCT.json tunnel. A network logger (protocol IP) is dialled from
             //    its DB address by CalibratorLoggerSettingsFromDb (MBA-1071); anything else is only reported.

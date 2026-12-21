@@ -48,6 +48,16 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         /// </summary>
         public event Action<ChannelMasterMap> ChannelMastersChanged;
 
+        /// <summary>
+        /// MBA-1113: when the web app last configured this family (LoggerConfiguration or SensorsAssociation),
+        /// as a value of <see cref="HardwareBL_Settings.CurrentWebConfigStamp"/>; 0 before it ever did. A sign-in
+        /// reload runs in the background, so it can finish after the page has configured the logger; it keeps a
+        /// family stamped after the sign-in rather than overwrite the page's setup with the database's.
+        /// Never saved to the file. Read and written under <see cref="HardwareBL_Settings.WebConfigGate"/>.
+        /// </summary>
+        [JsonIgnore]
+        public long WebConfigStamp { get; set; }
+
         public HardwareBL_DeviceType()
         {
         }
