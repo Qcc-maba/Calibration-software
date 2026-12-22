@@ -251,7 +251,7 @@ ORDER BY md.MabaID;";
                     {
                         picked = ReadComLogger(conn, email, station);
                     }
-                    catch (SqlException ex) when (ex.Number == TooManyArgumentsError)
+                    catch (SqlException ex) when (IsUnknownParameterError(ex.Number))
                     {
                         // MBA-1122: a database without the per-station port yet; the logger row, as before
                         VCT.Libs.Trace.Tracer.Info("[DB->HW] GetLogersConfiguredByCalibrator has no @WorkstationName yet; "
@@ -317,8 +317,15 @@ ORDER BY md.MabaID;";
             }
         }
 
-        /// <summary>SQL Server's "Procedure or function has too many arguments specified".</summary>
-        private const int TooManyArgumentsError = 8144;
+        /// <summary>
+        /// MBA-1122 (review of #159): whether a call failed only because the procedure does not have a parameter yet -
+        /// 8145 "is not a parameter for procedure" (an unknown name: what an older GetLogersConfiguredByCalibrator
+        /// raises for @WorkstationName) or 8144 "too many arguments specified".
+        /// </summary>
+        public static bool IsUnknownParameterError(int sqlErrorNumber)
+        {
+            return sqlErrorNumber == 8145 || sqlErrorNumber == 8144;
+        }
 
         private sealed class ComLoggerRow
         {

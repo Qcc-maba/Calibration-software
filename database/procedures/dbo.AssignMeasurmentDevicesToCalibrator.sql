@@ -112,7 +112,8 @@ DECLARE @IsStationComSave BIT =
     IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', 1, 0)
 
 IF @IsStationComSave = 1
-   AND NOT (@ComPort LIKE N'COM[1-9]' OR @ComPort LIKE N'COM[1-9][0-9]' OR @ComPort LIKE N'COM[1-2][0-9][0-9]')
+   AND (@ComPort IS NULL   /* review of #159: NOT (NULL LIKE ...) is unknown, not true */
+        OR NOT (@ComPort LIKE N'COM[1-9]' OR @ComPort LIKE N'COM[1-9][0-9]' OR @ComPort LIKE N'COM[1-2][0-9][0-9]'))
 THROW 51005, 'Incorrect @CommunicationDetails passed. A COM logger saved on a station needs a port COM1..COM299.', 1;
 
 DROP TABLE IF EXISTS #Channels
