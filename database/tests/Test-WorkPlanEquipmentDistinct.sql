@@ -3,7 +3,9 @@
     ---------------------------------------------------------------------------------------------
     Equipment is saved per car-day since MBA-1111, so a device used on three days has three live
     rows. EquipmentIds / EquipmentNames must still name it once per order (header item 8), in the
-    order the devices were first added, with no-car rows counted and deleted rows not.
+    order the devices were first added, with no-car rows counted and deleted rows not. Moving a
+    device from no car onto a car-day (new row, old one soft-deleted) must not reorder the list
+    (PR #155 review).
 
     Takes an external order that GetWorkPlanData already lists (so every page filter passes),
     soft-deletes its live equipment rows and writes its own inside a transaction that is rolled
@@ -52,7 +54,9 @@ INSERT @Dev (Id, Description)
 SELECT TOP 3 x.ID, x.Description FROM (
     SELECT md.ID, md.Description, ROW_NUMBER() OVER (PARTITION BY md.Description ORDER BY md.ID) AS rn
     FROM dbo.MeasurementDevices AS md
-    WHERE md.IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(md.Description)), N'') IS NOT NULL) AS x
+    WHERE md.IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(md.Description)), N'') IS NOT NULL
+      /* no earlier row on the test order, live or deleted: it would decide the device's place */
+      AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS h WHERE h.OrderWorkPlanId = @Wp AND h.MeasurementDeviceId = md.ID)) AS x
 WHERE x.rn = 1
 ORDER BY x.ID;
 SELECT @A = Id, @DescA = Description FROM @Dev WHERE Seq = 1;
@@ -72,13 +76,18 @@ BEGIN TRANSACTION;
 BEGIN TRY
     UPDATE dbo.MeasurementDevicesToOrderHeaders SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0;
 
-    /* B added first (no car), then A on three days, A again on no car, C only as a deleted row. */
+    /* B added first (no car), then A on three days and again on no car, C only as a deleted row.
+       Then B moves onto a car-day the way AssignEquipmentToOrder rule 3 does it: its no-car row is
+       soft-deleted and a new row (higher id than all of A's) is inserted. B must stay first. */
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @B, NULL, NULL, 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @A, @D1, @Car, 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @A, @D2, @Car, 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @A, @D3, @Car, 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @A, NULL, NULL, 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @C, @D1, @Car, 1);
+    UPDATE dbo.MeasurementDevicesToOrderHeaders SET IsDeleted = 1
+    WHERE OrderWorkPlanId = @Wp AND MeasurementDeviceId = @B AND CarId IS NULL AND IsDeleted = 0;
+    INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, AssigmentDate, CarId, IsDeleted) VALUES (@Wp, @B, @D2, @Car, 0);
 
     TRUNCATE TABLE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 50, @OrderNumber = @Order, @OrderBy = N'OrderWorkPlanId',
@@ -86,7 +95,7 @@ BEGIN TRY
     SELECT @Ids = w.EquipmentIds, @Names = w.EquipmentNames FROM #WP AS w WHERE CAST(w.OrderWorkPlanId AS INT) = @Wp;
 
     SET @Exp = CONCAT(@B, N', ', @A);
-    INSERT @Out VALUES (N'1 EquipmentIds: each device once, in first-added order, deleted row left out', @Exp, ISNULL(@Ids, N'(order not returned)'),
+    INSERT @Out VALUES (N'1 EquipmentIds: each device once, first-added order kept after a move, deleted one out', @Exp, ISNULL(@Ids, N'(order not returned)'),
         IIF(@Ids = @Exp, N'PASS', N'FAIL'));
     SET @Exp = CONCAT(@DescB, N', ', @DescA);
     INSERT @Out VALUES (N'2 EquipmentNames: the same, by name', @Exp, ISNULL(@Names, N'(order not returned)'),
