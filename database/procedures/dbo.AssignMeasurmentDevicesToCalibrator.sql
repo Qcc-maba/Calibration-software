@@ -40,6 +40,16 @@
     logger dialog (display only - readings are saved unrounded). Stored on the live relation. NULL
     leaves the saved choice as it is, so callers that do not send it change nothing. Refused with
     51004 when it is above the sensor's HighestDecimalPlaces (kyulan HighestPrecision), when known.
+
+    MBA-1122 (2026-12-22): a COM port belongs to the station PC the logger is plugged into, not to the
+    logger. Stored once on MeasurementDevices.IP, the last station's port was pre-filled on the next
+    station and opened by its ComServer. @WorkstationName is the station the app runs on (reported
+    by its ComServer). With it, a COM save goes to dbo.LoggerStationComPort for that station and the
+    logger row's IP is left alone. That row stays the fallback for stations that never saved one
+    (decision 1, Jira 39231). Without it (a page not on a station, an older installer) the save is
+    exactly what it was (decision 2). Network loggers are unchanged: an address is the logger's own.
+    A station save with something that is not COM1..COM299 is refused with 51005, rather than
+    written to the shared row.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -52,7 +62,8 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @UnitId INT NULL,
 @WorkRangeUnitId INT NULL,
 @ChannelNumbers NVARCHAR(MAX),
-@DecimalPlaces TINYINT = NULL
+@DecimalPlaces TINYINT = NULL,
+@WorkstationName NVARCHAR(128) = NULL
 
 AS
 BEGIN
@@ -94,6 +105,16 @@ IF @DecimalPlaces IS NOT NULL
                      AND @DecimalPlaces > HighestDecimalPlaces))
 THROW 51004, 'Incorrect @DecimalPlaces passed. It is above the sensor''s highest resolution.', 1;
 
+/* MBA-1122: a COM save made on a named station keeps its port per station. */
+DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
+DECLARE @ComPort NVARCHAR(100) = UPPER(LTRIM(RTRIM(@CommunicationDetails)))
+DECLARE @IsStationComSave BIT =
+    IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', 1, 0)
+
+IF @IsStationComSave = 1
+   AND NOT (@ComPort LIKE N'COM[1-9]' OR @ComPort LIKE N'COM[1-9][0-9]' OR @ComPort LIKE N'COM[1-2][0-9][0-9]')
+THROW 51005, 'Incorrect @CommunicationDetails passed. A COM logger saved on a station needs a port COM1..COM299.', 1;
+
 DROP TABLE IF EXISTS #Channels
 
 CREATE TABLE #Channels
@@ -118,11 +139,28 @@ BEGIN TRY
 	SET FlowRate = @FlowRate,
 		Interval = @Interval,
 		Connection = @CommunicationProtocol,
-		IP = @CommunicationDetails,
+		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below */
+		IP = IIF(@IsStationComSave = 1, IP, @CommunicationDetails),
 		UpdateDate = GETDATE(),
 		UpdateUserID = @LoggedInUserId
 	WHERE ID = @LoggerMeasurementDeviceId
-	
+
+	IF @IsStationComSave = 1
+	BEGIN
+		UPDATE [dbo].[LoggerStationComPort]
+		SET COMAddress = @ComPort, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId
+		WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
+		  AND WorkstationName = @Workstation
+		  AND COMAddress <> @ComPort
+
+		/* serialised by the logger-row UPDATE above, which every save of this logger takes first */
+		INSERT [dbo].[LoggerStationComPort]([LoggerMeasurementDeviceId],[WorkstationName],[COMAddress],[UpdateUserID])
+		SELECT @LoggerMeasurementDeviceId, @Workstation, @ComPort, @LoggedInUserId
+		WHERE NOT EXISTS (SELECT 1 FROM [dbo].[LoggerStationComPort]
+		                  WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
+		                    AND WorkstationName = @Workstation)
+	END
+
 	/* MBA-902: record WHO configured this. The insert named only the two device ids, so
 	   UpdateUserID stayed NULL on every relation ever created - which is why the logger popup
 	   could not tell one calibrator's configuration from another's and showed everybody
