@@ -72,6 +72,8 @@
 --      b. A device with no name is listed in EquipmentNames as its MABA number (else '-'), so
 --         EquipmentNames has as many entries as EquipmentIds. STRING_AGG used to skip it, and
 --         every later name then sat next to the wrong id. 0 orders carried one on 2026-12-22.
+--         Limit: both lists are NVARCHAR(800) and cut silently past that, names first, so on an
+--         order with that many devices the lengths can still differ (size out of scope here).
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -395,7 +397,8 @@ BEGIN
 	   to insert the split value itself - the CAR id - and the main query matched it against
 	   OrderWorkPlanId, so the car filter returned the orders whose id happened to equal a car id.
 	   With a date range (the coordinator's calibration-date filter sends @DateFrom = @DateTo) only
-	   the car-days inside it count, the same days #CarsAndPlacement lists in the Cars column. */
+	   the car-days inside it count, the same days #CarsAndPlacement lists in the Cars column -
+	   except on external-orders, where Cars lists all of the order's cars. */
 	INSERT #CarsIds([OrderWorkPlanId])
 	SELECT DISTINCT c.OrderWorkPlanId
 	FROM STRING_SPLIT(@CarsIds,',') as sp

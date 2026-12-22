@@ -59,8 +59,8 @@ SELECT TOP 3 x.ID, x.Description FROM (
       AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevicesToOrderHeaders AS h WHERE h.OrderWorkPlanId = @Wp AND h.MeasurementDeviceId = md.ID)) AS x
 WHERE x.rn = 1
 ORDER BY x.ID;
-SELECT @A = Id, @DescA = Description FROM @Dev WHERE Seq = 1;
-SELECT @B = Id, @DescB = Description FROM @Dev WHERE Seq = 2;
+SELECT @A = Id, @DescA = LTRIM(RTRIM(Description)) FROM @Dev WHERE Seq = 1;
+SELECT @B = Id, @DescB = LTRIM(RTRIM(Description)) FROM @Dev WHERE Seq = 2;
 SELECT @C = Id FROM @Dev WHERE Seq = 3;
 
 IF @AdminEmail IS NULL OR @Wp IS NULL OR @Car IS NULL OR @C IS NULL

@@ -66,9 +66,9 @@ SELECT TOP 3 x.ID, x.Description, x.MabaID FROM (
 WHERE x.rn = 1
 ORDER BY x.ID;
 DECLARE @A INT, @N INT, @B INT, @DescA NVARCHAR(400), @DescB NVARCHAR(400), @NoNameAs NVARCHAR(100);
-SELECT @A = Id, @DescA = Description FROM @Dev WHERE Seq = 1;
+SELECT @A = Id, @DescA = LTRIM(RTRIM(Description)) FROM @Dev WHERE Seq = 1;
 SELECT @N = Id, @NoNameAs = COALESCE(NULLIF(LTRIM(RTRIM(MabaID)), N''), N'-') FROM @Dev WHERE Seq = 2;
-SELECT @B = Id, @DescB = Description FROM @Dev WHERE Seq = 3;
+SELECT @B = Id, @DescB = LTRIM(RTRIM(Description)) FROM @Dev WHERE Seq = 3;
 
 IF @AdminEmail IS NULL OR @Wp IS NULL OR @Car3 IS NULL OR @B IS NULL
 BEGIN
