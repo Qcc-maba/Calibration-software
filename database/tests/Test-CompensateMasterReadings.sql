@@ -24,6 +24,10 @@
      10  rolled back
      11  (when the local copy has it) 30-1161 at 26.05 / 31.25 = GetMasterValuesAfterCorrection,
          the ticket's example
+     12  a pair key with the same temperature reading twice still pairs (one temperature)
+     13  a reading in exponent form (1e-7) does not fail the call
+     14  (when the copy has merged devices) an old %RH number such as 30-1000-2 answers for RH
+         and gives no device when read as temperature
 
     Run (local CalibratorStageTest):
         Invoke-CalibratorStageLocalSqlFile.ps1 -Database CalibratorStageTest -Path database\tests\Test-CompensateMasterReadings.sql
@@ -47,10 +51,15 @@ DECLARE @TempUnit INT = (SELECT TOP 1 MeasurementDeviceUnitId FROM dbo.Measureme
 DECLARE @RhUnit   INT = (SELECT TOP 1 MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits
                          WHERE LTRIM(RTRIM(ShortNameEn)) = N'%RH' AND ISNULL(IsDeleted, 0) = 0);
 
+/* 31-77 needs a current temperature certificate, or the expected values below are NULL and the
+   JSON built from them is broken (review of #154) */
 IF @TMaster IS NULL OR @HMaster IS NULL OR @TempUnit IS NULL OR @RhUnit IS NULL
+   OR NOT EXISTS (SELECT 1 FROM dbo.fnMasterValueAfterCorrection(@TMaster, 25.0,
+                     (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(NameEn)) = NCHAR(176) + N'C' ORDER BY ID))
+                  WHERE CorrectedExact IS NOT NULL AND CertificateTop IS NOT NULL)
 BEGIN
     SELECT N'all' AS Step, N'SKIP' AS Result,
-           CONCAT(N'fixture missing: 31-77 ', @TMaster, N', humidity master ', @HMaster,
+           CONCAT(N'fixture missing: 31-77 ', @TMaster, N' (with a temperature certificate), humidity master ', @HMaster,
                   N', degC unit ', @TempUnit, N', RH unit ', @RhUnit) AS Detail;
     RETURN;
 END;
@@ -86,7 +95,16 @@ DECLARE @Data NVARCHAR(MAX) = CONCAT(N'[',
     N'{"K":10,"M":"no-such-maba-1118","Q":"T","R":25.0},',
     N'{"K":11,"M":"31-77","Q":"T","R":null},',
     N'{"K":12,"M":"', @HMaba, N'","Q":"T","R":25.0},',
-    N'{"K":13,"M":"31-77","Q":"T","R":', @Beyond, N'}]');
+    N'{"K":13,"M":"31-77","Q":"T","R":', @Beyond, N'},',
+    /* the same temperature twice on one key */
+    N'{"K":14,"M":"31-77","Q":"T","R":25.0,"P":"c"},',
+    N'{"K":15,"M":"31-77","Q":"T","R":25.0,"P":"c"},',
+    N'{"K":16,"M":"', @HMaba, N'","Q":"RH","R":40.0,"P":"c"},',
+    /* exponent form, as JSON.stringify writes 0.0000001 */
+    N'{"K":17,"M":"31-77","Q":"T","R":1e-7},',
+    /* an old %RH number of a merged device, read in each quantity */
+    N'{"K":18,"M":"30-1000-2","Q":"T","R":25.0},',
+    N'{"K":19,"M":"30-1000-2","Q":"RH","R":40.0}]');
 DECLARE @LiveData NVARCHAR(MAX) = CONCAT(N'[',
     N'{"Key":"T","MabaID":"31-77","UnitId":', @TempUnit, N',"Reading":25.0,"PairId":"', @P1, N'"},',
     N'{"Key":"H","MabaID":"', @HMaba, N'","UnitId":', @RhUnit, N',"Reading":40.0,"PairId":"', @P1, N'"},',
@@ -187,6 +205,28 @@ FROM @Errors;
 INSERT INTO @Results
 SELECT N'10. rolled back', IIF(COUNT(*) = 0, N'PASS', N'FAIL'), CONCAT(COUNT(*), N' sets left on ', @HMaba)
 FROM dbo.DeviceCorrectionSets WHERE MeasurementDevicesId = @HMaster;
+
+INSERT INTO @Results
+SELECT N'12. the same temperature twice on one key still pairs',
+       IIF(c.Value IS NOT NULL AND c.Value = a.Value AND c.TemperatureUsed = a.TemperatureUsed, N'PASS', N'FAIL'),
+       CONCAT(N'RH ', c.Value, N' at ', c.TemperatureUsed, N'; single pair ', a.Value, N' at ', a.TemperatureUsed)
+FROM #Out AS c CROSS JOIN #Out AS a
+WHERE c.K = 16 AND a.K = 5;
+
+INSERT INTO @Results
+SELECT N'13. exponent-form reading accepted', IIF(COUNT(*) = 1 AND MAX(MeasurementDevicesId) = @TMaster, N'PASS', N'FAIL'),
+       CONCAT(COUNT(*), N' row, value ', MAX(Value))
+FROM #Out WHERE K = 17;
+
+DECLARE @Merged INT = (SELECT MeasurementDevicesId FROM dbo.fnDeviceForMabaId(N'30-1000-2'));
+INSERT INTO @Results
+SELECT N'14. old %RH number: RH only',
+       CASE WHEN @Merged IS NULL THEN N'SKIP'
+            WHEN t.MeasurementDevicesId IS NULL AND t.Value IS NULL AND h.MeasurementDevicesId = @Merged THEN N'PASS'
+            ELSE N'FAIL' END,
+       CONCAT(N'as T: device ', t.MeasurementDevicesId, N'; as RH: device ', h.MeasurementDevicesId, N' (expected ', @Merged, N')')
+FROM #Out AS t CROSS JOIN #Out AS h
+WHERE t.K = 18 AND h.K = 19;
 
 /* the ticket's example, when the copy holds 30-1161 with both certificates */
 DECLARE @L1161 INT = (SELECT MeasurementDevicesId FROM dbo.fnDeviceForMabaId(N'30-1161'));
