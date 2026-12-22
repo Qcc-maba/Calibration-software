@@ -245,3 +245,7 @@ BODIES      | DIFFERS    | dbo.AssignMeasurmentPointsToOrderDetailsItemsV2     |
 BODIES      | DIFFERS    | dbo.AssignProductIdentificationData                 | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
 BODIES      | DIFFERS    | stg.MergeOrdersData                                 | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.CalibrationReportRevision[ .]*                | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
+
+# ---- MBA-1118 imported logger files compensated at import: on STAGE 2026-12-22, PROD not yet ----
+# Read-only procedure called by app PR #319. PROD: deploy it before app stg -> main. Delete this line in that change.
+ROUTINES    | STAGE only | dbo.CompensateMasterReadings                        | MBA-1118 (CS PR #154), on STAGE 2026-12-22, not deployed to PROD yet
