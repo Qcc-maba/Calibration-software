@@ -349,6 +349,18 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
             }
         }
 
+        /// <summary>MBA-1122: dbo.GetLogersConfiguredByCalibrator for the dump, with @WorkstationName when given.</summary>
+        private static SqlDataReader OpenConfiguredLoggers(SqlConnection conn, string email, string station)
+        {
+            var cmd = new SqlCommand("dbo.GetLogersConfiguredByCalibrator", conn) { CommandType = CommandType.StoredProcedure };
+            cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 256).Value = email;
+            if (!string.IsNullOrWhiteSpace(station))
+            {
+                cmd.Parameters.Add("@WorkstationName", SqlDbType.NVarChar, 128).Value = station;
+            }
+            return cmd.ExecuteReader();
+        }
+
         /// <summary>
         /// Prints every column and row returned by dbo.GetLogersConfiguredByCalibrator (for diagnosing SP output).
         /// Usage: ConsoleHost.exe --dump-calibrator-loggers [email] — email optional if CalibratorUserEmail / CALIBRATOR_USER_EMAIL is set.
@@ -383,51 +395,59 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
                 }
 
                 Console.OutputEncoding = Encoding.UTF8;
-                Console.WriteLine("dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = " + email);
+                // MBA-1122 (review of #159): as ComServer asks - this PC's name, so the port shown is the one it opens
+                var station = Environment.MachineName;
+                Console.WriteLine("dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = " + email
+                    + ", @WorkstationName = " + station);
                 Console.WriteLine(new string('=', 80));
 
                 using (var conn = new SqlConnection(cs))
                 {
                     conn.Open();
-                    using (var cmd = new SqlCommand("dbo.GetLogersConfiguredByCalibrator", conn))
+                    SqlDataReader reader;
+                    try
                     {
-                        cmd.CommandType = CommandType.StoredProcedure;
-                        cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 256).Value = email;
+                        reader = OpenConfiguredLoggers(conn, email, station);
+                    }
+                    catch (SqlException ex) when (Maba.VCT.CommServer.Core.CalibratorLoggerSettingsFromDb.IsUnknownParameterError(ex.Number))
+                    {
+                        Console.WriteLine("(this database has no @WorkstationName yet; the logger row's port is shown)");
+                        reader = OpenConfiguredLoggers(conn, email, null);
+                    }
 
-                        using (var r = cmd.ExecuteReader())
+                    using (var r = reader)
+                    {
+                        if (!r.HasRows)
                         {
-                            if (!r.HasRows)
-                            {
-                                Console.WriteLine("(no rows)");
-                                return;
-                            }
+                            Console.WriteLine("(no rows)");
+                            return;
+                        }
 
-                            var n = r.FieldCount;
-                            var headers = new string[n];
+                        var n = r.FieldCount;
+                        var headers = new string[n];
+                        for (var i = 0; i < n; i++)
+                        {
+                            headers[i] = r.GetName(i) ?? ("Col" + i);
+                        }
+
+                        Console.WriteLine(string.Join(" | ", headers));
+                        Console.WriteLine(new string('-', 80));
+
+                        var row = 0;
+                        while (r.Read())
+                        {
+                            row++;
+                            var cells = new string[n];
                             for (var i = 0; i < n; i++)
                             {
-                                headers[i] = r.GetName(i) ?? ("Col" + i);
+                                cells[i] = r.IsDBNull(i) ? "(null)" : Convert.ToString(r.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
                             }
 
-                            Console.WriteLine(string.Join(" | ", headers));
-                            Console.WriteLine(new string('-', 80));
-
-                            var row = 0;
-                            while (r.Read())
-                            {
-                                row++;
-                                var cells = new string[n];
-                                for (var i = 0; i < n; i++)
-                                {
-                                    cells[i] = r.IsDBNull(i) ? "(null)" : Convert.ToString(r.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
-                                }
-
-                                Console.WriteLine(string.Join(" | ", cells));
-                            }
-
-                            Console.WriteLine(new string('-', 80));
-                            Console.WriteLine("Total rows: " + row);
+                            Console.WriteLine(string.Join(" | ", cells));
                         }
+
+                        Console.WriteLine(new string('-', 80));
+                        Console.WriteLine("Total rows: " + row);
                     }
                 }
             }

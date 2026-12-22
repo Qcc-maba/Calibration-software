@@ -1144,6 +1144,23 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual("Error", (string)replies[1]["op"]);
         }
 
+        [TestMethod]
+        public void GetStation_AnswersThePcName_WithoutAJournal()
+        {
+            // MBA-1122: the app keys a serial logger's COM port by this name
+            var server = new ServerCore();
+            var client = new MockComLayer();
+            var host = new WebSocketDeviceHost(new EventsBus(), client, "c");
+            server.RegisterWebSocketClient("c", host);
+
+            client.SimulateStringDataReceived("{\"op\":\"GetStation\"}");
+
+            var reply = JObject.Parse(client.SentStrings.Single());
+            Assert.AreEqual("Station", (string)reply["op"]);
+            Assert.AreEqual(Environment.MachineName, (string)reply["name"]);
+            Assert.IsFalse(host.JournalSubscribed);
+        }
+
         #endregion
     }
 }

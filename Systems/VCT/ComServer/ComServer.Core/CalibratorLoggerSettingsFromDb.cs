@@ -245,40 +245,23 @@ ORDER BY md.MabaID;";
                         return;
                     }
 
-                    int? loggerDeviceId = null;
-                    string comPort = null;
-                    string protocol = null;
-
-                    using (var cmd = new SqlCommand("dbo.GetLogersConfiguredByCalibrator", conn))
+                    var station = Environment.MachineName;
+                    ComLoggerRow picked;
+                    try
                     {
-                        cmd.CommandType = CommandType.StoredProcedure;
-                        cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 256).Value = email;
-
-                        using (var r = cmd.ExecuteReader())
-                        {
-                            while (r.Read())
-                            {
-                                if (r.IsDBNull(r.GetOrdinal("LoggerMeasurementDeviceId")))
-                                {
-                                    continue;
-                                }
-
-                                var id = r.GetInt32(r.GetOrdinal("LoggerMeasurementDeviceId"));
-                                var proto = r["CommunicationProtocol"] as string;
-                                var details = r["CommunicationDetails"] as string;
-
-                                if (!IsComProtocol(proto) || !LooksLikeComPort(details))
-                                {
-                                    continue;
-                                }
-
-                                loggerDeviceId = id;
-                                comPort = details.Trim().ToUpperInvariant();
-                                protocol = proto;
-                                break;
-                            }
-                        }
+                        picked = ReadComLogger(conn, email, station);
                     }
+                    catch (SqlException ex) when (IsUnknownParameterError(ex.Number))
+                    {
+                        // MBA-1122: a database without the per-station port yet; the logger row, as before
+                        VCT.Libs.Trace.Tracer.Info("[DB->HW] GetLogersConfiguredByCalibrator has no @WorkstationName yet; "
+                            + "reading the port from the logger row.");
+                        picked = ReadComLogger(conn, email, null);
+                    }
+
+                    int? loggerDeviceId = picked?.LoggerDeviceId;
+                    string comPort = picked?.ComPort;
+                    string protocol = picked?.Protocol;
 
                     if (loggerDeviceId == null || comPort == null)
                     {
@@ -316,11 +299,12 @@ ORDER BY md.MabaID;";
                     tunnel.SerialBaudRate = baud;
 
                     VCT.Libs.Trace.Tracer.Info(
-                        "[DB->HW] Applied logger from DB for {0}: protocol={1}, port={2}, baud={3} (GetLogersConfiguredByCalibrator + GetAllCalibrationDevices).",
+                        "[DB->HW] Applied logger from DB for {0}: protocol={1}, port={2} ({4}), baud={3} (GetLogersConfiguredByCalibrator + GetAllCalibrationDevices).",
                         email,
                         protocol,
                         comPort,
-                        baud);
+                        baud,
+                        picked.SavedOnStation ? "saved on " + station : "logger row");
                 }
             }
             catch (Exception ex)
@@ -331,6 +315,90 @@ ORDER BY md.MabaID;";
                 }
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] Failed to load/apply calibrator logger settings: {0}", ex.Message);
             }
+        }
+
+        /// <summary>
+        /// MBA-1122 (review of #159): whether a call failed only because the procedure does not have a parameter yet -
+        /// 8145 "is not a parameter for procedure" (an unknown name: what an older GetLogersConfiguredByCalibrator
+        /// raises for @WorkstationName) or 8144 "too many arguments specified".
+        /// </summary>
+        public static bool IsUnknownParameterError(int sqlErrorNumber)
+        {
+            return sqlErrorNumber == 8145 || sqlErrorNumber == 8144;
+        }
+
+        private sealed class ComLoggerRow
+        {
+            public int LoggerDeviceId;
+            public string ComPort;
+            public string Protocol;
+            public bool SavedOnStation;
+        }
+
+        /// <summary>
+        /// The serial logger whose port this station opens: the first COM logger the calibrator owns, preferring one
+        /// whose port was saved on this station (MBA-1122, <c>PortSavedOnStation</c>). A COM port belongs to the PC the
+        /// logger is plugged into; with no <paramref name="station"/>, or a database without the per-station port, the
+        /// port is the one on the logger row, as before. Null when the calibrator owns no COM logger.
+        /// </summary>
+        private static ComLoggerRow ReadComLogger(SqlConnection conn, string email, string station)
+        {
+            ComLoggerRow first = null;
+            using (var cmd = new SqlCommand("dbo.GetLogersConfiguredByCalibrator", conn))
+            {
+                cmd.CommandType = CommandType.StoredProcedure;
+                cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 256).Value = email;
+                if (!string.IsNullOrWhiteSpace(station))
+                {
+                    cmd.Parameters.Add("@WorkstationName", SqlDbType.NVarChar, 128).Value = station;
+                }
+
+                using (var r = cmd.ExecuteReader())
+                {
+                    var savedOnStationOrdinal = -1;
+                    for (var i = 0; i < r.FieldCount; i++)
+                    {
+                        if (string.Equals(r.GetName(i), "PortSavedOnStation", StringComparison.OrdinalIgnoreCase))
+                        {
+                            savedOnStationOrdinal = i;
+                        }
+                    }
+
+                    while (r.Read())
+                    {
+                        if (r.IsDBNull(r.GetOrdinal("LoggerMeasurementDeviceId")))
+                        {
+                            continue;
+                        }
+
+                        var proto = r["CommunicationProtocol"] as string;
+                        var details = r["CommunicationDetails"] as string;
+                        if (!IsComProtocol(proto) || !LooksLikeComPort(details))
+                        {
+                            continue;
+                        }
+
+                        var row = new ComLoggerRow
+                        {
+                            LoggerDeviceId = r.GetInt32(r.GetOrdinal("LoggerMeasurementDeviceId")),
+                            ComPort = details.Trim().ToUpperInvariant(),
+                            Protocol = proto,
+                            SavedOnStation = savedOnStationOrdinal >= 0
+                                && !r.IsDBNull(savedOnStationOrdinal)
+                                && Convert.ToBoolean(r.GetValue(savedOnStationOrdinal)),
+                        };
+                        if (row.SavedOnStation)
+                        {
+                            return row;
+                        }
+                        if (first == null)
+                        {
+                            first = row;
+                        }
+                    }
+                }
+            }
+            return first;
         }
     }
 }

@@ -31,10 +31,18 @@
     dropping it instead would have emptied the popup for everyone on the day of the change.
 
     Pass @OnlyMine = 0 to see every configured logger, which is what this did before.
+
+    MBA-1122 (2026-12-22): @WorkstationName, the station PC asking (ComServer passes its
+    Environment.MachineName; the app passes what ComServer reported to it). For a COM logger,
+    CommunicationDetails is then the port saved on THAT station (dbo.LoggerStationComPort), else the
+    logger row's value as before (decision 1, Jira 39231). PortSavedOnStation says which one it is,
+    so ComServer can prefer a logger that was actually set up on this PC. Without @WorkstationName
+    nothing changes. Rows and their order are unchanged either way: the join is one row at most.
 */
-CREATE OR ALTER PROCEDURE [dbo].[GetLogersConfiguredByCalibrator] 
+CREATE OR ALTER PROCEDURE [dbo].[GetLogersConfiguredByCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
-@OnlyMine BIT = 1
+@OnlyMine BIT = 1,
+@WorkstationName NVARCHAR(128) = NULL
 AS
 BEGIN
 SET NOCOUNT ON;
@@ -47,6 +55,8 @@ SELECT
 ,@SourceId = d.SourceId
 FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 
+DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
+
 	SELECT
 	       l.LoggerMeasurementDeviceId,
 	       l.FlowRate,
@@ -57,14 +67,17 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 	       l.Model,
 	       l.Manufacturer,
 	       l.ConnectionPoints,
-	       l.CountAssignedLoggers
+	       l.CountAssignedLoggers,
+	       l.PortSavedOnStation
 	FROM (
 		SELECT DISTINCT
 		       ltc.ID as LoggerMeasurementDeviceId,
-		       ltc.FlowRate,	
-			   ltc.Interval,	
-			   ltc.Connection as CommunicationProtocol,	
-			   ltc.IP AS CommunicationDetails,
+		       ltc.FlowRate,
+			   ltc.Interval,
+			   ltc.Connection as CommunicationProtocol,
+			   -- MBA-1122: a COM logger's port is this station's, when it saved one
+			   IIF(sp.COMAddress IS NOT NULL, sp.COMAddress, ltc.IP) AS CommunicationDetails,
+			   CAST(IIF(sp.COMAddress IS NOT NULL, 1, 0) AS BIT) AS PortSavedOnStation,
 			   -- MBA-902: identity + channel count, which the popup had no way to get
 			   ltc.MabaID,
 			   ltc.Model,
@@ -74,6 +87,9 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 		FROM dbo.MeasurementDevices as ltc
 		JOIN dbo.MeasurementDevicesMainClasses as mc ON ltc.MainClassId = mc.Id
 		JOIN dbo.SensorToLoggerRelation as srl ON ltc.ID = srl.LoggerMeasurementDeviceId AND srl.IsDeleted = 0
+		LEFT JOIN dbo.LoggerStationComPort as sp ON sp.LoggerMeasurementDeviceId = ltc.ID
+		                                        AND sp.WorkstationName = @Workstation
+		                                        AND UPPER(LTRIM(RTRIM(ltc.Connection))) = N'COM'
 		WHERE mc.NameEnglish = 'Data logger' AND ltc.IsDeleted = 0
 		  -- MBA-902: this caller's own configurations, plus the ones that predate owner tracking
 		  AND (@OnlyMine = 0
