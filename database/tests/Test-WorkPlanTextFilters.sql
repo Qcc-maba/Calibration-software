@@ -13,7 +13,7 @@
     internal order. Each filtered column gets its own marker with an apostrophe, so a filter bound
     to the wrong column misses the order.
         1  each text filter, given its own marker, finds the marked order              (9 rows)
-        2  @WorkPlanOpenDate (now a typed parameter) finds the marked order
+        2  @WorkPlanOpenDate (now a typed parameter) finds only the marked order (fixed date)
         3  an order with no confirmation status reads the 'New' status name (or '' without one)
         4  ' OR 1=1 -- in @ClientName is text: no rows, not every row
         5  an @OrderBy carrying a statement runs nothing and still returns rows
@@ -113,13 +113,15 @@ BEGIN TRY
     UPDATE dbo.OrderDetailsItems
        SET OrdersDeviceManufacturer = @Mark + N'O''Brien צ''ק', DeviceModel = @Mark + N'model צ''ג', SerialNumber = @Mark + N'SN''1121'
      WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
-    /* Whole seconds, so the typed DATETIME2(0) parameter can equal it; no confirmation status, for case 3. */
+    /* A fixed open date no real order has (whole seconds, so the typed DATETIME2(0) parameter can
+       equal it, and never NULL, which would send no date filter at all); no confirmation status,
+       for case 3. */
+    SET @OpenDate = '2001-02-03T04:05:06';
     UPDATE dbo.OrderWorkPlans
        SET Notes = @Mark + N'note צ''ק',
-           WorkPlanOpenDate = CAST(CAST(WorkPlanOpenDate AS DATETIME2(0)) AS DATETIME2),
+           WorkPlanOpenDate = @OpenDate,
            ClientConfirmationStatusId = NULL
      WHERE OrderWorkPlanId = @Wp;
-    SELECT @OpenDate = CAST(WorkPlanOpenDate AS DATETIME2(0)) FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @Wp;
 
     /* 1 each text filter finds the marked order by its own column. Parameter names come from @Filters only. */
     DECLARE f CURSOR LOCAL FAST_FORWARD FOR SELECT ParamName, SearchText FROM @Filters ORDER BY Seq;
@@ -160,9 +162,9 @@ BEGIN TRY
         SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
         IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'2 @WorkPlanOpenDate: ', @Err, N' ', @Msg); GOTO Done; END
     END CATCH
-    INSERT @Out VALUES (N'2 @WorkPlanOpenDate finds the marked order', CONCAT(N'order ', @Wp, N' listed'),
+    INSERT @Out VALUES (N'2 @WorkPlanOpenDate finds only the marked order', CONCAT(N'order ', @Wp, N' only'),
         ISNULL(CONCAT(@Err, N' ', @Msg), CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0))),
-        IIF(@Err IS NULL AND @Hit = 1, N'PASS', N'FAIL'));
+        IIF(@Err IS NULL AND @Hit = 1 AND @Rows = 1, N'PASS', N'FAIL'));
 
     /* 3 the status-name default, now a bound parameter in the select list. Same lookup as the
        procedure; '' when the database has no New status, as before. */
