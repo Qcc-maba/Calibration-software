@@ -64,6 +64,14 @@
 --      three days has three live rows and was listed three times (STAGE 2026-12-22: 2 orders,
 --      6 repeated names; PROD 0). This list stays the order's total for the order row; a screen
 --      that shows one day reads that day's rows itself (Jira MBA-1111 39202).
+--   9. MBA-1120: two fixes found in the review of MBA-1111.
+--      a. The car filter (@CarsIds) returns the orders those cars drive. It used to put the car id
+--         where the order id belongs, so it matched orders whose id equalled a car id. With
+--         @DateFrom/@DateTo only car-days inside the range count (the coordinator's
+--         calibration-date filter sends both as one day): "car 5 on 22.12", not "car 5 ever".
+--      b. A device with no name is listed in EquipmentNames as its MABA number (else '-'), so
+--         EquipmentNames has as many entries as EquipmentIds. STRING_AGG used to skip it, and
+--         every later name then sat next to the wrong id. 0 orders carried one on 2026-12-22.
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -383,12 +391,18 @@ BEGIN
 	(
 	[OrderWorkPlanId] INT
 	)
-	INSERT #CarsIds([OrderWorkPlanId])	
-	SELECT DISTINCT value 
+	/* MBA-1120 (header item 9): the ORDER that a requested car drives on a live car-day. This used
+	   to insert the split value itself - the CAR id - and the main query matched it against
+	   OrderWorkPlanId, so the car filter returned the orders whose id happened to equal a car id.
+	   With a date range (the coordinator's calibration-date filter sends @DateFrom = @DateTo) only
+	   the car-days inside it count, the same days #CarsAndPlacement lists in the Cars column. */
+	INSERT #CarsIds([OrderWorkPlanId])
+	SELECT DISTINCT c.OrderWorkPlanId
 	FROM STRING_SPLIT(@CarsIds,',') as sp
-    JOIN [dbo].[CarsToOrder] as c ON sp.value = c.CarId
+    JOIN [dbo].[CarsToOrder] as c ON c.CarId = TRY_CAST(LTRIM(RTRIM(sp.value)) AS INT)
 	JOIN [dbo].[OrderWorkPlans] as wp ON wp.OrderWorkPlanId = c.OrderWorkPlanId
 	WHERE wp.IsCancelled = 0 AND c.IsDeleted = 0
+	  AND (@DateFrom IS NULL OR @DateTo IS NULL OR (c.AssignDate >= @DateFrom AND c.AssignDate <= @DateTo))
 
 	IF @MainCategory IS NOT NULL
 	BEGIN
@@ -562,17 +576,21 @@ BEGIN
 	   a device on three days has three live rows, and the list used to name it three times.
 	   Ordered by the device's FIRST row on the order, deleted rows included (PR #155 review): a
 	   device moved from no car onto a car-day gets a new, higher row id (its no-car row is
-	   soft-deleted), so ordering by live rows alone reshuffled the list after an ordinary save. */
+	   soft-deleted), so ordering by live rows alone reshuffled the list after an ordinary save.
+	   MBA-1120 (header item 9): STRING_AGG skips NULL, so a device with no Description was in
+	   EquipmentIds but not in EquipmentNames, and every name after it sat next to the wrong id.
+	   A missing name is listed as its MABA number, else '-', so both lists have the same length. */
 	INSERT INTO #WorkPlanEquipment (OrderWorkPlanId, EquipmentIds, EquipmentNames)
 	SELECT d.OrderWorkPlanId,
 	       STRING_AGG(CAST(d.MeasurementDeviceId AS NVARCHAR(MAX)),', ') WITHIN GROUP (ORDER BY d.FirstRowId) as EquipmentIds,
-	       STRING_AGG(d.Description,', ') WITHIN GROUP (ORDER BY d.FirstRowId) as EquipmentNames
+	       STRING_AGG(COALESCE(NULLIF(LTRIM(RTRIM(d.Description)),N''),
+	                           NULLIF(LTRIM(RTRIM(d.MabaID)),N''), N'-'),', ') WITHIN GROUP (ORDER BY d.FirstRowId) as EquipmentNames
 	FROM (
-		SELECT coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description,
+		SELECT coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description, ce.MabaID,
 		       MIN(coh.MeasurementDevicesToOrderHeadersId) AS FirstRowId   -- when the device was first added, live or not
 		FROM [dbo].[MeasurementDevicesToOrderHeaders] as coh
 		JOIN [dbo].[MeasurementDevices] as ce ON coh.MeasurementDeviceId = ce.ID AND ce.IsDeleted = 0
-		GROUP BY coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description
+		GROUP BY coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description, ce.MabaID
 		HAVING MAX(IIF(coh.IsDeleted = 0, 1, 0)) = 1                       -- listed only while it has a live row
 	) as d
 	GROUP BY d.OrderWorkPlanId;
