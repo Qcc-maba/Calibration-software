@@ -75,6 +75,15 @@ namespace Maba.VCT.Core
                     RecordBrowserEvent(client, message);
                     return;
                 }
+                /*  MBA-1122: which station PC this is. A serial logger's COM port is kept per station
+                    (dbo.LoggerStationComPort), and the browser has no other way to learn the PC's name.
+                    Read-only, nothing journaled. An older VCT answers "unknown op", and the app then
+                    saves and reads the port on the logger row, as before. */
+                if (string.Equals(op, "GetStation", StringComparison.OrdinalIgnoreCase))
+                {
+                    Reply(client, new JObject { ["op"] = "Station", ["name"] = Environment.MachineName });
+                    return;
+                }
                 // MBA-634 (review of #143, round 3): these read or change what the events wrote, so they wait for the
                 // events queued before them (and run at once when none is)
                 Action read = null;

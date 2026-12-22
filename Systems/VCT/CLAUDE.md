@@ -459,6 +459,12 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
   comes back by re-running `Set-NetworkLoggerIPs.sql`.
 - **`IP` also holds COM ports** (`COM1`, `COM7`) on some rows, although a `Connection` column exists.
   Do not assume an `IP` value is an address.
+- **A serial logger's COM port is kept per station PC (MBA-1122).** The browser asks VCT
+  `{"op":"GetStation"}` and gets `{"op":"Station","name":<Environment.MachineName>}`; a save that names the
+  station writes `dbo.LoggerStationComPort` and leaves `IP` alone. `GetLogersConfiguredByCalibrator
+  @WorkstationName` returns that station's port (`PortSavedOnStation` = 1), else the old `IP` value, and
+  `CalibratorLoggerSettingsFromDb` passes its own machine name and prefers a port saved on it. With no
+  station name (older VCT or a page off the station) everything reads and writes `IP` as before.
 - **The station dials the network loggers its calibrator owns, from `MeasurementDevices.IP`**
   (MBA-1071). `CalibratorLoggerSettingsFromDb.ApplyNetworkLoggers` reads the loggers with `Connection`
   `IP` whose sensor relations the signed-in calibrator was the last to save
