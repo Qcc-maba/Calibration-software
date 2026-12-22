@@ -10,16 +10,20 @@
 
     Inside a transaction that is rolled back at the end, so the file leaves the database as it
     found it, it creates a throwaway SuperAdmin (no company filter) and marks one live device of one
-    internal order: its manufacturer and the order's notes get text with an apostrophe.
-        1  each text filter with an apostrophe runs                                     (9 rows)
-        2  @DeviceManufacturer with an apostrophe finds the marked order
-        3  @ProducedIn (the same column) finds it too
-        4  @Notes with an apostrophe finds the marked order
-        5  ' OR 1=1 -- in @ClientName is text: no rows, not every row
-        6  an @OrderBy carrying a statement runs nothing and still returns rows
-        7  @OrderBy [wp].[OrderWorkPlanId], a column the procedure does not return (DeviceModel),
-           and a special sort (Cars) all run
-        8  an @Page with a line break and a statement runs nothing
+    internal order. Each filtered column gets its own marker with an apostrophe, so a filter bound
+    to the wrong column misses the order.
+        1  each text filter, given its own marker, finds the marked order              (9 rows)
+        2  @WorkPlanOpenDate (now a typed parameter) finds the marked order
+        3  an order with no confirmation status reads the 'New' status name (or '' without one)
+        4  ' OR 1=1 -- in @ClientName is text: no rows, not every row
+        5  an @OrderBy carrying a statement runs nothing and still returns rows
+        6  @OrderBy [wp].[OrderWorkPlanId], a column the procedure does not return (DeviceModel),
+           the special sorts and a blank value all run
+        7  an @Page with a line break and a statement runs nothing
+
+    An error inside INSERT ... EXEC dooms the transaction (XACT_STATE() = -1), after which even a
+    table-variable insert is refused. Every CATCH therefore keeps the error in @Fatal and jumps to
+    Done, which rolls back first and reports it as a FAIL row.
 
     Anything other than 'PASS' in Result is a failure; 'SKIP' means no row fits the fixtures.
 */
@@ -48,12 +52,27 @@ DECLARE @AdminRole INT = (SELECT UserRoleId FROM dbo.UserRoles WHERE UserRoleNam
 DECLARE @Page NVARCHAR(100) = N'internal-orders';
 DECLARE @Admin NVARCHAR(100) = N'mba1121-admin@example.invalid';
 
-/* Apostrophes on purpose: each one broke the old pasted SQL. */
-DECLARE @Apostrophe NVARCHAR(50)   = N'צ''ק',
-        @Manufacturer NVARCHAR(100) = N'MBA1121 O''Brien צ''ק',
-        @NoteText NVARCHAR(255)     = N'MBA1121 note צ''ק';
-DECLARE @Err INT, @Msg NVARCHAR(400), @Rows INT, @Hit INT, @Wp INT, @OdId INT, @ItemId INT;
-DECLARE @Name SYSNAME, @Call NVARCHAR(400), @Failed NVARCHAR(400);
+/* Each filter's search text. The column holds 'MBA1121 ' + this text, and no other marked column
+   holds it, so a filter bound to the wrong column misses the order. Apostrophes on purpose: each
+   one broke the old pasted SQL. GlobalSearch reads the customer name; ProducedIn and
+   DeviceManufacturer read the same column. Lengths fit the columns (PartName is 22). */
+DECLARE @Filters TABLE (Seq INT IDENTITY, ParamName SYSNAME, SearchText NVARCHAR(50));
+INSERT @Filters (ParamName, SearchText) VALUES
+    (N'ClientName',         N'cust צ''א'),
+    (N'Location',           N'addr צ''ד'),
+    (N'ProductType',        N'part צ''ב'),
+    (N'ProducedIn',         N'O''Brien צ''ק'),
+    (N'DeviceModel',        N'model צ''ג'),
+    (N'DeviceNumber',       N'SN''1121'),
+    (N'DeviceManufacturer', N'O''Brien צ''ק'),
+    (N'GlobalSearch',       N'cust צ''א'),
+    (N'Notes',              N'note צ''ק');
+DECLARE @Mark NVARCHAR(10) = N'MBA1121 ';
+
+DECLARE @Err INT, @Msg NVARCHAR(400), @Rows INT, @Hit INT, @Fatal NVARCHAR(600);
+DECLARE @Wp INT, @OdId INT, @ItemId INT, @CustomerId INT, @SiteId INT, @OpenDate DATETIME2(0);
+DECLARE @Name SYSNAME, @Text NVARCHAR(50), @Call NVARCHAR(400), @Failed NVARCHAR(1000);
+DECLARE @StatusDefault NVARCHAR(50), @StatusRead NVARCHAR(MAX);
 
 IF @AdminRole IS NULL
 BEGIN
@@ -67,76 +86,106 @@ BEGIN TRY
     INSERT dbo.Users (FirstName, LastName, Email, IsActive, UserRoleId, SourceId)
     VALUES (N'MBA1121', N'admin', @Admin, 1, @AdminRole, NULL);
 
-    /* An internal order the page lists, with a live device to mark. */
+    /* An internal order the page lists, with a customer and a live device to mark. */
     DELETE #WP;
     INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 100000, @Page = @Page, @LoggedInUserEmail = @Admin;
 
-    SELECT TOP (1) @Wp = od.OrderWorkPlanId, @OdId = itm.OrderDetailId, @ItemId = itm.OrderDetailsItemId
+    SELECT TOP (1) @Wp = od.OrderWorkPlanId, @OdId = itm.OrderDetailId, @ItemId = itm.OrderDetailsItemId,
+                   @CustomerId = wp.CustomerId, @SiteId = od.CustomerSiteId
     FROM #WP AS w
-    JOIN dbo.OrderDetails AS od ON od.OrderWorkPlanId = CAST(w.OrderWorkPlanId AS INT) AND od.IsInHouse = 1
+    JOIN dbo.OrderWorkPlans AS wp ON wp.OrderWorkPlanId = CAST(w.OrderWorkPlanId AS INT) AND wp.CustomerId IS NOT NULL
+    JOIN dbo.Customers AS c ON c.CustomerId = wp.CustomerId
+    JOIN dbo.OrderDetails AS od ON od.OrderWorkPlanId = wp.OrderWorkPlanId AND od.IsInHouse = 1
     JOIN dbo.OrderDetailsItems AS itm ON itm.OrderDetailId = od.OrderDetailId AND ISNULL(itm.IsDeleted, 0) = 0
-    ORDER BY od.OrderWorkPlanId, itm.OrderDetailsItemId;
+    ORDER BY wp.OrderWorkPlanId, itm.OrderDetailsItemId;
 
     IF @Wp IS NULL
-        INSERT @Out VALUES (N'fixtures', N'an internal order with a live device', N'none', N'SKIP');
-    ELSE
     BEGIN
-        UPDATE dbo.OrderDetailsItems SET OrdersDeviceManufacturer = @Manufacturer
-        WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
-        UPDATE dbo.OrderWorkPlans SET Notes = @NoteText WHERE OrderWorkPlanId = @Wp;
+        INSERT @Out VALUES (N'fixtures', N'an internal order with a customer and a live device', N'none', N'SKIP');
+        GOTO Done;
+    END
 
-        /* 1 each text filter with an apostrophe. The parameter names come from this list only. */
-        DECLARE f CURSOR LOCAL FAST_FORWARD FOR
-            SELECT n FROM (VALUES (N'ClientName'),(N'Location'),(N'ProductType'),(N'ProducedIn'),(N'DeviceModel'),
-                                  (N'DeviceNumber'),(N'DeviceManufacturer'),(N'GlobalSearch'),(N'Notes')) AS p (n);
-        OPEN f;
-        FETCH NEXT FROM f INTO @Name;
-        WHILE @@FETCH_STATUS = 0
-        BEGIN
-            SELECT @Err = NULL, @Msg = NULL;
-            SET @Call = CONCAT(N'EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 10, @Page = @Page, ',
-                               N'@LoggedInUserEmail = @Admin, @', @Name, N' = @Value;');
-            BEGIN TRY
-                DELETE #WP;
-                INSERT #WP EXEC sys.sp_executesql @Call,
-                    N'@Page NVARCHAR(100), @Admin NVARCHAR(100), @Value NVARCHAR(50)',
-                    @Page = @Page, @Admin = @Admin, @Value = @Apostrophe;
-            END TRY
-            BEGIN CATCH
-                SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
-            END CATCH
-            INSERT @Out VALUES (CONCAT(N'1 @', @Name, N' with an apostrophe runs'), N'no error',
-                ISNULL(CONCAT(@Err, N' ', @Msg), N'no error'), IIF(@Err IS NULL, N'PASS', N'FAIL'));
-            FETCH NEXT FROM f INTO @Name;
-        END
-        CLOSE f; DEALLOCATE f;
+    UPDATE dbo.Customers SET CustomerName = @Mark + N'cust צ''א', CustomerAddress = @Mark + N'addr צ''ד'
+    WHERE CustomerId = @CustomerId;
+    IF @SiteId IS NOT NULL   -- a sited line is located by its site address
+        UPDATE dbo.CustomerSites SET CustomerSiteAddress = @Mark + N'addr צ''ד' WHERE CustomerSiteId = @SiteId;
+    UPDATE dbo.OrderDetails SET PartName = @Mark + N'part צ''ב' WHERE OrderDetailId = @OdId;
+    UPDATE dbo.OrderDetailsItems
+       SET OrdersDeviceManufacturer = @Mark + N'O''Brien צ''ק', DeviceModel = @Mark + N'model צ''ג', SerialNumber = @Mark + N'SN''1121'
+     WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
+    /* Whole seconds, so the typed DATETIME2(0) parameter can equal it; no confirmation status, for case 3. */
+    UPDATE dbo.OrderWorkPlans
+       SET Notes = @Mark + N'note צ''ק',
+           WorkPlanOpenDate = CAST(CAST(WorkPlanOpenDate AS DATETIME2(0)) AS DATETIME2),
+           ClientConfirmationStatusId = NULL
+     WHERE OrderWorkPlanId = @Wp;
+    SELECT @OpenDate = CAST(WorkPlanOpenDate AS DATETIME2(0)) FROM dbo.OrderWorkPlans WHERE OrderWorkPlanId = @Wp;
 
-        /* 2 manufacturer (the dialog's field) */
+    /* 1 each text filter finds the marked order by its own column. Parameter names come from @Filters only. */
+    DECLARE f CURSOR LOCAL FAST_FORWARD FOR SELECT ParamName, SearchText FROM @Filters ORDER BY Seq;
+    OPEN f;
+    FETCH NEXT FROM f INTO @Name, @Text;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        SELECT @Err = NULL, @Msg = NULL, @Rows = NULL, @Hit = NULL;
+        SET @Call = CONCAT(N'EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 100000, @Page = @Page, ',
+                           N'@LoggedInUserEmail = @Admin, @', @Name, N' = @Value;');
+        BEGIN TRY
+            DELETE #WP;
+            INSERT #WP EXEC sys.sp_executesql @Call,
+                N'@Page NVARCHAR(100), @Admin NVARCHAR(100), @Value NVARCHAR(50)',
+                @Page = @Page, @Admin = @Admin, @Value = @Text;
+            SELECT @Rows = COUNT(*), @Hit = SUM(IIF(CAST(OrderWorkPlanId AS INT) = @Wp, 1, 0)) FROM #WP;
+        END TRY
+        BEGIN CATCH
+            SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+            IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'1 @', @Name, N': ', @Err, N' ', @Msg); GOTO Done; END
+        END CATCH
+        INSERT @Out VALUES (CONCAT(N'1 @', @Name, N' finds the marked order'), CONCAT(N'order ', @Wp, N' listed'),
+            ISNULL(CONCAT(@Err, N' ', @Msg), CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0))),
+            IIF(@Err IS NULL AND @Hit = 1, N'PASS', N'FAIL'));
+        FETCH NEXT FROM f INTO @Name, @Text;
+    END
+    CLOSE f; DEALLOCATE f;
+
+    /* 2 the open date, now bound as DATETIME2(0) rather than pasted as text */
+    SELECT @Err = NULL, @Msg = NULL, @Rows = NULL, @Hit = NULL;
+    BEGIN TRY
         DELETE #WP;
         INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 100000, @Page = @Page,
-            @LoggedInUserEmail = @Admin, @DeviceManufacturer = N'O''Brien צ''ק';
+            @LoggedInUserEmail = @Admin, @WorkPlanOpenDate = @OpenDate;
         SELECT @Rows = COUNT(*), @Hit = SUM(IIF(CAST(OrderWorkPlanId AS INT) = @Wp, 1, 0)) FROM #WP;
-        INSERT @Out VALUES (N'2 @DeviceManufacturer finds the marked order', CONCAT(N'order ', @Wp, N' listed'),
-            CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0)), IIF(@Hit = 1, N'PASS', N'FAIL'));
+    END TRY
+    BEGIN CATCH
+        SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'2 @WorkPlanOpenDate: ', @Err, N' ', @Msg); GOTO Done; END
+    END CATCH
+    INSERT @Out VALUES (N'2 @WorkPlanOpenDate finds the marked order', CONCAT(N'order ', @Wp, N' listed'),
+        ISNULL(CONCAT(@Err, N' ', @Msg), CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0))),
+        IIF(@Err IS NULL AND @Hit = 1, N'PASS', N'FAIL'));
 
-        /* 3 @ProducedIn filters the same column */
-        DELETE #WP;
-        INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 100000, @Page = @Page,
-            @LoggedInUserEmail = @Admin, @ProducedIn = N'O''Brien צ''ק';
-        SELECT @Rows = COUNT(*), @Hit = SUM(IIF(CAST(OrderWorkPlanId AS INT) = @Wp, 1, 0)) FROM #WP;
-        INSERT @Out VALUES (N'3 @ProducedIn finds the marked order', CONCAT(N'order ', @Wp, N' listed'),
-            CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0)), IIF(@Hit = 1, N'PASS', N'FAIL'));
-
-        /* 4 notes */
+    /* 3 the status-name default, now a bound parameter in the select list. Same lookup as the
+       procedure; '' when the database has no New status, as before. */
+    SELECT @StatusDefault = s.StatusDescriptionENG
+    FROM dbo.StatusesCategories AS c
+    JOIN dbo.Statuses AS s ON c.StatusCategoryId = s.StatusCategoryId
+    WHERE c.StatusDescriptionENG = N'ClientConfirmationStatus' AND s.StatusDescriptionENG = N'New';
+    SELECT @Err = NULL, @Msg = NULL, @StatusRead = NULL;
+    BEGIN TRY
         DELETE #WP;
         INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 100000, @Page = @Page,
             @LoggedInUserEmail = @Admin, @Notes = N'note צ''ק';
-        SELECT @Rows = COUNT(*), @Hit = SUM(IIF(CAST(OrderWorkPlanId AS INT) = @Wp, 1, 0)) FROM #WP;
-        INSERT @Out VALUES (N'4 @Notes finds the marked order', CONCAT(N'order ', @Wp, N' listed'),
-            CONCAT(N'rows ', @Rows, N', marked order ', ISNULL(@Hit, 0)), IIF(@Hit = 1, N'PASS', N'FAIL'));
-    END
+        SELECT @StatusRead = ClientConfirmationStatus FROM #WP WHERE CAST(OrderWorkPlanId AS INT) = @Wp;
+    END TRY
+    BEGIN CATCH
+        SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'3 status default: ', @Err, N' ', @Msg); GOTO Done; END
+    END CATCH
+    INSERT @Out VALUES (N'3 no confirmation status reads the default name', CONCAT(N'''', ISNULL(@StatusDefault, N''), N''''),
+        ISNULL(CONCAT(@Err, N' ', @Msg), ISNULL(N'''' + @StatusRead + N'''', N'NULL')),
+        IIF(@Err IS NULL AND @StatusRead = ISNULL(@StatusDefault, N''), N'PASS', N'FAIL'));
 
-    /* 5 a value that used to close the quote and drop the filter */
+    /* 4 a value that used to close the quote and drop the filter */
     SELECT @Err = NULL, @Msg = NULL, @Rows = NULL;
     BEGIN TRY
         DELETE #WP;
@@ -146,11 +195,12 @@ BEGIN TRY
     END TRY
     BEGIN CATCH
         SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'4 OR 1=1: ', @Err, N' ', @Msg); GOTO Done; END
     END CATCH
-    INSERT @Out VALUES (N'5 '' OR 1=1 -- in @ClientName matches nothing', N'no error, 0 rows',
+    INSERT @Out VALUES (N'4 '' OR 1=1 -- in @ClientName matches nothing', N'no error, 0 rows',
         ISNULL(CONCAT(@Err, N' ', @Msg), CONCAT(N'rows ', @Rows)), IIF(@Err IS NULL AND @Rows = 0, N'PASS', N'FAIL'));
 
-    /* 6 a statement in @OrderBy */
+    /* 5 a statement in @OrderBy */
     SELECT @Err = NULL, @Msg = NULL, @Rows = NULL;
     BEGIN TRY
         DELETE #WP;
@@ -160,11 +210,12 @@ BEGIN TRY
     END TRY
     BEGIN CATCH
         SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'5 @OrderBy statement: ', @Err, N' ', @Msg); GOTO Done; END
     END CATCH
-    INSERT @Out VALUES (N'6 a statement in @OrderBy runs nothing', N'no error, rows > 0',
+    INSERT @Out VALUES (N'5 a statement in @OrderBy runs nothing', N'no error, rows > 0',
         ISNULL(CONCAT(@Err, N' ', @Msg), CONCAT(N'rows ', @Rows)), IIF(@Err IS NULL AND @Rows > 0, N'PASS', N'FAIL'));
 
-    /* 7 sort names that must keep working, or fall back instead of failing */
+    /* 6 sort names that must keep working, or fall back instead of failing */
     SET @Failed = NULL;
     DECLARE s CURSOR LOCAL FAST_FORWARD FOR
         SELECT n FROM (VALUES (N'[wp].[OrderWorkPlanId]'),(N'wp.OrderWorkPlanId'),(N'[ClientName]'),(N'DeviceModel'),
@@ -181,30 +232,38 @@ BEGIN TRY
         END TRY
         BEGIN CATCH
             SET @Failed = CONCAT(@Failed, N'[', @Name, N'] ', ERROR_NUMBER(), N' ', LEFT(ERROR_MESSAGE(), 80), N'; ');
+            IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'6 sort names: ', @Failed); GOTO Done; END
         END CATCH
         FETCH NEXT FROM s INTO @Name;
     END
     CLOSE s; DEALLOCATE s;
-    INSERT @Out VALUES (N'7 sort names: key, bracketed, unknown, special, blank', N'no error',
+    INSERT @Out VALUES (N'6 sort names: key, bracketed, unknown, special, blank', N'no error',
         ISNULL(@Failed, N'no error'), IIF(@Failed IS NULL, N'PASS', N'FAIL'));
 
-    /* 8 a line break and a statement in @Page */
+    /* 7 a line break and a statement in @Page */
     SELECT @Err = NULL, @Msg = NULL;
+    DECLARE @BadPage NVARCHAR(100) = CONCAT(N'internal-orders', NCHAR(13), NCHAR(10), N'THROW 50998, ''MBA-1121 injected'', 1;', NCHAR(10), N'--');
     BEGIN TRY
         DELETE #WP;
-        DECLARE @BadPage NVARCHAR(100) = CONCAT(N'internal-orders', NCHAR(13), NCHAR(10), N'THROW 50998, ''MBA-1121 injected'', 1;', NCHAR(10), N'--');
         INSERT #WP EXEC dbo.GetWorkPlanData @PageNumber = 1, @RowsOfPage = 10, @Page = @BadPage, @LoggedInUserEmail = @Admin;
     END TRY
     BEGIN CATCH
         SELECT @Err = ERROR_NUMBER(), @Msg = ERROR_MESSAGE();
+        IF XACT_STATE() = -1 BEGIN SET @Fatal = CONCAT(N'7 @Page line break: ', @Err, N' ', @Msg); GOTO Done; END
     END CATCH
-    INSERT @Out VALUES (N'8 a line break and a statement in @Page run nothing', N'no error',
+    INSERT @Out VALUES (N'7 a line break and a statement in @Page run nothing', N'no error',
         ISNULL(CONCAT(@Err, N' ', @Msg), N'no error'), IIF(@Err IS NULL, N'PASS', N'FAIL'));
 END TRY
 BEGIN CATCH
-    INSERT @Out VALUES (N'unexpected error', N'none', CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE()), N'FAIL');
+    /* Kept in a variable: in a doomed transaction even the table-variable insert is refused. */
+    SET @Fatal = CONCAT(N'unexpected error: ', ERROR_NUMBER(), N' ', ERROR_MESSAGE());
 END CATCH
 
+Done:
+IF CURSOR_STATUS(N'local', N'f') > -3 DEALLOCATE f;
+IF CURSOR_STATUS(N'local', N's') > -3 DEALLOCATE s;
 IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+IF @Fatal IS NOT NULL
+    INSERT @Out VALUES (N'stopped: the transaction could not continue', N'none', LEFT(@Fatal, 400), N'FAIL');
 
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

@@ -686,7 +686,7 @@ CONCAT(
 		  ORDER BY n.CreatedDate DESC, n.OrderNoteId DESC) as LatestOrderNote,
 		(SELECT COUNT(*) FROM dbo.OrderNote AS n
 		  WHERE n.OrderWorkPlanId = wp.[OrderWorkPlanId] AND n.IsDeleted = 0) as OrderNotesCount, /* MBA-902: a correlated subquery, not an aggregate over itm. The report number belongs to the ORDER, and aggregating over itm would only see the items the validator status filter let through - on STAGE that is 1 order out of 49 instead of 6, because 3,470 of the 3,471 items carrying a real report number have no calibration status at all. */  
-	    COALESCE(MAX(clst.StatusDescriptionENG), @ClientConfirmationStatusDefault) as ClientConfirmationStatus,
+	    COALESCE(MAX(clst.StatusDescriptionENG), @ClientConfirmationStatusDefault, N'''') as ClientConfirmationStatus, /* MBA-1121 review: '''' as before, when the New status is missing */
 		MAX(wp.ShipTypeDesc) AS ShipTypeDesc,
 		MAX(c.ReportRequired) AS PrintedReport,
 		MAX(wp.CreatedDate) AS ReceivingDate,
