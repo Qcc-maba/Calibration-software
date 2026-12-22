@@ -125,7 +125,20 @@ CROSS JOIN (VALUES (15, 20, 20.5), (35, 20, 21.0), (25, 80, 79.0)) AS v (T, H, R
 INSERT INTO #Out EXEC dbo.CompensateMasterReadings @Data = @Data;
 INSERT INTO #Live EXEC dbo.GetMasterValuesAfterCorrection @Data = @LiveData;
 
+/* temp tables are rolled back with the fixture; table variables are not, so the answers wait there */
+DECLARE @OutKeep TABLE (K INT, MeasurementDevicesId INT, IsHumidity BIT, HasCertificate BIT, Value DECIMAL(18,6),
+                        OutOfRange BIT, Extrapolated BIT, TemperatureUsed DECIMAL(18,6));
+DECLARE @LiveKeep TABLE ([Key] NVARCHAR(200), MeasurementDevicesId INT, IsHumidity BIT, Deviation DECIMAL(18,6),
+                         MasterValueAfterCorrection DECIMAL(18,6), MasterValueAfterCorrectionExact DECIMAL(18,6),
+                         BeyondCertificateRange BIT, DeviationExtrapolated BIT, MasterHasCorrectionForQuantity BIT,
+                         CompensationSource NVARCHAR(40), CompensationMethod NVARCHAR(40), HumidityTemperatureInput DECIMAL(18,6));
+INSERT INTO @OutKeep SELECT * FROM #Out;
+INSERT INTO @LiveKeep SELECT * FROM #Live;
+
 ROLLBACK;
+
+INSERT INTO #Out SELECT * FROM @OutKeep;
+INSERT INTO #Live SELECT * FROM @LiveKeep;
 
 BEGIN TRY
     EXEC dbo.CompensateMasterReadings @Data = N'[{"K":1,"M":"31-77","Q":"X","R":25.0}]';
