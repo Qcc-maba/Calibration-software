@@ -349,10 +349,7 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
             }
         }
 
-        /// <summary>
-        /// Prints every column and row returned by dbo.GetLogersConfiguredByCalibrator (for diagnosing SP output).
-        /// Usage: ConsoleHost.exe --dump-calibrator-loggers [email] — email optional if CalibratorUserEmail / CALIBRATOR_USER_EMAIL is set.
-        /// </summary>
+        /// <summary>MBA-1122: dbo.GetLogersConfiguredByCalibrator for the dump, with @WorkstationName when given.</summary>
         private static SqlDataReader OpenConfiguredLoggers(SqlConnection conn, string email, string station)
         {
             var cmd = new SqlCommand("dbo.GetLogersConfiguredByCalibrator", conn) { CommandType = CommandType.StoredProcedure };
@@ -364,6 +361,10 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
             return cmd.ExecuteReader();
         }
 
+        /// <summary>
+        /// Prints every column and row returned by dbo.GetLogersConfiguredByCalibrator (for diagnosing SP output).
+        /// Usage: ConsoleHost.exe --dump-calibrator-loggers [email] — email optional if CalibratorUserEmail / CALIBRATOR_USER_EMAIL is set.
+        /// </summary>
         private static void DumpGetLogersConfiguredByCalibrator(string emailFromArgs)
         {
             try
@@ -414,41 +415,39 @@ namespace Maba.VCT.CommServer.Hosts.ConsoleHost
                         reader = OpenConfiguredLoggers(conn, email, null);
                     }
 
+                    using (var r = reader)
                     {
-                        using (var r = reader)
+                        if (!r.HasRows)
                         {
-                            if (!r.HasRows)
-                            {
-                                Console.WriteLine("(no rows)");
-                                return;
-                            }
+                            Console.WriteLine("(no rows)");
+                            return;
+                        }
 
-                            var n = r.FieldCount;
-                            var headers = new string[n];
+                        var n = r.FieldCount;
+                        var headers = new string[n];
+                        for (var i = 0; i < n; i++)
+                        {
+                            headers[i] = r.GetName(i) ?? ("Col" + i);
+                        }
+
+                        Console.WriteLine(string.Join(" | ", headers));
+                        Console.WriteLine(new string('-', 80));
+
+                        var row = 0;
+                        while (r.Read())
+                        {
+                            row++;
+                            var cells = new string[n];
                             for (var i = 0; i < n; i++)
                             {
-                                headers[i] = r.GetName(i) ?? ("Col" + i);
+                                cells[i] = r.IsDBNull(i) ? "(null)" : Convert.ToString(r.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
                             }
 
-                            Console.WriteLine(string.Join(" | ", headers));
-                            Console.WriteLine(new string('-', 80));
-
-                            var row = 0;
-                            while (r.Read())
-                            {
-                                row++;
-                                var cells = new string[n];
-                                for (var i = 0; i < n; i++)
-                                {
-                                    cells[i] = r.IsDBNull(i) ? "(null)" : Convert.ToString(r.GetValue(i), System.Globalization.CultureInfo.InvariantCulture) ?? "";
-                                }
-
-                                Console.WriteLine(string.Join(" | ", cells));
-                            }
-
-                            Console.WriteLine(new string('-', 80));
-                            Console.WriteLine("Total rows: " + row);
+                            Console.WriteLine(string.Join(" | ", cells));
                         }
+
+                        Console.WriteLine(new string('-', 80));
+                        Console.WriteLine("Total rows: " + row);
                     }
                 }
             }

@@ -196,8 +196,32 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;
 END CATCH
 INSERT @Out (Test, Expected, Actual, Result)
-VALUES (N'3 station save of COM0 refused', N'51005', COALESCE(CONCAT(@Num3, N''), N'(no error)'),
+VALUES (N'3 station save of COM0 refused', N'51005', COALESCE(CONVERT(NVARCHAR(12), @Num3), N'(no error)'),
         IIF(@Num3 = 51005, N'PASS', N'FAIL'));
+
+/* Case 3b (review of #159): a NULL port on a station save is refused too. NOT (NULL LIKE ...) is unknown, so it
+   used to pass the check: with a row already saved for the station the save succeeded and silently kept the old
+   port. The station saves COM7 first, so that is the case it would have hidden. */
+DECLARE @Err3b NVARCHAR(4000), @Num3b INT;
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM7',
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
+         @WorkstationName = @StA;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = NULL,
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
+         @WorkstationName = @StA;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SELECT @Err3b = ERROR_MESSAGE(), @Num3b = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH
+INSERT @Out (Test, Expected, Actual, Result)
+VALUES (N'3b station save of a NULL port refused', N'51005', COALESCE(CONVERT(NVARCHAR(12), @Num3b), N'(no error)'),
+        IIF(@Num3b = 51005, N'PASS', N'FAIL'));
 
 /* ---------------------------------------------------------------------------------------------
    Case 4: a network logger saved on a station keeps its address on the logger row.
