@@ -58,6 +58,11 @@
 --      @ScopeToLoggedInUser = 1 where it used to send the e-mail to scope: an app that leaves the
 --      e-mail out gets 51270. PROD 2026-12-15: every active non-Customer user resolves to a company,
 --      so nobody there is denied; work plans with no SourceId: 0 on STAGE, 0 on PROD.
+--   8. MBA-1111: EquipmentIds / EquipmentNames name each device once per order, in the order the
+--      devices were first added. Equipment is saved per car-day since MBA-1111, so a device used on
+--      three days has three live rows and was listed three times (STAGE 2026-12-22: 2 orders,
+--      6 repeated names; PROD 0). This list stays the order's total for the order row; a screen
+--      that shows one day reads that day's rows itself (Jira MBA-1111 39202).
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -552,12 +557,21 @@ BEGIN
 		EquipmentIds NVARCHAR(800) COLLATE Latin1_General_100_CI_AI_SC,
 		EquipmentNames NVARCHAR(800) COLLATE Latin1_General_100_CI_AI_SC
 	);
+	/* MBA-1111 (header item 8): each device once per order. Since equipment is saved per car-day,
+	   a device on three days has three live rows, and the list used to name it three times. */
 	INSERT INTO #WorkPlanEquipment (OrderWorkPlanId, EquipmentIds, EquipmentNames)
-	SELECT coh.OrderWorkPlanId, STRING_AGG(CAST(coh.MeasurementDeviceId AS NVARCHAR(MAX)),', ') as EquipmentIds, STRING_AGG(ce.Description,', ') as EquipmentNames
-	FROM [dbo].[MeasurementDevicesToOrderHeaders] as coh
-	JOIN [dbo].[MeasurementDevices] as ce ON coh.MeasurementDeviceId = ce.ID AND ce.IsDeleted = 0
-	WHERE coh.IsDeleted = 0 
-	GROUP BY coh.OrderWorkPlanId;
+	SELECT d.OrderWorkPlanId,
+	       STRING_AGG(CAST(d.MeasurementDeviceId AS NVARCHAR(MAX)),', ') WITHIN GROUP (ORDER BY d.FirstRowId) as EquipmentIds,
+	       STRING_AGG(d.Description,', ') WITHIN GROUP (ORDER BY d.FirstRowId) as EquipmentNames
+	FROM (
+		SELECT coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description,
+		       MIN(coh.MeasurementDevicesToOrderHeadersId) AS FirstRowId   -- the order the devices were first added
+		FROM [dbo].[MeasurementDevicesToOrderHeaders] as coh
+		JOIN [dbo].[MeasurementDevices] as ce ON coh.MeasurementDeviceId = ce.ID AND ce.IsDeleted = 0
+		WHERE coh.IsDeleted = 0
+		GROUP BY coh.OrderWorkPlanId, coh.MeasurementDeviceId, ce.Description
+	) as d
+	GROUP BY d.OrderWorkPlanId;
 
 	CREATE UNIQUE CLUSTERED INDEX UC_IDX_WorkPlanEquipment ON #WorkPlanEquipment(OrderWorkPlanId)
 
