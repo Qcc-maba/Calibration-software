@@ -218,7 +218,9 @@ SELECT N'13. exponent-form reading accepted', IIF(COUNT(*) = 1 AND MAX(Measureme
        CONCAT(COUNT(*), N' row, value ', MAX(Value))
 FROM #Out WHERE K = 17;
 
-DECLARE @Merged INT = (SELECT MeasurementDevicesId FROM dbo.fnDeviceForMabaId(N'30-1000-2'));
+/* only a number that comes from a merged device's range: a copy where 30-1000-2 is still a device of
+   its own answers for it in any quantity (review of #154) */
+DECLARE @Merged INT = (SELECT MeasurementDevicesId FROM dbo.fnDeviceForMabaId(N'30-1000-2') WHERE ViaLegacyMabaID = 1);
 INSERT INTO @Results
 SELECT N'14. old %RH number: RH only',
        CASE WHEN @Merged IS NULL THEN N'SKIP'
