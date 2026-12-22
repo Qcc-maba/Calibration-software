@@ -74,6 +74,22 @@
 --         every later name then sat next to the wrong id. 0 orders carried one on 2026-12-22.
 --         Limit: both lists are NVARCHAR(800) and cut silently past that, names first, so on an
 --         order with that many devices the lengths can still differ (size out of scope here).
+--  10. MBA-1121: nothing the caller sends is pasted into the SQL text any more.
+--      a. The text filters (@ClientName, @Location, @ProductType, @ProducedIn, @DeviceModel,
+--         @DeviceNumber, @DeviceManufacturer, @GlobalSearch, @Notes), @WorkPlanOpenDate and the
+--         status-name default are bound through sys.sp_executesql. They used to be pasted between
+--         quotes, so an apostrophe (a search for צ'ק) failed with a syntax error and a crafted
+--         value ran as SQL. %, _ and [ still work as LIKE wildcards, as before.
+--      b. @DeviceManufacturer filters itm.OrdersDeviceManufacturer. It named an alias (dm) that
+--         the query never joined, so any value failed with "could not be bound". @ProducedIn
+--         filters the same column; the app sends only @DeviceManufacturer.
+--      c. @OrderBy must name one of this procedure's result columns (brackets and a wp. prefix
+--         allowed); anything else sorts by OrderWorkPlanId, as a blank value already did. It was
+--         pasted into the ORDER BY unchecked. A sort the app offers on a column this procedure
+--         does not return (DeviceManufacturer, DeviceModel, DeviceNumber) used to fail with
+--         "Invalid column name" and now falls back too.
+--      d. @Page no longer appears in the SQL text: it sat inside two commented-out lines,
+--         where a line break in the value ended the comment.
 --
 -- Earlier: 'Finished' (status 75) leaves the working screens and is what @Page =
 --          'calibration-history' asks for; ClientConfirmationStatus falls back to 'New' (חדש).
@@ -263,22 +279,31 @@ BEGIN
 	--validator-orders
 	/*-------------------------------------------------*/
 
-	--IF @OrderBy NOT IN 
-	--(N'OrderNumber',N'ClientName',N'Location',N'WorkPlanOpenDate',
-	--N'Cars',N'Calibrators',N'EquipmentNames',N'Notes',N'MainCategory',N'CalibDate',N'ClientConfirmationStatus',N'ExpectedReturnDate',
-	--N'ActualReturnDate',N'CustomerPackingExists',N'PrintedReport',N'ReceivingDate',N'WorkPlanStatus')
-	--THROW 51000, 'Incorrect value for parameter @OrderBy. Available values |OrderNumber|ClientName|
-	--ExpectedReturnDate|ActualReturnDate
-	--|Location|WorkPlanOpenDate|Cars|Calibrators|EquipmentNames|Notes|MainCategory|CalibDate|ClientConfirmationStatus', 1;
+	/* MBA-1121 (header item 10c): @OrderBy is pasted into the ORDER BY, so only a column this
+	   procedure returns gets through, spelled as in the list below. Brackets and a wp. prefix are
+	   dropped first (the app sends bare names; [wp].[OrderWorkPlanId] still means the key). A
+	   blank, unknown or crafted value sorts by OrderWorkPlanId, as a blank one already did. */
+	DECLARE @OrderByName NVARCHAR(MAX) = LTRIM(RTRIM(REPLACE(REPLACE(ISNULL(@OrderBy, N''), N'[', N''), N']', N'')))
+	IF @OrderByName LIKE N'wp.%' SET @OrderByName = LTRIM(SUBSTRING(@OrderByName, 4, LEN(@OrderByName)))
+
+	SET @OrderBy = N'OrderWorkPlanId'
+	SELECT @OrderBy = rc.ColumnName
+	FROM (VALUES (N'OrderNumber'),(N'CalibDate'),(N'CustomerId'),(N'OrderWorkPlanId'),(N'ClientName'),
+	             (N'Location'),(N'WorkPlanOpenDate'),(N'Cars'),(N'EquipmentIds'),(N'EquipmentNames'),
+	             (N'Calibrators'),(N'CoordinatorMabaNumber'),(N'Notes'),(N'MainCategory'),(N'IsCancelled'),
+	             (N'CustomerPackingExists'),(N'ExpectedReturnDate'),(N'ActualReturnDate'),
+	             (N'CalibratorMabaNumber'),(N'HasContactInfo'),(N'ShippingDoc'),(N'LatestOrderNote'),
+	             (N'OrderNotesCount'),(N'ClientConfirmationStatus'),(N'ShipTypeDesc'),(N'PrintedReport'),
+	             (N'ReceivingDate'),(N'WorkPlanStatus'),(N'CustomerComment'),(N'OrderInstructions'),
+	             (N'PlacementDate'),(N'BoxesCount'),(N'ItemsCount')) AS rc (ColumnName)
+	WHERE rc.ColumnName = @OrderByName
 
 	/* MBA-1026: a unique last sort key, so a page boundary inside a run of equal values is stable.
 	   Captured here, before the blocks below rewrite @OrderBy and set @OrderByAsc to NULL.
 	   Left out when the caller already sorts by the key: SQL Server rejects the same column twice
-	   in one ORDER BY (Msg 169). Brackets are stripped before the alias, so [wp].[OrderWorkPlanId]
-	   is recognised too. */
-	SET @OrderBy = ISNULL(NULLIF(LTRIM(RTRIM(@OrderBy)), N''), N'OrderWorkPlanId')
+	   in one ORDER BY (Msg 169). */
 	DECLARE @TieBreak NVARCHAR(100) =
-		CASE WHEN REPLACE(REPLACE(REPLACE(@OrderBy, N'[', N''), N']', N''), N'wp.', N'') = N'OrderWorkPlanId'
+		CASE WHEN @OrderBy = N'OrderWorkPlanId'
 		     THEN N''
 		     ELSE CONCAT(N', wp.[OrderWorkPlanId]', CASE WHEN @OrderByAsc = 0 THEN N' DESC' ELSE N' ASC' END)
 		END
@@ -602,13 +627,7 @@ BEGIN
 
 DECLARE @sql NVARCHAR(MAX) =
 CONCAT(
-'SELECT 
-  --      MAX(CASE ''',@Page,'''
-		--	WHEN ''internal-validator'' THEN itm.MbaReportNumber
-		--	WHEN ''external-validator'' THEN itm.MbaReportNumber
-		--	WHEN ''validator-orders'' THEN itm.MbaReportNumber	
-		--	ELSE wp.[OrderNumber] 
-		--END) AS [OrderNumber],
+'SELECT
 		wp.[OrderNumber],
         MAX(co.[PlacementDate]) AS [CalibDate], -- one row per work plan, so this is the earliest assignment; see #CarsAndPlacement
 		wp.[CustomerId] as [CustomerId], 
@@ -667,7 +686,7 @@ CONCAT(
 		  ORDER BY n.CreatedDate DESC, n.OrderNoteId DESC) as LatestOrderNote,
 		(SELECT COUNT(*) FROM dbo.OrderNote AS n
 		  WHERE n.OrderWorkPlanId = wp.[OrderWorkPlanId] AND n.IsDeleted = 0) as OrderNotesCount, /* MBA-902: a correlated subquery, not an aggregate over itm. The report number belongs to the ORDER, and aggregating over itm would only see the items the validator status filter let through - on STAGE that is 1 order out of 49 instead of 6, because 3,470 of the 3,471 items carrying a real report number have no calibration status at all. */  
-	    COALESCE(MAX(clst.StatusDescriptionENG),''',@ClientConfirmationStatusDefault,''') as ClientConfirmationStatus,
+	    COALESCE(MAX(clst.StatusDescriptionENG), @ClientConfirmationStatusDefault, N'''') as ClientConfirmationStatus, /* MBA-1121 review: '''' as before, when the New status is missing */
 		MAX(wp.ShipTypeDesc) AS ShipTypeDesc,
 		MAX(c.ReportRequired) AS PrintedReport,
 		MAX(wp.CreatedDate) AS ReceivingDate,
@@ -721,17 +740,19 @@ CONCAT(
 	/* MBA-927: every caller but SuperAdmin; @SourceId is never NULL here for them (51271 above) */
 	,CASE WHEN @IsSuperAdmin = 0 THEN ' AND wp.SourceId = '+CAST(@SourceId AS NVARCHAR(50))  ELSE ' ' END
 	,CASE WHEN @ExcludeRejectedOrders = 1 THEN ' AND COALESCE(wp.ClientConfirmationStatusId,0) NOT IN ('+@ClientConfirmationStatus+') 'ELSE ' ' END
-	,CASE WHEN @ClientName IS NOT NULL THEN ' AND c.CustomerName LIKE N''%'+ @ClientName +'%'' 'ELSE ' ' END
+	/* MBA-1121 (header item 10a/b): the values below are bound by sys.sp_executesql at the end;
+	   only their names are in the SQL text. */
+	,CASE WHEN @ClientName IS NOT NULL THEN ' AND c.CustomerName LIKE N''%'' + @ClientName + N''%'' ' ELSE ' ' END
 --	,CASE WHEN @Date IS NOT NULL AND  @Date > '1900-01-01' THEN ' AND wp.AssigmentDate = '''+CAST(@Date as NVARCHAR(MAX)) +''' 'ELSE ' ' END
-	,CASE WHEN @Location  IS NOT NULL THEN ' AND IIF(css.CustomerSiteId IS NOT NULL,CONCAT_WS('', '',css.CustomerSiteAddress,css.CustomerSiteState,css.CustomerSiteZIP), CONCAT_WS('', '',c.CustomerAddress, c.CustomerCity)) LIKE N''%'+@Location +'%'' 'ELSE ' ' END
-	,CASE WHEN @ProductType IS NOT NULL THEN ' AND od.PartName LIKE N''%'+ @ProductType +'%'' 'ELSE ' ' END
-	,CASE WHEN @ProducedIn IS NOT NULL THEN ' AND itm.OrdersDeviceManufacturer LIKE N''%'+ @ProducedIn +'%'' 'ELSE ' ' END
-	,CASE WHEN @DeviceModel IS NOT NULL THEN ' AND itm.DeviceModel LIKE N''%'+ @DeviceModel +'%'' 'ELSE ' ' END
-	,CASE WHEN @DeviceNumber IS NOT NULL THEN ' AND itm.SerialNumber LIKE N''%'+ @DeviceNumber +'%'' 'ELSE ' ' END
-	,CASE WHEN @DeviceManufacturer IS NOT NULL THEN ' AND dm.OrdersDeviceManufacturerDescription LIKE N''%'+ @DeviceManufacturer +'%'''ELSE ' ' END
-    ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(cwp.[Calibrators],mcf.[MainCategoryName],c.[CustomerCity],c.[CustomerName],scf.[SecondaryCategoryName],wp.[OrderNumber],c.[CustomerCode],wp.[CustomerId]) LIKE N''%'+ @GlobalSearch +'%'''ELSE ' ' END
-	,CASE WHEN @WorkPlanOpenDate IS NOT NULL THEN ' AND wp.WorkPlanOpenDate = '''+CAST(@WorkPlanOpenDate as NVARCHAR(MAX)) +''' 'ELSE ' ' END
-	,CASE WHEN @Notes IS NOT NULL THEN ' AND wp.Notes LIKE N''%'+ @Notes +'%'''ELSE ' ' END
+	,CASE WHEN @Location  IS NOT NULL THEN ' AND IIF(css.CustomerSiteId IS NOT NULL,CONCAT_WS('', '',css.CustomerSiteAddress,css.CustomerSiteState,css.CustomerSiteZIP), CONCAT_WS('', '',c.CustomerAddress, c.CustomerCity)) LIKE N''%'' + @Location + N''%'' ' ELSE ' ' END
+	,CASE WHEN @ProductType IS NOT NULL THEN ' AND od.PartName LIKE N''%'' + @ProductType + N''%'' ' ELSE ' ' END
+	,CASE WHEN @ProducedIn IS NOT NULL THEN ' AND itm.OrdersDeviceManufacturer LIKE N''%'' + @ProducedIn + N''%'' ' ELSE ' ' END
+	,CASE WHEN @DeviceModel IS NOT NULL THEN ' AND itm.DeviceModel LIKE N''%'' + @DeviceModel + N''%'' ' ELSE ' ' END
+	,CASE WHEN @DeviceNumber IS NOT NULL THEN ' AND itm.SerialNumber LIKE N''%'' + @DeviceNumber + N''%'' ' ELSE ' ' END
+	,CASE WHEN @DeviceManufacturer IS NOT NULL THEN ' AND itm.OrdersDeviceManufacturer LIKE N''%'' + @DeviceManufacturer + N''%'' ' ELSE ' ' END
+    ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(cwp.[Calibrators],mcf.[MainCategoryName],c.[CustomerCity],c.[CustomerName],scf.[SecondaryCategoryName],wp.[OrderNumber],c.[CustomerCode],wp.[CustomerId]) LIKE N''%'' + @GlobalSearch + N''%'' ' ELSE ' ' END
+	,CASE WHEN @WorkPlanOpenDate IS NOT NULL THEN ' AND wp.WorkPlanOpenDate = @WorkPlanOpenDate ' ELSE ' ' END
+	,CASE WHEN @Notes IS NOT NULL THEN ' AND wp.Notes LIKE N''%'' + @Notes + N''%'' ' ELSE ' ' END
 	,CASE WHEN @ExtIntFilter IS NOT NULL THEN ' AND od.IsInHouse='+CAST(@ExtIntFilter as NVARCHAR(MAX))+' 'ELSE ' ' END
 	/* MBA: what the coordinator screen is allowed to show.
 	   Recent work, plus anything confirmed that was scheduled in the last week - so an older
@@ -754,12 +775,6 @@ CONCAT(
 	      THEN ' AND itm.MbaReportNumber LIKE ''[0-9][0-9][0-9][0-9][0-9][0-9][0-9]/%'' ' ELSE ' ' END
 	,'GROUP BY 
 	wp.[CustomerId],
- --   CASE ''',@Page,'''
-	--	WHEN ''internal-validator'' THEN itm.MbaReportNumber
-	--	WHEN ''external-validator'' THEN itm.MbaReportNumber
-	--	WHEN ''validator-orders'' THEN itm.MbaReportNumber
-	--ELSE wp.[OrderNumber] 
-	--END, 
 	wp.[OrderNumber],
 	wp.[OrderWorkPlanId],
 	c.[CustomerName],
@@ -775,6 +790,14 @@ CONCAT(
   ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , @TieBreak , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
 PRINT LEN(@sql)
 PRINT CAST(@sql as VARCHAR(MAX))
-EXEC (@sql)
+EXEC sys.sp_executesql @sql,
+	N'@ClientName NVARCHAR(255), @Location NVARCHAR(100), @ProductType NVARCHAR(100),
+	  @ProducedIn NVARCHAR(255), @DeviceModel NVARCHAR(100), @DeviceNumber NVARCHAR(20),
+	  @DeviceManufacturer NVARCHAR(255), @GlobalSearch NVARCHAR(200), @Notes NVARCHAR(255),
+	  @WorkPlanOpenDate DATETIME2(0), @ClientConfirmationStatusDefault NVARCHAR(50)',
+	@ClientName = @ClientName, @Location = @Location, @ProductType = @ProductType,
+	@ProducedIn = @ProducedIn, @DeviceModel = @DeviceModel, @DeviceNumber = @DeviceNumber,
+	@DeviceManufacturer = @DeviceManufacturer, @GlobalSearch = @GlobalSearch, @Notes = @Notes,
+	@WorkPlanOpenDate = @WorkPlanOpenDate, @ClientConfirmationStatusDefault = @ClientConfirmationStatusDefault;
 
 END
