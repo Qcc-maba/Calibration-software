@@ -65,7 +65,12 @@
     import or a manual sensor pick could no longer find them. The connectable-loggers filter is not
     applied to the sensor list: it only ever removed class 7 rows, and the merged loggers have no
     connection value (571 of 571 on STAGE 23/12), so it would hide exactly the rows added here.
-    Their class stays 7, so the logger lists are unchanged.
+    Their class stays 7, so the logger list (@MeasurementDevicesMainClassId = 7) is unchanged.
+    PR #161 review: the full list (no class passed) keeps them too, since the app looks configured
+    sensors up in it (getSensorsConfiguredByUser, the position picker, getChannelAssignments) and
+    the report's Additional Equipment list reads it. The same rule - a sensor, or a data logger
+    with a live range - is in dbo.AssignMeasurmentDevicesToCalibrator and
+    dbo.GetSensorsConfiguredByCalibrator.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetAllCalibrationDevices]
 @MeasurementDevicesMainClassId INT = NULL,
@@ -170,7 +175,14 @@ BEGIN
 	             AND ISNULL(@MeasurementDevicesMainClassId, 0) <> @SensorClassId
 	         THEN ' AND (md.MainClassId <> '+CAST(@DataLoggerClassId as NVARCHAR(50))+
 	              ' OR (md.Connection IS NOT NULL AND LEN(LTRIM(RTRIM(md.Connection))) > 0'+
-	              N'     AND md.Connection <> N''אוגר אלחוטי'')) '
+	              N'     AND md.Connection <> N''אוגר אלחוטי'')'+
+	              /* MBA-1019 (PR #161 review): the full list (no class) keeps the merged loggers - the
+	                 configured-sensor lookups and the Additional Equipment list read it. The logger
+	                 list (class 7) still leaves them out. */
+	              CASE WHEN @MeasurementDevicesMainClassId IS NULL
+	                   THEN ' OR EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS mr2 WHERE mr2.MeasurementDevicesId = md.ID AND mr2.IsDeleted = 0)'
+	                   ELSE '' END+
+	              ') '
 	         ELSE ' ' END
 	  /* MBA-902: numeric order on MabaID; anything not shaped nn-nnn sorts last */
 	  ,'
