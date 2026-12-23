@@ -57,6 +57,15 @@
     the JOIN to MeasurementDevicesMainClasses below already keeps them out of every picker - 31-30,
     the record that started the ticket, among them. Records are marked, not hidden: hiding one that
     someone is half-way through creating would lose it.
+
+    2026-12-23 (MBA-1019, Jira 39193): the sensor list (@MeasurementDevicesMainClassId = 2) also
+    returns the merged temperature/humidity loggers - data loggers (class 7) that have ranges in
+    dbo.MeasurementDeviceRanges, e.g. 30-1161. Before the merge their -1 / -2 records were sensors
+    (class 2) and every sensor picker had them; after it, a chamber position (page 2), a Pointer
+    import or a manual sensor pick could no longer find them. The connectable-loggers filter is not
+    applied to the sensor list: it only ever removed class 7 rows, and the merged loggers have no
+    connection value (571 of 571 on STAGE 23/12), so it would hide exactly the rows added here.
+    Their class stays 7, so the logger lists are unchanged.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetAllCalibrationDevices]
 @MeasurementDevicesMainClassId INT = NULL,
@@ -67,6 +76,7 @@ AS
 BEGIN
 
 	DECLARE @DataLoggerClassId INT = 7;
+	DECLARE @SensorClassId INT = 2;
 
 	/* MBA-939: CONCAT returns NVARCHAR(4000) unless one argument is MAX, and the statement passed
 	   4,000 characters with CertificateStatus - truncated, it failed with a syntax error that moved
@@ -143,13 +153,21 @@ BEGIN
 	  LEFT JOIN [dbo].[MainCategories] as d ON md.MainCategoryId = d.ID
 	  WHERE md.RemoveDate IS NULL AND md.IsDeleted = 0
 	  '
-	  ,CASE WHEN @MeasurementDevicesMainClassId IS NOT NULL THEN' AND md.MainClassId = '+CAST(@MeasurementDevicesMainClassId as NVARCHAR(50))+' ' ELSE ' ' END
+	  /* MBA-1019: the sensor list also holds the merged temperature/humidity loggers (see the header) */
+	  ,CASE WHEN @MeasurementDevicesMainClassId = @SensorClassId
+	         THEN ' AND (md.MainClassId = '+CAST(@SensorClassId as NVARCHAR(50))+
+	              ' OR (md.MainClassId = '+CAST(@DataLoggerClassId as NVARCHAR(50))+
+	              ' AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS mr WHERE mr.MeasurementDevicesId = md.ID AND mr.IsDeleted = 0))) '
+	        WHEN @MeasurementDevicesMainClassId IS NOT NULL THEN' AND md.MainClassId = '+CAST(@MeasurementDevicesMainClassId as NVARCHAR(50))+' '
+	        ELSE ' ' END
 	  ,CASE WHEN @CalibrationDeviceId IS NOT NULL THEN' AND md.[ID] = '+CAST(@CalibrationDeviceId as NVARCHAR(50))+' ' ELSE ' ' END
 	  /* MBA-902: only loggers this system can actually connect to. Never applied to sensors.
 	     MBA-939 review: the Hebrew literal must be N'...'. As a plain literal it became '????' in
 	     this database's Latin collation, so the wireless exclusion never matched (no logger
 	     carried that value on STAGE 10/12, so the list did not change). */
 	  ,CASE WHEN @ConnectableLoggersOnly = 1 AND @CalibrationDeviceId IS NULL
+	             /* MBA-1019: not on the sensor list, whose only class 7 rows are the merged loggers */
+	             AND ISNULL(@MeasurementDevicesMainClassId, 0) <> @SensorClassId
 	         THEN ' AND (md.MainClassId <> '+CAST(@DataLoggerClassId as NVARCHAR(50))+
 	              ' OR (md.Connection IS NOT NULL AND LEN(LTRIM(RTRIM(md.Connection))) > 0'+
 	              N'     AND md.Connection <> N''אוגר אלחוטי'')) '
