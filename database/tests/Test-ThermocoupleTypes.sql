@@ -24,7 +24,7 @@ INSERT @Out SELECT N'1 types', CONCAT(N'type ', e.Code, N' range and table'),
        ISNULL(CONCAT(CAST(t.SupportedMinC AS INT), N'..', CAST(t.SupportedMaxC AS INT), N' ', t.AstmTable), N'missing'),
        CASE WHEN t.SupportedMinC = e.MinC AND t.SupportedMaxC = e.MaxC AND t.AstmTable = e.Tbl THEN N'PASS' ELSE N'FAIL' END
 FROM (VALUES ('T', -270, 400, N'Table 22'), ('S', -50, 1768, N'Table 20'), ('R', -50, 1768, N'Table 18'),
-             ('K', -270, 1372, N'Table 14'), ('J', -210, 760, N'Table 12'), ('E', -270, 1000, N'Table 10'))
+             ('K', -270, 1372, N'Table 14'), ('J', -210, 1200, N'Table 12'), ('E', -270, 1000, N'Table 10'))
      AS e (Code, MinC, MaxC, Tbl)
 LEFT JOIN dbo.ThermocoupleTypes AS t ON t.Code = e.Code;
 
