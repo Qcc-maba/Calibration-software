@@ -41,6 +41,14 @@
     MasterValue itself, CompensationSource 'sent-after-offset', CompensationMethod 'none'; the
     certificate is not applied again. As an RH row's pair temperature it is used as it is.
     New column: MasterValueIsCompensated.
+
+    MBA-819 (Nofar, Jira 39292): on a Simulation line (SecondaryCategoryId 7) the master's reading is
+    the value after offset as it is - CompensationSource 'simulation-as-typed', CompensationMethod
+    'none', and NULL certificate-coverage columns - with or without a certificate, so the NULL for a
+    master with no certificate (above) does not apply there. Decided from the category on every read,
+    never stored; MasterValueIsCompensated stays the stored MBA-895 flag. The live procedure,
+    dbo.GetMasterValuesAfterCorrection, does not know the category: its caller sends IsCompensated
+    for a Simulation row (app #327) and gets the same value, labelled 'sent-after-offset'.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationValuesForOrderDetailItem]
 @OrderDetailId INT, 
@@ -223,6 +231,17 @@ BEGIN
         sent value past the certificate is as far outside it as a typed one (review of PR #99). */
     CROSS APPLY (SELECT IsCompensated = CASE WHEN combined.[MasterValueIsCompensated] = 1
                                               AND combined.[MasterValue] IS NOT NULL THEN 1 ELSE 0 END) AS flg
+    /*  MBA-819 (Nofar, Jira 39292): a Simulation master is not corrected - its correction would come
+        from the instrument's Electronics certificate, which no system holds yet, and the old temperature
+        certificates of these instruments must not be used. The reading is the value after offset as it
+        is, and a master with no correction does not hold the line back. Decided here from the line's
+        category on every read, not stored: a line moved off Simulation is corrected again, and rows saved
+        before this change need no update. MasterValueIsCompensated above stays the stored flag (MBA-895
+        only), so the app never writes this back. SecondaryCategories.ID 7 = Simulation on STAGE and PROD
+        (checked 2026-12-23); the name is Hebrew only, and Hebrew literals do not survive every deploy path. */
+    CROSS APPLY (SELECT AsTyped = CASE WHEN flg.IsCompensated = 1 THEN 1
+                                       WHEN od.SecondaryCategoryId = 7 AND combined.[MasterValue] IS NOT NULL THEN 1
+                                       ELSE 0 END) AS asis
     OUTER APPLY dbo.fnMasterValueAfterCorrection(
         CASE WHEN ISNULL(q.IsHumidity, 0) = 0 THEN md.ID END,
         combined.[MasterValue],
@@ -256,22 +275,29 @@ BEGIN
         IIF(pr.MasterValueIsCompensated = 1, pr.MasterValue, prt.CorrectedExact),
         combined.[MasterValue]) AS hum
     /*  one set of compensation columns, from whichever function answers for the row's quantity -
-        or, MBA-895, the stored value itself when it is already after the offset */
-    CROSS APPLY (SELECT Corrected           = CASE WHEN flg.IsCompensated = 1 THEN combined.[MasterValue]
+        or, MBA-895, the stored value itself when it is already after the offset. MBA-819: a row used
+        as typed only because the line is Simulation is not judged against the certificate at all, so
+        its coverage columns are NULL (review of CS #163); a sent value (MBA-895) keeps them. */
+    CROSS APPLY (SELECT Corrected           = CASE WHEN asis.AsTyped = 1 THEN combined.[MasterValue]
                                                    ELSE IIF(q.IsHumidity = 1, hum.Corrected, mvc.Corrected) END,
-                        CorrectedExact      = CASE WHEN flg.IsCompensated = 1 THEN combined.[MasterValue]
+                        CorrectedExact      = CASE WHEN asis.AsTyped = 1 THEN combined.[MasterValue]
                                                    ELSE IIF(q.IsHumidity = 1, hum.CorrectedExact, mvc.CorrectedExact) END,
-                        OutOfRange          = IIF(q.IsHumidity = 1, hum.OutOfRange, mvc.OutOfRange),
-                        Extrapolated        = IIF(q.IsHumidity = 1, hum.Extrapolated, mvc.Extrapolated),
-                        CertificateTop      = IIF(q.IsHumidity = 1, hum.CertificateTop, mvc.CertificateTop),
-                        LastCalibratedPoint = IIF(q.IsHumidity = 1, hum.LastCalibratedPoint, mvc.LastCalibratedPoint),
+                        OutOfRange          = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.OutOfRange, mvc.OutOfRange) END,
+                        Extrapolated        = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.Extrapolated, mvc.Extrapolated) END,
+                        CertificateTop      = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.CertificateTop, mvc.CertificateTop) END,
+                        LastCalibratedPoint = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.LastCalibratedPoint, mvc.LastCalibratedPoint) END,
                         Source              = CASE WHEN flg.IsCompensated = 1 THEN N'sent-after-offset'
+                                                   WHEN asis.AsTyped = 1 THEN N'simulation-as-typed'
                                                    ELSE IIF(q.IsHumidity = 1, hum.Source,
                                                             IIF(mvc.Deviation IS NOT NULL, N'curve', NULL)) END,
-                        Method              = CASE WHEN flg.IsCompensated = 1 THEN N'none'
+                        Method              = CASE WHEN asis.AsTyped = 1 THEN N'none'
                                                    ELSE IIF(q.IsHumidity = 1, hum.Method,
                                                             IIF(mvc.Deviation IS NOT NULL, N'range', NULL)) END,
-                        TemperatureUsed     = CASE WHEN flg.IsCompensated = 1 THEN NULL
+                        TemperatureUsed     = CASE WHEN asis.AsTyped = 1 THEN NULL
                                                    ELSE IIF(q.IsHumidity = 1, hum.TemperatureUsed, NULL) END) AS cmp
     /* the third argument is passed explicitly: an inline table-valued function does not
        apply parameter defaults the way a stored procedure does, and omitting it fails the

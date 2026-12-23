@@ -12,6 +12,10 @@
     interpolation over (temperature, humidity) points with the pair's compensated temperature as
     input; doing that twice, in two languages, is how the two answers drift apart. This returns
     the same numbers the read procedures return after the save, from the same two functions.
+    One exception, MBA-819: the read procedures use a Simulation line's reading as typed, decided
+    from the line's category, which this procedure does not know. The caller sends IsCompensated for
+    those rows (app #327): the value is then the same, labelled 'sent-after-offset' rather than
+    'simulation-as-typed'.
 
     @Data   JSON array, one entry per table row:
               [{"Key":"row-7","MabaID":"30-1165","UnitId":12,"Reading":45.3,"PairId":"<guid>"}, ...]
