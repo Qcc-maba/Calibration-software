@@ -10,10 +10,9 @@
 
     SupportedMinC / SupportedMaxC are the range the calibration is supported for. A reading that
     converts to a temperature outside it gets a warning and no value. Nofar (Jira 39262): warn
-    outside the range of each type's E230 table, negative part included (J, R and S too). Her E230
-    Excel (MBA-1038 attachment) is the reference for the ranges: the full NIST table, except J,
-    which it stops at 760 °C (NIST goes to 1200; asked her whether 1200 is wanted). Moving a range
-    is a change of these two numbers, not a reload of the points.
+    outside the range of each type's E230 table, negative part included (J, R and S too): the full
+    NIST table for every type. Her old Excel stopped J at 760 °C; she confirmed E230's 1200 °C
+    (Jira 39297). Moving a range is a change of these two numbers, not a reload of the points.
 
     AstmTable is the E230 table the type's points come from, shown to the calibrator.
 */
@@ -37,14 +36,14 @@ BEGIN
     );
 END
 GO
-/* The ranges are the E230 tables' (Nofar, Jira 39262); J stops at 760 °C as in her Excel. */
+/* The ranges are the E230 tables' (Nofar, Jira 39262; J to 1200 °C, Jira 39297). */
 MERGE dbo.ThermocoupleTypes AS t
 USING (VALUES
     ('T', N'Table 22', CAST(-270 AS DECIMAL(9,3)), CAST( 400 AS DECIMAL(9,3))),
     ('S', N'Table 20', CAST( -50 AS DECIMAL(9,3)), CAST(1768 AS DECIMAL(9,3))),
     ('R', N'Table 18', CAST( -50 AS DECIMAL(9,3)), CAST(1768 AS DECIMAL(9,3))),
     ('K', N'Table 14', CAST(-270 AS DECIMAL(9,3)), CAST(1372 AS DECIMAL(9,3))),
-    ('J', N'Table 12', CAST(-210 AS DECIMAL(9,3)), CAST( 760 AS DECIMAL(9,3))),
+    ('J', N'Table 12', CAST(-210 AS DECIMAL(9,3)), CAST(1200 AS DECIMAL(9,3))),
     ('E', N'Table 10', CAST(-270 AS DECIMAL(9,3)), CAST(1000 AS DECIMAL(9,3)))
 ) AS s (Code, AstmTable, SupportedMinC, SupportedMaxC)
 ON t.Code = s.Code
