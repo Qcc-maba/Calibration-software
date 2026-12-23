@@ -1,5 +1,5 @@
 /*
-    Seed-PredefinedRemarks                                                                 MBA-848
+    Seed-PredefinedRemarks                                                       MBA-848, MBA-1108
     ---------------------------------------------------------------------------------------------
     Loads dbo.PredefinedRemarks from Nofar's Excel, "הערות.xlsx" on MBA-848 (attachment 25537,
     61 remarks). Worksheet -> sub-domain, as Nofar mapped them on 01/11:
@@ -8,6 +8,13 @@
         cycle     -> תאים           Cycle remarks (chamber cycles only)
         sensors   -> רגשים          Report remarks
         vehicles  -> משאיות קירור   Report remarks (the flow is not built yet; the rows wait for it)
+
+    MBA-1108: Simulation (סימולציה) is calibrated in the sensors table, and Nofar decided on 22/12
+    that it gets the same report remarks as sensors. The live active sensor Report rows (the 25
+    below, unless changed in the database since) are copied to it as rows of its own, so either
+    list can change later without touching the other. The copy happens once: only while Simulation
+    has no Report rows at all (active or retired). After that a re-run leaves Simulation out of the
+    plan, so a later change to the sensor list never reaches it.
 
     The sub-domain is resolved by dbo.SecondaryCategories.SecondaryCategoryName, never by id, so the
     file works on STAGE and PROD alike. DisplayOrder is the Excel row order, in steps of 10.
@@ -24,8 +31,8 @@
 
     Inserts only what is missing - matched on (sub-domain, Scope, TextHEB) - and never rewrites a row:
     a row in use is retired with IsActive = 0 and replaced, not edited (dbo.PredefinedRemarks).
-    A row that matches on the Hebrew but differs in anything else is reported as 'Differs' and left
-    alone.
+    A row that matches on the Hebrew but differs in anything else, or was retired (IsActive = 0),
+    is reported as 'Differs' and left alone.
 
     @Apply = 0 (default) reports; @Apply = 1 inserts. A second run reports zero inserts.
 */
@@ -108,6 +115,52 @@ VALUES
     (N'משאיות קירור', N'Report', 100, N'אוגר נתונים אינו תקין.', N'Data logger is faulty.', NULL),
     (N'משאיות קירור', N'Report', 110, N'הכיול בוצע בנקודה אחת לפי יעוד ההובלה בהתאם לדרישות הלקוח.', N'The calibration was performed at a single point according to the transport designation and in line with customer requirements.', NULL);
 
+/*
+    MBA-1108: Simulation gets a copy of the sensor report remarks as they are live: the active
+    sensor Report rows in dbo.PredefinedRemarks, since remarks are retired and replaced directly
+    in the database after the seed. Only a database where sensors have no active Report rows yet
+    (a fresh one, seeded by this same run) copies the rows written in this file.
+
+    Copied once only: if Simulation already has any Report row (active or retired), nothing is
+    added for it, so the two lists stay independent. The insert below is one transaction, so a
+    half-copied list cannot block this. If the סימולציה category is missing, the rows still go into
+    @Seed and the missing-category check below stops the run.
+*/
+DECLARE @SimulationHasReportRows BIT =
+    CASE WHEN EXISTS (SELECT 1
+                      FROM dbo.PredefinedRemarks AS p
+                      JOIN dbo.SecondaryCategories AS c ON c.ID = p.SecondaryCategoryId
+                      WHERE c.SecondaryCategoryName = N'סימולציה' AND p.Scope = N'Report')
+         THEN 1 ELSE 0 END;
+
+DECLARE @LiveSensorReport TABLE
+(
+    Scope         NVARCHAR(10),
+    DisplayOrder  INT,
+    TextHEB       NVARCHAR(1000),
+    TextENG       NVARCHAR(1000),
+    DefaultValues NVARCHAR(1000)
+);
+
+INSERT @LiveSensorReport
+SELECT p.Scope, p.DisplayOrder, p.TextHEB, p.TextENG, p.DefaultValues
+FROM dbo.PredefinedRemarks AS p
+JOIN dbo.SecondaryCategories AS c ON c.ID = p.SecondaryCategoryId
+WHERE c.SecondaryCategoryName = N'רגשים' AND c.IsDeleted = 0
+  AND p.Scope = N'Report' AND p.IsActive = 1;
+
+IF @SimulationHasReportRows = 1
+    PRINT N'Simulation already has its Report remarks; not copied again.';
+ELSE IF EXISTS (SELECT 1 FROM @LiveSensorReport)
+    INSERT @Seed (SecondaryCategoryName, Scope, DisplayOrder, TextHEB, TextENG, DefaultValues)
+    SELECT N'סימולציה', Scope, DisplayOrder, TextHEB, TextENG, DefaultValues
+    FROM @LiveSensorReport;
+ELSE
+    INSERT @Seed (SecondaryCategoryName, Scope, DisplayOrder, TextHEB, TextENG, DefaultValues)
+    SELECT N'סימולציה', Scope, DisplayOrder, TextHEB, TextENG, DefaultValues
+    FROM @Seed
+    WHERE SecondaryCategoryName = N'רגשים' AND Scope = N'Report';
+
 DECLARE @Missing NVARCHAR(400) =
     (SELECT STRING_AGG(s.SecondaryCategoryName, N', ')
      FROM (SELECT DISTINCT SecondaryCategoryName FROM @Seed) AS s
@@ -136,6 +189,7 @@ SELECT Action = CASE WHEN p.PredefinedRemarkId IS NULL THEN N'Insert'
                      WHEN p.TextENG = s.TextENG COLLATE Latin1_General_100_BIN2
                       AND ISNULL(p.DefaultValues, N'') = ISNULL(s.DefaultValues, N'') COLLATE Latin1_General_100_BIN2
                       AND p.DisplayOrder = s.DisplayOrder
+                      AND p.IsActive = 1
                      THEN N'Same' ELSE N'Differs' END,
        c.ID, s.SecondaryCategoryName, s.Scope, s.DisplayOrder, s.TextHEB, s.TextENG, s.DefaultValues
 FROM @Seed AS s
