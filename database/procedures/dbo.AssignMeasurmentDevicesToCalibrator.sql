@@ -50,6 +50,11 @@
     exactly what it was (decision 2). Network loggers are unchanged: an address is the logger's own.
     A station save with something that is not COM1..COM299 is refused with 51005, rather than
     written to the shared row.
+
+    MBA-1019 (2026-12-23, PR #161 review): a merged temperature/humidity logger (30-1161: a data
+    logger with ranges in dbo.MeasurementDeviceRanges) is accepted as the sensor too. Before the
+    merge its -1 / -2 records were sensors; the sensor list offers it again, and without this the
+    save refused it with 51000. A data logger without ranges is still refused.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -92,7 +97,11 @@ THROW 51000, 'Incorrect @LoggerMeasurementDeviceId passed. Device is not data lo
 if NOT EXISTS (
 SELECT 1 FROM dbo.MeasurementDevices as md
 JOIN dbo.MeasurementDevicesMainClasses as mc ON md.MainClassId = mc.Id
-WHERE mc.NameEnglish = 'Sensor' AND md.ID = @SensorMeasurementDeviceId AND md.IsDeleted = 0
+WHERE md.ID = @SensorMeasurementDeviceId AND md.IsDeleted = 0
+  AND (mc.NameEnglish = 'Sensor'
+       /* MBA-1019: a merged temperature/humidity logger, see the header */
+       OR (mc.NameEnglish = 'Data logger'
+           AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0)))
 )
 THROW 51000, 'Incorrect @SensorMeasurementDeviceId passed. Device is not sensor or inactive.', 1;
 

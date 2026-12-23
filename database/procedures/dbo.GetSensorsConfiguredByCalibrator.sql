@@ -25,6 +25,11 @@
 -- '0-1300'. Some rows carry TWO ranges (temperature plus humidity), some are typos. Auto-parsing
 -- would silently produce wrong limits on a feature whose whole job is to flag out-of-range
 -- readings, so it is deliberately NOT done here. Those 37 need a human pass - a data task.
+--
+-- 2026-12-23 (MBA-1019, PR #161 review): a merged temperature/humidity logger (a data logger with
+-- ranges in dbo.MeasurementDeviceRanges, e.g. 30-1161) saved as a sensor comes back as one, like
+-- its -1 / -2 sensor records did before the merge. Same rule as dbo.AssignMeasurmentDevicesToCalibrator
+-- and the sensor list in dbo.GetAllCalibrationDevices.
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetSensorsConfiguredByCalibrator]
     @LoggedInUserEmail NVARCHAR(100),
@@ -88,7 +93,11 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
     JOIN dbo.ChannelsToSensorRelation as csr ON csr.SensorMeasurementDeviceId = srl.SensorMeasurementDeviceId AND csr.LoggerMeasurementDeviceId = srl.LoggerMeasurementDeviceId AND csr.IsDeleted = 0
     LEFT JOIN dbo.MeasurementDeviceUnits as u1 ON u1.MeasurementDeviceUnitId = ltc.WorkRangeUnitId
     LEFT JOIN dbo.MeasurementDeviceUnits as u2 ON u2.MeasurementDeviceUnitId = ltc.WorkRangeUnitId2
-    WHERE  mc.NameEnglish = 'Sensor' AND ltc.IsDeleted =0
+    WHERE  (mc.NameEnglish = 'Sensor'
+            /* MBA-1019: a merged temperature/humidity logger, see the header */
+            OR (mc.NameEnglish = 'Data logger'
+                AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r WHERE r.MeasurementDevicesId = ltc.ID AND r.IsDeleted = 0)))
+    AND ltc.IsDeleted =0
     AND (@SensorMeasurementDeviceId IS NULL OR srl.SensorMeasurementDeviceId = @SensorMeasurementDeviceId)
     AND (@LoggerMeasurementDeviceId IS NULL OR srl.LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId)
     GROUP BY
