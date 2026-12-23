@@ -12,7 +12,9 @@
     MBA-1108: Simulation (סימולציה) is calibrated in the sensors table, and Nofar decided on 22/12
     that it gets the same report remarks as sensors. The live active sensor Report rows (the 25
     below, unless changed in the database since) are copied to it as rows of its own, so either
-    list can change later without touching the other.
+    list can change later without touching the other. The copy happens once: only while Simulation
+    has no Report rows at all (active or retired). After that a re-run leaves Simulation out of the
+    plan, so a later change to the sensor list never reaches it.
 
     The sub-domain is resolved by dbo.SecondaryCategories.SecondaryCategoryName, never by id, so the
     file works on STAGE and PROD alike. DisplayOrder is the Excel row order, in steps of 10.
@@ -118,7 +120,19 @@ VALUES
     sensor Report rows in dbo.PredefinedRemarks, since remarks are retired and replaced directly
     in the database after the seed. Only a database where sensors have no active Report rows yet
     (a fresh one, seeded by this same run) copies the rows written in this file.
+
+    Copied once only: if Simulation already has any Report row (active or retired), nothing is
+    added for it, so the two lists stay independent. The insert below is one transaction, so a
+    half-copied list cannot block this. If the סימולציה category is missing, the rows still go into
+    @Seed and the missing-category check below stops the run.
 */
+DECLARE @SimulationHasReportRows BIT =
+    CASE WHEN EXISTS (SELECT 1
+                      FROM dbo.PredefinedRemarks AS p
+                      JOIN dbo.SecondaryCategories AS c ON c.ID = p.SecondaryCategoryId
+                      WHERE c.SecondaryCategoryName = N'סימולציה' AND p.Scope = N'Report')
+         THEN 1 ELSE 0 END;
+
 DECLARE @LiveSensorReport TABLE
 (
     Scope         NVARCHAR(10),
@@ -135,7 +149,9 @@ JOIN dbo.SecondaryCategories AS c ON c.ID = p.SecondaryCategoryId
 WHERE c.SecondaryCategoryName = N'רגשים' AND c.IsDeleted = 0
   AND p.Scope = N'Report' AND p.IsActive = 1;
 
-IF EXISTS (SELECT 1 FROM @LiveSensorReport)
+IF @SimulationHasReportRows = 1
+    PRINT N'Simulation already has its Report remarks; not copied again.';
+ELSE IF EXISTS (SELECT 1 FROM @LiveSensorReport)
     INSERT @Seed (SecondaryCategoryName, Scope, DisplayOrder, TextHEB, TextENG, DefaultValues)
     SELECT N'סימולציה', Scope, DisplayOrder, TextHEB, TextENG, DefaultValues
     FROM @LiveSensorReport;
