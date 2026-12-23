@@ -41,6 +41,14 @@
     MasterValue itself, CompensationSource 'sent-after-offset', CompensationMethod 'none'; the
     certificate is not applied again. As an RH row's pair temperature it is used as it is.
     New column: MasterValueIsCompensated.
+
+    MBA-819 (Nofar, Jira 39292): on a Simulation line (SecondaryCategoryId 7) the master's reading is
+    the value after offset as it is - CompensationSource 'simulation-as-typed', CompensationMethod
+    'none', and NULL certificate-coverage columns - with or without a certificate, so the NULL for a
+    master with no certificate (above) does not apply there. Decided from the category on every read,
+    never stored; MasterValueIsCompensated stays the stored MBA-895 flag. The live procedure,
+    dbo.GetMasterValuesAfterCorrection, does not know the category: its caller sends IsCompensated
+    for a Simulation row (app #327) and gets the same value, labelled 'sent-after-offset'.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationValuesForOrderDetailItem]
 @OrderDetailId INT, 
@@ -267,15 +275,21 @@ BEGIN
         IIF(pr.MasterValueIsCompensated = 1, pr.MasterValue, prt.CorrectedExact),
         combined.[MasterValue]) AS hum
     /*  one set of compensation columns, from whichever function answers for the row's quantity -
-        or, MBA-895, the stored value itself when it is already after the offset */
+        or, MBA-895, the stored value itself when it is already after the offset. MBA-819: a row used
+        as typed only because the line is Simulation is not judged against the certificate at all, so
+        its coverage columns are NULL (review of CS #163); a sent value (MBA-895) keeps them. */
     CROSS APPLY (SELECT Corrected           = CASE WHEN asis.AsTyped = 1 THEN combined.[MasterValue]
                                                    ELSE IIF(q.IsHumidity = 1, hum.Corrected, mvc.Corrected) END,
                         CorrectedExact      = CASE WHEN asis.AsTyped = 1 THEN combined.[MasterValue]
                                                    ELSE IIF(q.IsHumidity = 1, hum.CorrectedExact, mvc.CorrectedExact) END,
-                        OutOfRange          = IIF(q.IsHumidity = 1, hum.OutOfRange, mvc.OutOfRange),
-                        Extrapolated        = IIF(q.IsHumidity = 1, hum.Extrapolated, mvc.Extrapolated),
-                        CertificateTop      = IIF(q.IsHumidity = 1, hum.CertificateTop, mvc.CertificateTop),
-                        LastCalibratedPoint = IIF(q.IsHumidity = 1, hum.LastCalibratedPoint, mvc.LastCalibratedPoint),
+                        OutOfRange          = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.OutOfRange, mvc.OutOfRange) END,
+                        Extrapolated        = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.Extrapolated, mvc.Extrapolated) END,
+                        CertificateTop      = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.CertificateTop, mvc.CertificateTop) END,
+                        LastCalibratedPoint = CASE WHEN asis.AsTyped = 1 AND flg.IsCompensated = 0 THEN NULL
+                                                   ELSE IIF(q.IsHumidity = 1, hum.LastCalibratedPoint, mvc.LastCalibratedPoint) END,
                         Source              = CASE WHEN flg.IsCompensated = 1 THEN N'sent-after-offset'
                                                    WHEN asis.AsTyped = 1 THEN N'simulation-as-typed'
                                                    ELSE IIF(q.IsHumidity = 1, hum.Source,

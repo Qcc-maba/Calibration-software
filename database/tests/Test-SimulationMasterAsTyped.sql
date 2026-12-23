@@ -16,7 +16,8 @@
          stored flag 0 - in GetCalibrationValuesForOrderDetailItem and the Many variant alike
       2  Simulation: S2 after offset = 100.0 (a master with no correction does not block the line)
       3  moved off Simulation (category 1): S1 is corrected by its certificate again, S2 has no value
-      4  rolled back
+      4  rolled back: no rows left, and the line's category as it was before (NULL included)
+      0  all 8 expected rows came back (2 phases x 2 procedures x 2 rows), so a missing one fails
 
     Run (local copy of STAGE, or STAGE):
         Invoke-CalibratorStageLocalSqlFile.ps1 -Path database\tests\Test-SimulationMasterAsTyped.sql
@@ -85,6 +86,8 @@ EXEC (N'ALTER TABLE #Many ADD ' + @Columns + N';');
 ALTER TABLE #Many DROP COLUMN Placeholder;
 
 DECLARE @Ids NVARCHAR(20) = CAST(@ItemId AS NVARCHAR(20));
+/* the line's own category, which may be NULL (ApplyPartFamilyCategories), to check the rollback against */
+DECLARE @CategoryBefore INT = (SELECT SecondaryCategoryId FROM dbo.OrderDetails WHERE OrderDetailId = @DetailId);
 
 BEGIN TRAN;
 
@@ -141,14 +144,21 @@ FROM @Seen WHERE Phase = N'sensors';
 
 INSERT INTO @Results
 SELECT N'4. rolled back',
-       IIF(COUNT(*) = 0 AND (SELECT SecondaryCategoryId FROM dbo.OrderDetails WHERE OrderDetailId = @DetailId) IS NOT NULL,
+       IIF(COUNT(*) = 0
+           AND EXISTS (SELECT (SELECT SecondaryCategoryId FROM dbo.OrderDetails WHERE OrderDetailId = @DetailId)
+                       INTERSECT SELECT @CategoryBefore),
            N'PASS', N'FAIL'),
-       CONCAT(COUNT(*), N' rows left on item ', @ItemId)
+       CONCAT(COUNT(*), N' rows left on item ', @ItemId, N', category ',
+              (SELECT SecondaryCategoryId FROM dbo.OrderDetails WHERE OrderDetailId = @DetailId),
+              N' (was ', @CategoryBefore, N')')
 FROM dbo.MeasurmentPointsToOrderDetailsItems
 WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0;
 
-IF NOT EXISTS (SELECT 1 FROM @Results WHERE Step LIKE N'1.%')
-    INSERT INTO @Results VALUES (N'1-3', N'FAIL', N'the procedures returned no rows for the fixture');
+/* every expected row came back: 2 phases x 2 procedures x P91/P92 - a missing one would only shorten the list */
+INSERT INTO @Results
+SELECT N'0. all 8 expected rows returned', IIF(COUNT(DISTINCT CONCAT(Phase, N'|', Source, N'|', Ch)) = 8, N'PASS', N'FAIL'),
+       CONCAT(COUNT(DISTINCT CONCAT(Phase, N'|', Source, N'|', Ch)), N' of 8')
+FROM @Seen WHERE Ch IN (N'P91', N'P92');
 
 DROP TABLE #One;
 DROP TABLE #Many;

@@ -105,6 +105,11 @@ error"s in one afternoon.
 - `THROW` returns an **empty message** when its text contains `%`. Write "percent RH".
 - `dbo.GetMasterValuesAfterCorrection` gives the sensors table the same numbers before a save.
   The browser must not compute compensation itself.
+- A **Simulation** line's master is not corrected (MBA-819, Nofar 39292): the read procedures
+  (`GetCalibrationValuesFor(Many)OrderDetailItem(s)`) use the reading as typed when the line's
+  `SecondaryCategoryId` is 7, decided on every read and never stored. The live procedure does not
+  know the category, so its caller must send `IsCompensated` for those rows. The app's sensors table
+  does (`withSimulationMasterAsIs`).
 
 ## One record per temperature/humidity device (MBA-1019)
 
