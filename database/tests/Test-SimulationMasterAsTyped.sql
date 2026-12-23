@@ -17,6 +17,8 @@
       2  Simulation: S2 after offset = 100.0 (a master with no correction does not block the line)
       3  moved off Simulation (category 1): S1 is corrected by its certificate again, S2 has no value
       4  rolled back: no rows left, and the line's category as it was before (NULL included)
+      5  Simulation: BeyondCertificateRange, DeviationExtrapolated, CertificateTop and LastCalibratedPoint are NULL on
+         both rows, in both procedures - while S1's master does have a certificate top as Sensors
       0  all 8 expected rows came back (2 phases x 2 procedures x 2 rows), so a missing one fails
 
     Run (local copy of STAGE, or STAGE):
@@ -65,7 +67,8 @@ END;
 
 DECLARE @Results TABLE (Step NVARCHAR(120), Result NVARCHAR(10), Detail NVARCHAR(300));
 DECLARE @Seen TABLE (Phase NVARCHAR(20), Source NVARCHAR(10), Ch NVARCHAR(30), Exact DECIMAL(38,10),
-                     Src NVARCHAR(40), Method NVARCHAR(40), Flag BIT);
+                     Src NVARCHAR(40), Method NVARCHAR(40), Flag BIT,
+                     Beyond BIT, Extrapolated BIT, CertTop DECIMAL(38,10), LastPoint DECIMAL(38,10));
 
 CREATE TABLE #One (Placeholder BIT NULL);
 DECLARE @Columns NVARCHAR(MAX) = (
@@ -109,12 +112,14 @@ BEGIN
     DELETE FROM #One;
     INSERT INTO #One EXEC dbo.GetCalibrationValuesForOrderDetailItem @OrderDetailId = @DetailId, @OrderDetailsItemId = @ItemId;
     INSERT INTO @Seen SELECT @Phase, N'one', ChannelNumber, MasterValueAfterCorrectionExact, CompensationSource,
-                             CompensationMethod, MasterValueIsCompensated FROM #One;
+                             CompensationMethod, MasterValueIsCompensated,
+                             BeyondCertificateRange, DeviationExtrapolated, CertificateTop, LastCalibratedPoint FROM #One;
 
     DELETE FROM #Many;
     INSERT INTO #Many EXEC dbo.GetCalibrationValuesForManyOrderDetailItems @OrderDetailsItemIds = @Ids;
     INSERT INTO @Seen SELECT @Phase, N'many', ChannelNumber, MasterValueAfterCorrectionExact, CompensationSource,
-                             CompensationMethod, MasterValueIsCompensated FROM #Many;
+                             CompensationMethod, MasterValueIsCompensated,
+                             BeyondCertificateRange, DeviationExtrapolated, CertificateTop, LastCalibratedPoint FROM #Many;
 
     FETCH NEXT FROM phases INTO @Phase, @Category;
 END;
@@ -153,6 +158,21 @@ SELECT N'4. rolled back',
               N' (was ', @CategoryBefore, N')')
 FROM dbo.MeasurmentPointsToOrderDetailsItems
 WHERE OrderDetailsItemId = @ItemId AND IsDeleted = 0;
+
+/* review of CS #163: a Simulation row is not judged against the certificate - all four coverage columns NULL. The
+   certified master still has a certificate top once the line is moved to Sensors, so the NULLs are not just its
+   having none. */
+INSERT INTO @Results
+SELECT N'5. Simulation: ' + Ch + N' certificate coverage columns NULL (' + Source + N')',
+       IIF(Beyond IS NULL AND Extrapolated IS NULL AND CertTop IS NULL AND LastPoint IS NULL
+           AND (Ch <> N'P91' OR EXISTS (SELECT 1 FROM @Seen AS s
+                                        WHERE s.Phase = N'sensors' AND s.Ch = N'P91' AND s.Source = v.Source
+                                          AND s.CertTop IS NOT NULL)),
+           N'PASS', N'FAIL'),
+       CONCAT(N'beyond ', CAST(Beyond AS INT), N' extrapolated ', CAST(Extrapolated AS INT), N' top ', CertTop,
+              N' last point ', LastPoint, N' (as Sensors, top ',
+              (SELECT s.CertTop FROM @Seen AS s WHERE s.Phase = N'sensors' AND s.Ch = v.Ch AND s.Source = v.Source), N')')
+FROM @Seen AS v WHERE Phase = N'simulation';
 
 /* every expected row came back: 2 phases x 2 procedures x P91/P92 - a missing one would only shorten the list */
 INSERT INTO @Results
