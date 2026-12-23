@@ -8,10 +8,12 @@
     Code is the type's letter and is the key everywhere (OrderDetailsItems.ThermocoupleType points
     at it), so STAGE and PROD cannot disagree about which type an id means.
 
-    SupportedMinC / SupportedMaxC are the range the calibration is supported for (Nofar, MBA-1038
-    description). A reading that converts to a temperature outside it gets a warning and no value.
-    The reference table itself is wider (E230 / NIST: type K goes to 1372 °C), so moving the range
-    is a change of these two numbers, not a reload. Asked Nofar which range she means (Jira 38894).
+    SupportedMinC / SupportedMaxC are the range the calibration is supported for. A reading that
+    converts to a temperature outside it gets a warning and no value. Nofar (Jira 39262): warn
+    outside the range of each type's E230 table, negative part included (J, R and S too). Her E230
+    Excel (MBA-1038 attachment) is the reference for the ranges: the full NIST table, except J,
+    which it stops at 760 °C (NIST goes to 1200; asked her whether 1200 is wanted). Moving a range
+    is a change of these two numbers, not a reload of the points.
 
     AstmTable is the E230 table the type's points come from, shown to the calibrator.
 */
@@ -35,15 +37,15 @@ BEGIN
     );
 END
 GO
-/* The ranges are the ticket's table (MBA-1038). */
+/* The ranges are the E230 tables' (Nofar, Jira 39262); J stops at 760 °C as in her Excel. */
 MERGE dbo.ThermocoupleTypes AS t
 USING (VALUES
-    ('T', N'Table 22', CAST(-200 AS DECIMAL(9,3)), CAST( 370 AS DECIMAL(9,3))),
-    ('S', N'Table 20', CAST(   0 AS DECIMAL(9,3)), CAST(1480 AS DECIMAL(9,3))),
-    ('R', N'Table 18', CAST(   0 AS DECIMAL(9,3)), CAST(1480 AS DECIMAL(9,3))),
-    ('K', N'Table 14', CAST(-200 AS DECIMAL(9,3)), CAST(1260 AS DECIMAL(9,3))),
-    ('J', N'Table 12', CAST(   0 AS DECIMAL(9,3)), CAST( 760 AS DECIMAL(9,3))),
-    ('E', N'Table 10', CAST(-200 AS DECIMAL(9,3)), CAST( 870 AS DECIMAL(9,3)))
+    ('T', N'Table 22', CAST(-270 AS DECIMAL(9,3)), CAST( 400 AS DECIMAL(9,3))),
+    ('S', N'Table 20', CAST( -50 AS DECIMAL(9,3)), CAST(1768 AS DECIMAL(9,3))),
+    ('R', N'Table 18', CAST( -50 AS DECIMAL(9,3)), CAST(1768 AS DECIMAL(9,3))),
+    ('K', N'Table 14', CAST(-270 AS DECIMAL(9,3)), CAST(1372 AS DECIMAL(9,3))),
+    ('J', N'Table 12', CAST(-210 AS DECIMAL(9,3)), CAST( 760 AS DECIMAL(9,3))),
+    ('E', N'Table 10', CAST(-270 AS DECIMAL(9,3)), CAST(1000 AS DECIMAL(9,3)))
 ) AS s (Code, AstmTable, SupportedMinC, SupportedMaxC)
 ON t.Code = s.Code
 WHEN MATCHED AND (t.AstmTable <> s.AstmTable OR t.SupportedMinC <> s.SupportedMinC
