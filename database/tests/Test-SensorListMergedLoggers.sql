@@ -95,7 +95,12 @@ INSERT @Has SELECT 'A', CAST(MabaID AS NVARCHAR(50)), IIF(RangesJson IS NULL, 0,
 
 /* 10-12: save the merged logger as a sensor of ZZ-1019C, read it back, then a refusal (last, so
    the transaction is still writable for the save) */
-DECLARE @Email NVARCHAR(100) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email IS NOT NULL AND Email LIKE N'%@%' ORDER BY ID);
+/* the same user pick as Test-SensorDecimalPlaces: active, an e-mail that resolves to this user only,
+   and short enough for the procedures' parameters (PR #161 review) */
+DECLARE @Email NVARCHAR(100) = (SELECT TOP (1) u.Email FROM dbo.Users AS u
+                                WHERE u.IsActive = 1 AND u.Email LIKE N'%_@_%' AND LEN(u.Email) <= 50
+                                  AND NOT EXISTS (SELECT 1 FROM dbo.Users AS d WHERE d.Email = u.Email AND d.ID <> u.ID)
+                                ORDER BY u.ID);
 DECLARE @LoggerC INT = (SELECT ID FROM dbo.MeasurementDevices WHERE MabaID = N'ZZ-1019C');
 DECLARE @MergedM INT = (SELECT ID FROM dbo.MeasurementDevices WHERE MabaID = N'ZZ-1019M');
 DECLARE @PlainL  INT = (SELECT ID FROM dbo.MeasurementDevices WHERE MabaID = N'ZZ-1019L');
