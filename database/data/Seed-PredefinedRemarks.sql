@@ -1,5 +1,5 @@
 /*
-    Seed-PredefinedRemarks                                                                 MBA-848
+    Seed-PredefinedRemarks                                                       MBA-848, MBA-1108
     ---------------------------------------------------------------------------------------------
     Loads dbo.PredefinedRemarks from Nofar's Excel, "הערות.xlsx" on MBA-848 (attachment 25537,
     61 remarks). Worksheet -> sub-domain, as Nofar mapped them on 01/11:
@@ -8,6 +8,10 @@
         cycle     -> תאים           Cycle remarks (chamber cycles only)
         sensors   -> רגשים          Report remarks
         vehicles  -> משאיות קירור   Report remarks (the flow is not built yet; the rows wait for it)
+
+    MBA-1108: Simulation (סימולציה) is calibrated in the sensors table, and Nofar decided on 22/12
+    that it gets the same report remarks as sensors. The 25 sensor rows are copied to it as rows
+    of its own, so either list can change later without touching the other.
 
     The sub-domain is resolved by dbo.SecondaryCategories.SecondaryCategoryName, never by id, so the
     file works on STAGE and PROD alike. DisplayOrder is the Excel row order, in steps of 10.
@@ -107,6 +111,12 @@ VALUES
     (N'משאיות קירור', N'Report', 90, N'רשם טמפרטורה אינו תקין.', N'Temperature recorder is faulty.', NULL),
     (N'משאיות קירור', N'Report', 100, N'אוגר נתונים אינו תקין.', N'Data logger is faulty.', NULL),
     (N'משאיות קירור', N'Report', 110, N'הכיול בוצע בנקודה אחת לפי יעוד ההובלה בהתאם לדרישות הלקוח.', N'The calibration was performed at a single point according to the transport designation and in line with customer requirements.', NULL);
+
+/* MBA-1108: Simulation gets a copy of the sensor report remarks. */
+INSERT @Seed (SecondaryCategoryName, Scope, DisplayOrder, TextHEB, TextENG, DefaultValues)
+SELECT N'סימולציה', Scope, DisplayOrder, TextHEB, TextENG, DefaultValues
+FROM @Seed
+WHERE SecondaryCategoryName = N'רגשים' AND Scope = N'Report';
 
 DECLARE @Missing NVARCHAR(400) =
     (SELECT STRING_AGG(s.SecondaryCategoryName, N', ')
