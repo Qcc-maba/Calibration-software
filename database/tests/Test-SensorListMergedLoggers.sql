@@ -78,10 +78,12 @@ INSERT @Has SELECT 'S', CAST(MabaID AS NVARCHAR(50)), IIF(RangesJson IS NULL, 0,
 
 SELECT @Total = COUNT(*),
        @Bad = SUM(CASE WHEN md.MainClassId = 2 THEN 0
-                       WHEN md.MainClassId = 7 AND EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS r
-                                                           WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0) THEN 0
+                       WHEN md.MainClassId = 7 AND hr.HasRange = 1 THEN 0
                        ELSE 1 END)
-FROM #D JOIN dbo.MeasurementDevices AS md ON md.ID = CAST(#D.ID AS INT);
+FROM #D JOIN dbo.MeasurementDevices AS md ON md.ID = CAST(#D.ID AS INT)
+/* a subquery is not allowed inside SUM, so the range check is applied first */
+OUTER APPLY (SELECT TOP (1) HasRange = 1 FROM dbo.MeasurementDeviceRanges AS r
+             WHERE r.MeasurementDevicesId = md.ID AND r.IsDeleted = 0) AS hr;
 
 DELETE #D; INSERT #D EXEC dbo.GetAllCalibrationDevices @MeasurementDevicesMainClassId = 7;
 INSERT @Has SELECT 'L', CAST(MabaID AS NVARCHAR(50)), IIF(RangesJson IS NULL, 0, 1) FROM #D WHERE CAST(MabaID AS NVARCHAR(50)) LIKE N'ZZ-1019%';
