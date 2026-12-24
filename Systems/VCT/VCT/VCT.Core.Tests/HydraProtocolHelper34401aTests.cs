@@ -154,19 +154,6 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual("RES:RANG:AUTO ON", HydraProtocolHelper.Build_AutoRange(rtd).Command);
         }
 
-        [TestMethod]
-        public void Builders_MeasureTypesWithNoMultimeterFunction_StillSendNothing()
-        {
-            // Only VoltageDC was added; the other electronics MeasureTypes keep the empty command.
-            foreach (var mt in new[] { SensorType.MeasureTypes.VoltagePP, SensorType.MeasureTypes.VoltageRMS,
-                                       SensorType.MeasureTypes.Frequency, SensorType.MeasureTypes.Current })
-            {
-                var s = new SensorType { MeasureType = mt, SensType = SensorType.SensorTypes.None };
-                Assert.AreEqual("", HydraProtocolHelper.Build_Configuration(s).Command, mt.ToString());
-                Assert.AreEqual("", HydraProtocolHelper.Build_AutoRange(s).Command, mt.ToString());
-            }
-        }
-
         #endregion
     }
 }

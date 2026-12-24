@@ -290,6 +290,41 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HandlePacket_Hp34401a_GetsItsOwnSn()
+        {
+            // MBA-1127: the verified reply of 21-479. Claimed by Agilent34401aBLCore's model token "34401A".
+            byte[] bytes = ASCIIEncoding.ASCII.GetBytes("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
+            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
+
+            Assert.AreEqual("34401A", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_OtherHpInstrument_KeepsVendorSnWithoutTheMultimeterToken()
+        {
+            // MBA-1127 (PR #169 review): another HP instrument must not be claimed as a 34401A.
+            byte[] bytes = ASCIIEncoding.ASCII.GetBytes("HEWLETT-PACKARD,34970A,0,13-2-2\r\n");
+            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
+
+            Assert.AreEqual("HEWLETT-PACKARD", _host.SN);
+            Assert.IsFalse(_host.SN.Contains("34401A"));
+        }
+
+        [TestMethod]
+        public void IsHp34401a_NeedsVendorAndModel()
+        {
+            Assert.IsTrue(HardwareDeviceHost.IsHp34401a("HEWLETT-PACKARD,34401A,0,10-5-2"));
+            Assert.IsTrue(HardwareDeviceHost.IsHp34401a("Agilent Technologies,34401A,0,11-5-2")); // accepted, never seen
+            Assert.IsTrue(HardwareDeviceHost.IsHp34401a("HEWLETT-PACKARD, 34401-A ,0,10-5-2"));
+
+            Assert.IsFalse(HardwareDeviceHost.IsHp34401a("HEWLETT-PACKARD,53181A,0,3703"));
+            Assert.IsFalse(HardwareDeviceHost.IsHp34401a("HEWLETT-PACKARD,34970A,0,13-2-2"));
+            Assert.IsFalse(HardwareDeviceHost.IsHp34401a("ACME,34401A,0,1")); // model alone is not enough
+            Assert.IsFalse(HardwareDeviceHost.IsHp34401a(""));
+            Assert.IsFalse(HardwareDeviceHost.IsHp34401a(null));
+        }
+
+        [TestMethod]
         public void HandlePacket_TAUDevice_IdentifiesSN()
         {
             string tauId = "TAU 12345678901234567890123456789\r\n";

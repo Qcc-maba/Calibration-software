@@ -10,7 +10,9 @@
 | Flow control | **DTR/DSR** — חובה `DtrEnable=true`, `RtsEnable=true`. **לא** XON/XOFF. |
 | Command terminator | `\r\n` |
 | Response terminator | `\r\n` |
-| זיהוי (`*IDN?`) | `HEWLETT-PACKARD,34401A,0,10-5-2` → טוקן זיהוי `HEWLETT` |
+| זיהוי (`*IDN?`) | `HEWLETT-PACKARD,34401A,0,10-5-2` → SN `34401A`, טוקן זיהוי `34401A` (MBA-1127) |
+
+**זיהוי לפי דגם, לא לפי יצרן (MBA-1127).** `HardwareDeviceHost.IsHp34401a` דורש יצרן (`HEWLETT` או `AGILENT`) **וגם** דגם `34401A`. עד MBA-1127 הטוקן היה `HEWLETT`, ולכן כל מכשיר HP אחר (חוץ מה-53181A) היה נתפס כ-34401A ומקבל `*RST` ו-`CONF:...`. היום מכשיר HP אחר מקבל SN `HEWLETT-PACKARD` ואף BL לא תופס אותו. התשובה עם `Agilent` כיצרן מתקבלת, אבל לא נראתה מעולם על יחידה אמיתית.
 
 ## רצף פקודות מאומת
 ```
@@ -47,8 +49,10 @@ READ?                     # מחזיר את הערך הנמדד
 | PRT 4 חוטים (ברירת המחדל שנשלחת בהתקנה) | `1` (VDC) | `2` (FRTD) | `CONF:FRES`, `FRES:RANG:AUTO ON` | Celsius | Ω → °C לפי מקדמי ה-master (`Masters[0]`, 21-114) |
 | PRT 2 חוטים | `1` (VDC) | `1` (RTD) | `CONF:RES`, `RES:RANG:AUTO ON` | Celsius | Ω → °C |
 | **מתח DC** | `8` (VoltageDC) | `-1` (None) | `CONF:VOLT:DC`, `VOLT:DC:RANG:AUTO ON` | Volt | אין - הערך נשלח כפי שנמדד, ב-V |
+| צמד תרמי (עדיין לא נתמך) | `8` או `1` | `0` (TCouple) | `CONF:VOLT:DC`, `VOLT:DC:RANG:AUTO ON` | **Volt** | אין. המרת mV → °C היא MBA-1123 |
 
-- **`SensType` גובר על `MeasureType`** בבניית הפקודות, ביחידה ובהחלטה אם להמיר. `VoltageDC` עם `SensType` FRTD עדיין מודד התנגדות וממיר ל-°C. למתח DC חובה `SensType: -1`.
+- **`SensType` RTD/FRTD גובר על `MeasureType`** בבניית הפקודות, ביחידה ובהחלטה אם להמיר. `VoltageDC` עם `SensType` FRTD עדיין מודד התנגדות וממיר ל-°C. למתח DC חובה `SensType: -1`.
+- **צמד תרמי (`SensType: 0`) נמדד כמתח DC ונשלח ללא המרה**, ולכן היחידה שלו ב-34401A היא Volt ולא Celsius (רק במשפחת `Agilent`; לוגרים ממירים צמד תרמי בעצמם). עד MBA-1127 הוא סומן Celsius, כלומר וולטים הוצגו כמעלות.
 - **אל תשתמשו ב-`MeasureType: 1` (VDC) למתח.** עם `SensType: -1` הוא אמנם שולח `CONF:VOLT:DC` ושולח את הערך ללא המרה, אבל יחידת ברירת המחדל שלו היא Celsius (שם היסטורי ל"התנגדות שהומרה לטמפרטורה"). המצב הזה נשאר כפי שהוא כי קבצי הגדרות קיימים תלויים ב-VDC.
 - היחידה מהטבלה היא רק ברירת המחדל, כשהאפליקציה לא שלחה שיוך חיישן. שיוך מהאפליקציה תמיד גובר.
 - אחרי שינוי הקובץ: הפעלה מחדש של שירות ה-ComServer, כדי שהקובץ ייקרא מחדש וה-init ירוץ שוב.

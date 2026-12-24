@@ -91,7 +91,40 @@ namespace Maba.VCT.Core.Tests
             // What a station sends when the app has associated no sensor: the Agilent family's own Sensor.
             var s = HardwareBL_Settings.CreateDefaultSettings();
             s.Agilent.Sensor = VoltsDc();
-            Assert.AreEqual(HardwareBL_Settings.Units_Voltage, s.DefaultUnitsForDeviceSN("HEWLETT-PACKARD"));
+            Assert.AreEqual(HardwareBL_Settings.Units_Voltage, s.DefaultUnitsForDeviceSN("34401A"));
+        }
+
+        [TestMethod]
+        public void ResolveFamilyBySN_34401aSn_IsAgilent()
+        {
+            var s = HardwareBL_Settings.CreateDefaultSettings();
+            Assert.AreSame(s.Agilent, s.ResolveFamilyBySN("34401A"));
+        }
+
+        [TestMethod]
+        public void DefaultUnits_AgilentWithThermocouple_IsVoltBecauseNothingConvertsIt()
+        {
+            // PR #169 review: a TCouple on the 34401A is read as DC volts (no FRES/RES command, no conversion),
+            // so labelling it Celsius would plot volts as degrees. Until MBA-1123 it is Volt, whatever MeasureType says.
+            var s = HardwareBL_Settings.CreateDefaultSettings();
+            foreach (var mt in new[] { SensorType.MeasureTypes.VoltageDC, SensorType.MeasureTypes.VDC })
+            {
+                var tc = new SensorType { MeasureType = mt, SensType = SensorType.SensorTypes.TCouple };
+                s.Agilent.Sensor = tc;
+
+                Assert.AreEqual("CONF:VOLT:DC", Maba.VCT.Common.HydraProtocolHelper.Build_Configuration(tc).Command, mt.ToString());
+                Assert.IsFalse(Agilent34401aReadings.RequiresTemperatureConversion(tc), mt.ToString());
+                Assert.AreEqual(HardwareBL_Settings.Units_Voltage, s.DefaultUnitsForDeviceSN("34401A"), mt.ToString());
+            }
+        }
+
+        [TestMethod]
+        public void DefaultUnits_ThermocoupleOnOtherFamilies_StillCelsius()
+        {
+            // Only the Agilent family changed: loggers convert thermocouples themselves.
+            var s = HardwareBL_Settings.CreateDefaultSettings();
+            Assert.AreEqual(HardwareBL_Settings.Units_Temperature, s.DefaultUnitsForDeviceSN("DAQ-9600_GEY150853"));
+            Assert.AreEqual(HardwareBL_Settings.Units_Temperature, s.DefaultUnitsForDeviceSN("Instek"));
         }
 
         [TestMethod]

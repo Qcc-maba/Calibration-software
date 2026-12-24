@@ -432,6 +432,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             if (sn.IndexOf("M-142", StringComparison.OrdinalIgnoreCase) >= 0) return MeatestM142;
             // before "Instek": the DAQ-9600 has its own SN, and the vendor-wide family is the never-finished BL
             if (sn.IndexOf("DAQ-9600", StringComparison.OrdinalIgnoreCase) >= 0) return Daq9600;
+            if (sn.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0) return Agilent; // MBA-1127: the 34401A's own SN
             if (sn.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) >= 0) return Agilent;
             if (sn.IndexOf("TAU", StringComparison.OrdinalIgnoreCase) >= 0) return Additel;
             if (sn.IndexOf("Optidew", StringComparison.OrdinalIgnoreCase) >= 0) return Optidew;
@@ -457,7 +458,16 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 return Units_Voltage;
 
             var family = ResolveFamilyBySN(sn);
-            return family == null ? Units_Temperature : UnitsForSensor(family.Sensor);
+            if (family == null)
+                return Units_Temperature;
+
+            // MBA-1127 (PR #169 review): the 34401A converts only RTD/FRTD (Agilent34401aReadings.
+            // RequiresTemperatureConversion). A thermocouple on it is read as DC volts and sent unconverted, so it
+            // is labelled Volt, not the Celsius UnitsForSensor gives every TCouple. MBA-1123 adds the mV -> degC.
+            if (ReferenceEquals(family, Agilent) && family.Sensor?.SensType == SensorType.SensorTypes.TCouple)
+                return Units_Voltage;
+
+            return UnitsForSensor(family.Sensor);
         }
 
         #endregion
