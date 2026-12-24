@@ -131,7 +131,10 @@ error"s in one afternoon.
   only by the explicit list Nofar reviewed (some are separate probes: 21-712). Her answer (Jira
   39290) is in `@Bases`; a meter with two probes is `@Pairs` (each probe keeps its first record's
   number, so its range has no `LegacyMabaID`); corrected serials are `@Serials`. Listed records
-  with no quantity and no certificate take their suffix's (-1/-3 °C, -2/-4 %RH). Deleted link
-  rows that would collide on a key stay on the retired record. Tests:
+  with no quantity and no certificate take their suffix's (-1/-3 °C, -2/-4 %RH); `@RetireCerts`
+  sets a record's certificates aside first (21-403-2). A listed probe's 0 to 1 is its analog range
+  in volts: the range takes its digital 0-100 (Jira 39311; alerts by reading path = MBA-801).
+  21-711 (dew point) is pending. Deleted link rows that would collide on a key stay on the retired
+  record. Tests:
   `database/tests/Test-MergedDeviceOldNumbers.sql`.
 

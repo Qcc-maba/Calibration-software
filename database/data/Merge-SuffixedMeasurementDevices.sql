@@ -17,13 +17,24 @@
 
     2026-12-23, Nofar's answer (Jira 39290; one answer for MBA-1019 and MBA-928):
       @Bases   = group A (45 probes, every 31- temperature + humidity probe among them, like the 30-
-                 loggers) plus 21-488, 31-68 (both keep the base record's serial) and 21-395 (one
-                 chamber). Not listed: groups C and E, 21-401 (do not merge); 21-403 and 21-711 wait for
-                 her answer to Jira 39294 (-2 holds a temperature certificate; a dew-point range).
+                 loggers) plus 21-488, 31-68 (both keep the base record's serial), 21-395 (one
+                 chamber) and 21-403 (see @RetireCerts). Not listed: groups C and E, 21-401 (do not
+                 merge); 21-711 (see "Not yet").
       @Pairs   = group B: one meter with two probes. Each probe becomes its own device under the
                  number of its first record: 21-544-1 takes 21-544-2, 21-544-3 takes 21-544-4; the
                  same for 21-570 and 21-604. The meter's own record (21-544) is left as it is.
       @Serials = serial numbers she corrected: 21-604-1 is 20611080 (-3 keeps 61875064).
+      @RetireCerts = records whose certificates are made inactive (IsDeleted = 1, kept) before the
+                 merge, so the record takes its suffix's quantity: 21-403-2's only certificate is a
+                 2014 TEMPERATURE calibration; it becomes the Humidity range (Nofar, Jira 39311).
+      0 to 1:    36 of the listed numbers have WorkRangeMin 0 / WorkRangeMax 1 on both records (three
+                 more temperature records say -273.15 to 1: 21-403-1, 21-405-1, 21-561-1). That
+                 is the probe's ANALOG range in volts (HC / HP probes read through a logger); their
+                 digital range is 0-100 (°C, and %RH for humidity). The ranges are created with the
+                 digital 0-100 (Nofar, Jira 39311). Alerts by reading path (analog through a logger
+                 against 0-1 V, digital against the probe's range) are MBA-801.
+      Not yet:   21-711 (temperature + dew point): the dew-point range and its correction are
+                 pending (Nofar, Jira 39311).
       Most 21- / 31- records carry no quantity and no certificate (48 of the 50 -2, 20 of the -1 on
       STAGE), unlike the 30- loggers. For the listed records only, such a record's quantity follows
       its suffix: -1 / -3 = °C, -2 / -4 = %RH, as Nofar described these probes.
@@ -62,7 +73,8 @@
       - moving its links would make a link row equal to another live one (a logger holding both
         -1 and -2, an order item listing both): which row is right is a decision;
       - moving a LIVE link row would give it the unique key of another row, deleted ones included
-        (SensorToLoggerRelation, ChannelsToSensorRelation, CarsToEquipment, LoggerStationComPort).
+        (SensorToLoggerRelation, ChannelsToSensorRelation, CarsToEquipment, LoggerStationComPort,
+        LoggerLastStation).
     A DELETED link row whose moved key would equal another row's is not moved: it stays on the
     retired record it was made on (21-540-1 and -2 were both put on logger 21-337 in the same second
     and removed again; moved, the two history rows would be one key). Nothing else is lost.
@@ -87,7 +99,8 @@
       every row of result 2: put back MabaID, MainClassId, MeasurementId, the six WorkRange
       columns, CalibrationDate, NextCalibration, SerialNumber, UpdateDate and Note, and for RETIRED rows
       IsDeleted = 0, RemoveDate = NULL (match on ID within one database);
-      every row of result 3: set its column back to its FromId.
+      every row of result 3: set its column back to its FromId; for 'IsDeleted (retired)' rows
+      set IsDeleted = 0 on those DeviceCorrectionSetIds (their keys).
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -111,7 +124,11 @@ INSERT @Bases (Base) VALUES
     /* A: other */
     (N'21-505'), (N'21-662'),
     /* F: checked by Nofar */
-    (N'21-488'), (N'31-68'), (N'21-395');
+    (N'21-488'), (N'31-68'), (N'21-395'), (N'21-403');
+
+/* records whose certificates become inactive before the merge (kept, IsDeleted = 1) */
+DECLARE @RetireCerts TABLE (MabaID NVARCHAR(50) COLLATE DATABASE_DEFAULT PRIMARY KEY);
+INSERT @RetireCerts (MabaID) VALUES (N'21-403-2');
 
 /* B: one meter with two probes. Each probe becomes its own device under its first record's number. */
 DECLARE @Pairs TABLE (Device NVARCHAR(50) COLLATE DATABASE_DEFAULT NOT NULL,
@@ -154,7 +171,8 @@ INSERT @Src (Tbl, Col) VALUES
     (N'MeasurementDevicesHumidityCorrections', N'MeasurementDevicesId'),
     (N'ConversionParameters',                  N'MeasurementDevicesId'),
     (N'DeviceCorrectionSets',                  N'MeasurementDevicesId'),
-    (N'LoggerStationComPort',                  N'LoggerMeasurementDeviceId');   -- MBA-1122
+    (N'LoggerStationComPort',                  N'LoggerMeasurementDeviceId'),   -- MBA-1122
+    (N'LoggerLastStation',                     N'LoggerMeasurementDeviceId');   -- MBA-1071 (moved only where the table exists)
 
 /* history columns: counted as known, never moved */
 DECLARE @Hist TABLE (Tbl SYSNAME, Col SYSNAME, PRIMARY KEY (Tbl, Col));
@@ -188,21 +206,29 @@ CREATE TABLE #Rec
     Base         NVARCHAR(50) COLLATE DATABASE_DEFAULT NOT NULL,
     DevQty       INT NULL,
     CertQtyCount INT NOT NULL,
-    Qty          INT NULL
+    Qty          INT NULL,
+    Listed       BIT NOT NULL      -- a 21- / 31- record from @Bases / @Pairs
 );
-INSERT #Rec (RecId, MabaID, Base, DevQty, CertQtyCount, Qty)
+INSERT #Rec (RecId, MabaID, Base, DevQty, CertQtyCount, Qty, Listed)
 SELECT md.ID, md.MabaID, COALESCE(pr.Device, LEFT(md.MabaID, LEN(md.MabaID) - 2)), md.MeasurementId, c.N,
        CASE WHEN c.N = 1 THEN c.OneQty
+            /* @RetireCerts: its certificates are set aside, so its suffix says what it is */
+            WHEN c.N = 0 AND rc.MabaID IS NOT NULL THEN sfx.Qty
             WHEN c.N = 0 THEN COALESCE(md.MeasurementId,
                  /* 2026-12-23: a listed 21- / 31- record with no quantity and no certificate (see the header) */
-                 CASE WHEN pr.MabaID IS NOT NULL OR LEFT(md.MabaID, LEN(md.MabaID) - 2) IN (SELECT Base FROM @Bases)
-                      THEN CASE RIGHT(md.MabaID, 2) WHEN N'-1' THEN @QtyC WHEN N'-3' THEN @QtyC
-                                                    WHEN N'-2' THEN @QtyRH WHEN N'-4' THEN @QtyRH END END) END
+                 IIF(l.Listed = 1, sfx.Qty, NULL)) END,
+       l.Listed
 FROM dbo.MeasurementDevices AS md
 LEFT JOIN @Pairs AS pr ON pr.MabaID = md.MabaID
+LEFT JOIN @RetireCerts AS rc ON rc.MabaID = md.MabaID
+CROSS APPLY (SELECT Listed = CAST(IIF(pr.MabaID IS NOT NULL
+                                      OR LEFT(md.MabaID, LEN(md.MabaID) - 2) IN (SELECT Base FROM @Bases), 1, 0) AS BIT)) AS l
+CROSS APPLY (SELECT Qty = CASE RIGHT(md.MabaID, 2) WHEN N'-1' THEN @QtyC WHEN N'-3' THEN @QtyC
+                                                   WHEN N'-2' THEN @QtyRH WHEN N'-4' THEN @QtyRH END) AS sfx
 CROSS APPLY (SELECT N = COUNT(DISTINCT s.MeasurementId), OneQty = MIN(s.MeasurementId)
              FROM dbo.DeviceCorrectionSets AS s
-             WHERE s.MeasurementDevicesId = md.ID AND s.IsDeleted = 0) AS c
+             WHERE s.MeasurementDevicesId = md.ID AND s.IsDeleted = 0
+               AND rc.MabaID IS NULL) AS c
 WHERE md.IsDeleted = 0
   AND (pr.MabaID IS NOT NULL
        OR md.MabaID LIKE N'%-[12]'
@@ -375,6 +401,13 @@ IF OBJECT_ID(N'dbo.LoggerStationComPort', N'U') IS NOT NULL
            CONCAT(COALESCE(m.ToId, x.LoggerMeasurementDeviceId), N''|'', x.WorkstationName), 0, m.FromId
     FROM dbo.LoggerStationComPort AS x LEFT JOIN #Map AS m ON m.FromId = x.LoggerMeasurementDeviceId;';
 
+IF OBJECT_ID(N'dbo.LoggerLastStation', N'U') IS NOT NULL
+    EXEC sys.sp_executesql N'   /* MBA-1071, PK: LoggerMeasurementDeviceId (one row per logger); no deleted rows */
+    INSERT #K
+    SELECT N''LoggerLastStation'', x.LoggerMeasurementDeviceId, 0, N'''',
+           CAST(COALESCE(m.ToId, x.LoggerMeasurementDeviceId) AS NVARCHAR(200)), 0, m.FromId
+    FROM dbo.LoggerLastStation AS x LEFT JOIN #Map AS m ON m.FromId = x.LoggerMeasurementDeviceId;';
+
 CREATE INDEX IX_K ON #K (Tbl, NewKey);
 
 INSERT #Stay (Tbl, K1, K2, K3)
@@ -406,7 +439,10 @@ WHERE g.Refusal IS NOT NULL;
 
 /* ---- the ranges ----------------------------------------------------------------------------- */
 SELECT Survivor = p.Survivor, r.Qty,
-       RangeMin = md.WorkRangeMin, RangeMax = md.WorkRangeMax,
+       /* a listed probe's 0 to 1 is its analog range in volts; the range takes its digital 0-100
+          (Nofar, Jira 39311; the analog range and alerts by reading path are MBA-801) */
+       RangeMin = IIF(r.Listed = 1 AND md.WorkRangeMax = 1 AND md.WorkRangeMin IN (0, -273.15), 0,   md.WorkRangeMin),
+       RangeMax = IIF(r.Listed = 1 AND md.WorkRangeMax = 1 AND md.WorkRangeMin IN (0, -273.15), 100, md.WorkRangeMax),
        UnitId = IIF(r.Qty = @QtyC, @UnitC, @UnitRH),
        Resolution = CAST(md.Resolution AS NUMERIC(18, 6)),
        md.AllowMinOutOfRange, md.AllowMaxOutOfRange, md.CalibrationDate, md.NextCalibration,
@@ -457,6 +493,17 @@ DECLARE @Totals TABLE (Merged INT, Renamed INT, Retired INT, Ranges INT, Refused
                        HistoryRowsKept INT, SerialsSet INT);
 
 BEGIN TRANSACTION;
+
+    /* @RetireCerts: their certificates become inactive (kept); logged for the undo */
+    UPDATE s SET IsDeleted = 1
+    OUTPUT N'DeviceCorrectionSets', N'IsDeleted (retired)', CAST(inserted.DeviceCorrectionSetId AS NVARCHAR(50)),
+           inserted.MeasurementDevicesId, 0
+    INTO #MoveLog (Tbl, Col, Pk, FromId, ToId)
+    FROM dbo.DeviceCorrectionSets AS s
+    JOIN #Rec AS r ON r.RecId = s.MeasurementDevicesId
+    JOIN @RetireCerts AS rc ON rc.MabaID = r.MabaID
+    JOIN #Plan AS p ON p.RecId = r.RecId AND p.Action = N'RETIRE'
+    WHERE s.IsDeleted = 0;
 
     /* certificates remember the record they were entered on */
     UPDATE s SET LegacyMeasurementDevicesId = s.MeasurementDevicesId
@@ -587,7 +634,7 @@ BEGIN TRANSACTION;
            (SELECT COUNT(*) FROM #Plan WHERE Action = N'RETIRE'),
            (SELECT COUNT(*) FROM #Rng),
            (SELECT COUNT(*) FROM #Grp WHERE Refusal IS NOT NULL),
-           (SELECT COUNT(*) FROM #MoveLog),
+           (SELECT COUNT(*) FROM #MoveLog WHERE Col <> N'IsDeleted (retired)'),
            /* deleted link rows left on their retired record (see #Stay), of groups that were merged */
            (SELECT COUNT(*) FROM #Stay AS st JOIN #K AS k ON k.Tbl = st.Tbl AND k.K1 = st.K1 AND k.K2 = st.K2 AND k.K3 = st.K3
                                              JOIN #Plan AS p ON p.RecId = k.FromId AND p.Action = N'RETIRE'),
