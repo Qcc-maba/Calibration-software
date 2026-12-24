@@ -58,9 +58,9 @@
 
     MBA-1071 (2026-12-24): a station dials the network loggers that were last set up on it, not those
     of the calibrator signed in: one calibrator account is often on several stations at once (Nofar,
-    Jira 39310). A save made on a named station records that station in dbo.LoggerLastStation, one row
-    per logger, whatever the connection. A save with no station name leaves it as it was. Read by
-    dbo.GetStationNetworkLoggers.
+    Jira 39310). A network ('IP') save made on a named station records that station in
+    dbo.LoggerLastStation, one row per logger; any other save on a named station clears the row (review of
+    #166). A save with no station name leaves it as it was. Read by dbo.GetStationNetworkLoggers.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -177,8 +177,13 @@ BEGIN TRY
 		                    AND WorkstationName = @Workstation)
 	END
 
-	/* MBA-1071: the station this logger was set up on is the one that dials it (if it is a network logger) */
-	IF @Workstation IS NOT NULL
+	/* MBA-1071: the station a network logger was set up on is the one that dials it. Review of #166: only a
+	   network save records it; any other save on a station clears it, so a later network save made off any station
+	   does not make an old station dial it. A save with no station name leaves it. */
+	IF @Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) <> N'IP'
+		DELETE [dbo].[LoggerLastStation] WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
+
+	IF @Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'IP'
 	BEGIN
 		UPDATE [dbo].[LoggerLastStation]
 		SET WorkstationName = @Workstation, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId

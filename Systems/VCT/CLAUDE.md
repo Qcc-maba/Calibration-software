@@ -470,24 +470,27 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   (MBA-1071). A logger belongs to the computer it was last set up on, not to the signed-in calibrator:
   one calibrator account is often on several stations at once - several computers taken out to a site,
   and shared in-house computers signed in under a general account like "Temp computer 1" (Nofar, Jira
-  39310; the first version assumed one calibrator per station and never shipped). A save made on a
-  station records it in `dbo.LoggerLastStation` (one row per logger, any connection; written by
-  `AssignMeasurmentDevicesToCalibrator` from `@WorkstationName`, the machine name MBA-1122 already sends;
-  a save with no station name leaves it). `CalibratorLoggerSettingsFromDb.LoadNetworkLoggers` calls
+  39310; the first version assumed one calibrator per station and never shipped). A network (`IP`) save
+  made on a station records it in `dbo.LoggerLastStation` (one row per logger; written by
+  `AssignMeasurmentDevicesToCalibrator` from `@WorkstationName`, the machine name MBA-1122 already sends).
+  Any other save on a station clears the row, and a save with no station name leaves it. The table starts
+  empty: each network logger has to be saved once on its station. `CalibratorLoggerSettingsFromDb.LoadNetworkLoggers` calls
   `dbo.GetStationNetworkLoggers @WorkstationName = Environment.MachineName`: loggers with `Connection`
   `IP`, an address, a live sensor relation and this station as their last station. It adds one in-memory
   tunnel per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not
-  the name). It runs at startup (no sign-in needed), at every sign-in, and every
-  `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless the list changes), because a save in
-  the app sends the station nothing. To move a logger, open its setup on the other computer and save:
-  within one refresh the old station drops it from its list and the new one dials it. The rediscovery
-  pass dials them, so that timer now always runs; with `RediscoverIntervalSeconds` 0 the list is read only
-  at startup and sign-in. A failed read keeps the list already dialled and is logged once.
+  the name). It runs at startup (no sign-in needed, on the same connection as the serial settings) and every
+  `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless the list changes; the timer starts after
+  the startup load and never overlaps itself), because a save in the app sends the station nothing. A
+  sign-in does not reload it. To move a logger, open its setup on the other computer and save: within one
+  refresh the old station drops it from its list, its next rediscovery pass closes the open link
+  (`ServerCore.CloseUnlistedNetworkLinks`, journaled as `no longer set up on this station`; a DAQ-9600 takes
+  one client), and the new station dials it on a pass after that. The rediscovery pass dials them, so that
+  timer now always runs; with `RediscoverIntervalSeconds` 0 the list is read only at startup and nothing is
+  closed. A failed read keeps the list already dialled and is logged once.
   `SkipCalibratorLoggerFromDatabase` turns this off together with the serial override. They are never
   written to `VCT.json`. A logger is dialled only after someone saves its setup in the app on a station
-  (then within one refresh interval, about 30 s, plus one rediscovery pass). A link already open to a
-  logger that was since set up on another station stays open until it drops or the server restarts,
-  and a DAQ-9600 takes one client, so the new station connects once that link is gone. A hand-written
+  (then within one refresh interval, about 30 s, plus one rediscovery pass). Moving a logger in the middle of a
+  calibration ends that station's scan of it. A hand-written
   `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
   twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83
   on 2026-11-26.

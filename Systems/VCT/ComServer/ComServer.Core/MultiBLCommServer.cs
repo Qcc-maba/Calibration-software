@@ -252,8 +252,10 @@ namespace Maba.VCT.CommServer.Core
                 try
                 {
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
-                    // review of CS #150: Stop() may have run while the network loggers were read
+                    // MBA-1071 (review of #166): serial settings only - the network loggers are this station's, not the
+                    // calibrator's, so a sign-in does not reload them (startup and the refresh timer do)
+                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, null);
+                    // review of CS #150: Stop() may have run while the serial settings were read
                     if (loads.IsClosed) return;
                     /*  MBA-1113 (review of CS #150): a logger may already be programmed or scanning - a Start can come
                         while this reload waits on SQL - and its readings are mapped by index into the live channel

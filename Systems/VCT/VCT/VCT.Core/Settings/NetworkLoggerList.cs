@@ -48,7 +48,7 @@ namespace Maba.VCT.Core.Settings
         /// <summary>Loggers not dialled, with the reason (an address that is not host:port, one already dialled).</summary>
         public IList<string> Skipped { get; }
 
-        /// <summary>MABA numbers in the previous list and not in this one: an open link to one stays until it drops.</summary>
+        /// <summary>MABA numbers in the previous list and not in this one: an open link to one is closed on the next rediscovery pass (MBA-1071).</summary>
         public IList<string> LeftList { get; }
 
         /// <summary>Why the load failed (<see cref="WhyLoadFailed"/> only).</summary>

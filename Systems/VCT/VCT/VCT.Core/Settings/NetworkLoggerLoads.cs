@@ -138,7 +138,7 @@ namespace Maba.VCT.Core.Settings
             if (dropped.Count > 0)
             {
                 log(string.Format(
-                    "No longer set up on this station: {0}. An open link to them stays until it drops or the server restarts.",
+                    "No longer set up on this station: {0}. An open link to one is closed on the next rediscovery pass.",
                     string.Join(", ", dropped)));
             }
 
@@ -150,8 +150,8 @@ namespace Maba.VCT.Core.Settings
 
         /// <summary>
         /// The network loggers could not be read for <paramref name="owner"/>. If the DB tunnels belong to another owner
-        /// they are dropped, so this station stops dialling loggers that are not its own; a link already open to one stays
-        /// until it drops. If they are the owner's own (a database blip on a refresh) they are kept. A stale failure is ignored. Returns false when it was ignored (stale, or the server stopped).
+        /// they are dropped, so this station stops dialling loggers that are not its own; a link already open to one is
+        /// closed on the next rediscovery pass. If they are the owner's own (a database blip on a refresh) they are kept. A stale failure is ignored. Returns false when it was ignored (stale, or the server stopped).
         /// </summary>
         public bool Failed(VCTSettings settings, string owner, string reason)
         {

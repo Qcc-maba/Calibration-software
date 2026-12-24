@@ -172,7 +172,7 @@ namespace Maba.VCT.Core.Journal
                 if (_list.Skipped.Count > 0) data["skipped"] = new JArray(_list.Skipped);
                 if (_list.LeftList.Count > 0)
                 {
-                    // an open link to a logger that left the list stays until it drops
+                    // an open link to a logger that left the list stays until the next rediscovery pass closes it (MBA-1071)
                     var stillOpen = new HashSet<string>(_open.Values.Where(v => v.Key.MabaId != null).Select(v => v.Key.MabaId),
                         StringComparer.OrdinalIgnoreCase);
                     data["leftList"] = new JArray(_list.LeftList.Select(id => new JObject

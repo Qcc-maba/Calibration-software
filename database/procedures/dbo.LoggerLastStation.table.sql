@@ -17,8 +17,14 @@
     installer) leaves the row as it was. Read by dbo.GetStationNetworkLoggers, which each station's
     ComServer calls for the network loggers to dial.
 
-    Recorded for every station save, whatever the connection: only 'IP' loggers are dialled from it
-    today, but the row is "where this logger is", which a later per-station USB/LAN choice can use.
+    Recorded only by a network ('IP') save on a station; any other save on a station deletes the row
+    (review of #166), so a later network save made off any station does not make an old station dial it.
+    The row holds no connection: MBA-1126 (USB or LAN per computer) is where a per-station connection
+    choice is to be stored.
+
+    Starts empty: nothing records which computer each network logger sits on today, so each one is
+    dialled only after its setup is saved once on its station (on PROD none had a sensor relation on
+    2026-12-14 anyway).
 
     WorkstationName compares case-insensitively under the database collation; PC names are
     case-insensitive in Windows too.
