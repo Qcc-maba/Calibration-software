@@ -21,8 +21,10 @@
     or IP (the network). A logger that has both is plugged in by USB on one computer and reached over
     the network on another (Nofar, Jira MBA-1071 comment 39310, point 2). Every COM or IP save on a
     station writes the row, so the station is where the logger is now and Connection is how that
-    station talks to it. MeasurementDevices.Connection is no longer written by a station save; it is
-    the default for every other station and for a page that is not on a station. A save on a station
+    station talks to it. A station save no longer writes MeasurementDevices.Connection when it is COM
+    or IP; it is then the default for every other station and for a page that is not on a station.
+    Any other value there (imported 'RS-232', 'USB + LAN', NULL) is replaced by the station's choice,
+    because ComServer reads the baud rate from the digits in Connection (review of #168). A save on a station
     with any other protocol still deletes the row. A USB save keeps the row (as COM) where #166 deleted
     it, and the station still dials only an IP row, so a later network save made off any station still
     does not make the old station dial it.
