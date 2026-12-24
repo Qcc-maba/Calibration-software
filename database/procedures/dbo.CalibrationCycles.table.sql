@@ -31,7 +31,7 @@
 
     Written by dbo.AddCalibrationCycle (an upsert on the key), dbo.SaveCalibrationCycleSettings
     (the settings columns only), dbo.SaveCalibrationCycleSecondarySettings (the Secondary* columns
-    only) and the app's inline updateCalibrationCycle (devices.ts);
+    only) and dbo.UpdateCalibrationCycle (MBA-1011; the wizard's edit and move of a cycle);
     soft-deleted by dbo.DeleteCalibrationCycle.
 */
 IF OBJECT_ID('dbo.CalibrationCycles', 'U') IS NULL

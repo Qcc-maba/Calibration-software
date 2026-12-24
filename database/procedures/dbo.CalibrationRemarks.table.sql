@@ -13,7 +13,7 @@
                        (OrderDetailsItemId, CalibrationCycleStartDate), and the foreign key below uses
                        it, as dbo.MeasurmentPointsToCalibrationCycles does.
 
-    Changing a cycle's start time does not update its row: the app's updateCalibrationCycle inserts a
+    Changing a cycle's start time does not update its row: dbo.UpdateCalibrationCycle (MBA-1011) inserts a
     new cycle row, moves the measurement points to the new start date and soft-deletes the old row.
     The same transaction must move this table's rows too, or the remarks stay on the deleted cycle
     and stop showing.

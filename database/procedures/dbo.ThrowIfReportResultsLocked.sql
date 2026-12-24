@@ -19,7 +19,7 @@ GO
         dbo.SaveCalibrationCycleMarkers (when changed), dbo.MoveCalibrationCycleMarkers
         dbo.SaveCalibrationCycleSettings / ...SecondarySettings (all but the tolerance fields)
         dbo.AssignProductIdentificationData (thermocouple type, resolution, unit, set points, date)
-        the app's devices.updateCalibrationCycle (inline UPDATE; a changed cycle)
+        dbo.UpdateCalibrationCycle (MBA-1011; a changed or moved cycle)
 
     V2 calls it only for the reports whose values actually change, so re-saving a sensors table with
     a new tolerance goes through. The calibration wizard does not send cycles, points or markers
