@@ -1805,6 +1805,9 @@ namespace Maba.VCT.Core
         [ExcludeFromCodeCoverage]
         private void RediscoverTick()
         {
+            // MBA-1071 (review of #166): a network logger set up on another station leaves this one first
+            CloseUnlistedNetworkLinks();
+
             var held = CurrentlyHeldTransports();
 
             // MBA-1058: a network instrument is never discovered, only configured - so a configured one that is not
@@ -1842,6 +1845,68 @@ namespace Maba.VCT.Core
                 .Select(g => g.First())
                 .Where(t => !heldEndpoints.Contains(TcpEndpointKey(t)))
                 .ToList();
+        }
+
+        /// <summary>
+        /// MBA-1071 (review of #166): closes the link of every database network logger that is no longer in this
+        /// station's list - it was set up on another station. A DAQ-9600 takes one client, so while this station kept the
+        /// link the new station could never connect, and a logger on the office network never drops it by itself.
+        /// Closing raises LayerClosed, which detaches the device (pending or identified) and journals the drop with the
+        /// reason (MBA-1096). Collected under the locks, closed after them.
+        /// </summary>
+        /// <returns>How many links were closed.</returns>
+        [ExcludeFromCodeCoverage]
+        internal int CloseUnlistedNetworkLinks()
+        {
+            var configured = CurrentServerSettings?.Tunnels;
+            var toClose = new List<ComLayer.TcpInstrumentCom>();
+            Action<ComLayer.IComLayer> check = layer =>
+            {
+                var tcp = layer as ComLayer.TcpInstrumentCom;
+                if (tcp != null && IsUnlistedNetworkLink(tcp.ParentTunnel, configured)) toClose.Add(tcp);
+            };
+
+            DeviceHost_Pending_Slim.MyReadLock(list =>
+            {
+                foreach (var pending in list) check(pending.D?.InternalComLayer);
+            });
+            DeviceHost_Slim.MyReadLock(dict =>
+            {
+                foreach (var host in dict.Values) check(host?.InternalComLayer);
+            });
+
+            foreach (var tcp in toClose)
+            {
+                var t = tcp.ParentTunnel;
+                Libs.Trace.Tracer.Info("[RECONNECT] Network logger {0} ({1}) is no longer set up on this station - closing its link.",
+                    Settings.DatabaseTunnels.MabaIdOf(t), TcpEndpointKey(t));
+                try
+                {
+                    tcp.Close(UnlistedLinkCloseReason);
+                }
+                catch (Exception ex)
+                {
+                    Libs.Trace.Tracer.Info("[RECONNECT] Closing {0}: {1}", TcpEndpointKey(t), ex.Message);
+                }
+            }
+            return toClose.Count;
+        }
+
+        /// <summary>MBA-1071: the reason journaled for a link closed by <see cref="CloseUnlistedNetworkLinks"/>.</summary>
+        internal const string UnlistedLinkCloseReason = "no longer set up on this station";
+
+        /// <summary>
+        /// MBA-1071 (review of #166): true for the link of a database network logger whose address no configured network
+        /// tunnel dials any more. Compared by address, not by tunnel object: a new list makes new tunnel objects for the
+        /// loggers that stayed too. A VCT.json tunnel's link, or a link whose address is still configured (by a VCT.json
+        /// tunnel or the logger's new DB tunnel), is kept.
+        /// </summary>
+        internal static bool IsUnlistedNetworkLink(ComLayer.Tunnel linkTunnel, IEnumerable<ComLayer.Tunnel> configured)
+        {
+            if (linkTunnel == null || !linkTunnel.IsTcpClient() || !Settings.DatabaseTunnels.IsFromDatabase(linkTunnel)) return false;
+            var endpoint = TcpEndpointKey(linkTunnel);
+            return !(configured ?? Enumerable.Empty<ComLayer.Tunnel>())
+                .Any(t => t != null && t.IsTcpClient() && string.Equals(TcpEndpointKey(t), endpoint, StringComparison.OrdinalIgnoreCase));
         }
 
         internal static string TcpEndpointKey(ComLayer.Tunnel t)

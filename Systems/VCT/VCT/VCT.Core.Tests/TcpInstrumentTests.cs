@@ -121,6 +121,49 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual(1, ServerCore.TcpTunnelsToReconnect(new[] { daq }, new[] { Tcp("10.3.3.43", 5025) }).Count, "another port is another link");
         }
 
+        /// <summary>The DB tunnels of one load, as the ComServer makes them (DatabaseTunnels.Replace).</summary>
+        private static Tunnel[] Loaded(Tunnel[] current, params string[] mabaAtAddress)
+        {
+            return Settings.DatabaseTunnels.Replace(current, mabaAtAddress.Select(x => x.Split(' '))
+                .Select(p => new KeyValuePair<string, string>(p[0], p[1])));
+        }
+
+        [TestMethod]
+        public void ALinkOfADbLoggerThatLeftTheListIsClosed()
+        {
+            // review of #166: the logger was set up on another station; its open link would keep the new one out
+            var first = Loaded(null, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490");
+            var linkTo3183 = first.Single(t => t.TcpClientAddress == "10.3.3.43");
+            var now = Loaded(first, "31-80 10.3.3.42:3490");
+
+            Assert.IsTrue(ServerCore.IsUnlistedNetworkLink(linkTo3183, now));
+            Assert.IsTrue(ServerCore.IsUnlistedNetworkLink(linkTo3183, Loaded(now)), "an empty list closes it too");
+        }
+
+        [TestMethod]
+        public void ALinkOfADbLoggerStillListedIsKeptAlthoughTheTunnelObjectIsNew()
+        {
+            // a new load makes new tunnel objects for the loggers that stayed: compared by address, not by object
+            var first = Loaded(null, "31-83 10.3.3.43:3490");
+            var link = first.Single();
+            var reloaded = Loaded(first, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490");
+
+            Assert.AreNotSame(link, reloaded.Single(t => t.TcpClientAddress == "10.3.3.43"));
+            Assert.IsFalse(ServerCore.IsUnlistedNetworkLink(link, reloaded));
+        }
+
+        [TestMethod]
+        public void AVctJsonLinkOrAnAddressVctJsonStillDialsIsNeverClosed()
+        {
+            var handWritten = Tcp("10.3.3.43");
+            Assert.IsFalse(ServerCore.IsUnlistedNetworkLink(handWritten, new Tunnel[0]), "a VCT.json tunnel's link");
+
+            var db = Loaded(null, "31-83 10.3.3.43:3490").Single();
+            Assert.IsFalse(ServerCore.IsUnlistedNetworkLink(db, new[] { handWritten }), "its address is still configured");
+            Assert.IsFalse(ServerCore.IsUnlistedNetworkLink(null, new Tunnel[0]));
+            Assert.IsFalse(ServerCore.IsUnlistedNetworkLink(new Tunnel { Name = "COM", SerialPortName = "COM3" }, new Tunnel[0]), "not a network link");
+        }
+
         [TestMethod]
         public void TheSameUnitConfiguredTwiceIsDialledOnce()
         {

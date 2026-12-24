@@ -114,13 +114,14 @@ The folders are organisational only: namespaces stay `...HydraDevices.BLCore` /
 |---|---|---|
 | Serial | discovered: each port probed with `*IDN?` across `SerialBaudCandidates` | nothing; Bluetooth ports are never probed |
 | GPIB, USB (VISA) | discovered: `viFindRsrc` | the driver (NI-488.2 / 32-bit VISA) on the station |
-| Network | **never discovered** | its `IP:port` in `MeasurementDevices.IP` with `Connection` `IP` (step 9); the station of the calibrator who saves its setup in the app dials it |
+| Network | **never discovered** | its `IP:port` in `MeasurementDevices.IP` with `Connection` `IP` (step 9); the station its setup was last saved on in the app dials it |
 
 Discovery is described under "VCT runtime" in `Systems/VCT/CLAUDE.md`. For a network instrument:
 
-- **The station dials the address from the database** (MBA-1071): every network logger its signed-in
-  calibrator owns becomes an in-memory tunnel with `TcpClientAddress` and `TcpClientPort`, dialled
-  through `TcpInstrumentCom` (#87). Who owns what, and the assumption behind it: "Network loggers" in
+- **The station dials the address from the database** (MBA-1071): every network logger whose setup was
+  last saved on this station (`dbo.LoggerLastStation`, by computer name) becomes an in-memory tunnel with
+  `TcpClientAddress` and `TcpClientPort`, dialled through `TcpInstrumentCom` (#87). Why by station and
+  not by calibrator, and how a logger moves: "Network loggers" in
   `Systems/VCT/CLAUDE.md`. A hand-written tunnel with those two fields in `Settings\VCT.json` still
   works, for a bench test with no database. The listening tunnel (`Address`/`Ports`) only waits for a
   device to dial in - it never reaches a LAN instrument. A tunnel is connected and reconnected on every

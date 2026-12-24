@@ -11,18 +11,21 @@ namespace Maba.VCT.Core.Settings
     /// </summary>
     public sealed class NetworkLoggerList
     {
-        /// <summary>The calibrator was signed in for the first time in this run, or another one signed in.</summary>
-        public const string WhyCalibrator = "calibrator";
-        /// <summary>The same calibrator's list changed (a logger saved or removed in the app).</summary>
+        /// <summary>
+        /// The station's first list in this run, or its list read again after a failed load. (MBA-1071, 2026-12-24: the
+        /// list is the station's, by computer name, no longer the signed-in calibrator's; it was "calibrator".)
+        /// </summary>
+        public const string WhyStation = "station";
+        /// <summary>The station's list changed (a logger saved on it, or moved to another station, or removed).</summary>
         public const string WhyList = "list";
-        /// <summary>The load failed and the previous calibrator's loggers were dropped.</summary>
+        /// <summary>The load failed (logged once; the loggers already dialled are kept).</summary>
         public const string WhyLoadFailed = "loadFailed";
 
-        public NetworkLoggerList(long version, string calibrator, string why, IEnumerable<NetworkLoggerEntry> loggers,
+        public NetworkLoggerList(long version, string station, string why, IEnumerable<NetworkLoggerEntry> loggers,
             IEnumerable<string> skipped = null, IEnumerable<string> leftList = null, string error = null)
         {
             Version = version;
-            Calibrator = calibrator;
+            Station = station;
             Why = why;
             Loggers = (loggers ?? Enumerable.Empty<NetworkLoggerEntry>()).ToList().AsReadOnly();
             Skipped = (skipped ?? Enumerable.Empty<string>()).ToList().AsReadOnly();
@@ -33,10 +36,10 @@ namespace Maba.VCT.Core.Settings
         /// <summary>Grows with each change in one run, so an older list handed over late never replaces a newer one.</summary>
         public long Version { get; }
 
-        /// <summary>The calibrator the list was read for.</summary>
-        public string Calibrator { get; }
+        /// <summary>The station (computer name) the list was read for.</summary>
+        public string Station { get; }
 
-        /// <summary><see cref="WhyCalibrator"/>, <see cref="WhyList"/> or <see cref="WhyLoadFailed"/>.</summary>
+        /// <summary><see cref="WhyStation"/>, <see cref="WhyList"/> or <see cref="WhyLoadFailed"/>.</summary>
         public string Why { get; }
 
         /// <summary>The loggers dialled, in the order of the load.</summary>
@@ -45,7 +48,7 @@ namespace Maba.VCT.Core.Settings
         /// <summary>Loggers not dialled, with the reason (an address that is not host:port, one already dialled).</summary>
         public IList<string> Skipped { get; }
 
-        /// <summary>MABA numbers in the previous list and not in this one: an open link to one stays until it drops.</summary>
+        /// <summary>MABA numbers in the previous list and not in this one: an open link to one is closed on the next rediscovery pass (MBA-1071).</summary>
         public IList<string> LeftList { get; }
 
         /// <summary>Why the load failed (<see cref="WhyLoadFailed"/> only).</summary>

@@ -17,7 +17,7 @@ namespace Maba.VCT.CommServer.Core
 
         private CommonBL.IBLCore[] _BlCores = null;
 
-        // MBA-1071: re-reads the signed-in calibrator's network loggers, see StartNetworkLoggerRefresh
+        // MBA-1071: re-reads the network loggers set up on this station, see StartNetworkLoggerRefresh
         private System.Threading.Timer _networkLoggerRefresh;
         private int _networkLoggerRefreshRunning;
         private EventHandler<string> _onEmailChanged;
@@ -252,8 +252,10 @@ namespace Maba.VCT.CommServer.Core
                 try
                 {
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
-                    // review of CS #150: Stop() may have run while the network loggers were read
+                    // MBA-1071 (review of #166): serial settings only - the network loggers are this station's, not the
+                    // calibrator's, so a sign-in does not reload them (startup and the refresh timer do)
+                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, null);
+                    // review of CS #150: Stop() may have run while the serial settings were read
                     if (loads.IsClosed) return;
                     /*  MBA-1113 (review of CS #150): a logger may already be programmed or scanning - a Start can come
                         while this reload waits on SQL - and its readings are mapped by index into the live channel
@@ -280,9 +282,10 @@ namespace Maba.VCT.CommServer.Core
         }
 
         /// <summary>
-        /// MBA-1071 (review of #129): the calibrator usually signs in first and saves a logger's setup in the app
-        /// afterwards, and a save sends the station nothing. So the network-logger list is re-read every rediscovery
-        /// interval (30 s by default): a newly saved logger is dialled on the next pass after that, without a restart.
+        /// MBA-1071 (review of #129): a logger's setup is saved in the app while the station runs, and a save sends the
+        /// station nothing. So the list of network loggers set up on this station is re-read every rediscovery interval
+        /// (30 s by default): a logger saved here is dialled on the next pass after that, without a restart, and one saved
+        /// on another station leaves this station's list.
         /// One small query per interval; quiet unless the list changes.
         /// </summary>
         private void StartNetworkLoggerRefresh(VCT.Core.Settings.NetworkLoggerLoads loads)
