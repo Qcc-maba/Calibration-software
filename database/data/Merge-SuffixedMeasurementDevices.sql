@@ -629,9 +629,11 @@ BEGIN TRANSACTION;
         NextCalibration = COALESCE(d.NextCal, md.NextCalibration),
         /* PR #167 review, as dbo.ImportInstrumentPrecisionFromKyulan derives them (MBA-843): the
            default of the Temperature range, else of the only range; the highest of all ranges */
-        DefaultDecimalPlaces = COALESCE(IIF(t.Qty IS NOT NULL, t.DefaultDecimalPlaces, IIF(d.N = 1, h.DefaultDecimalPlaces, NULL)),
-                                        md.DefaultDecimalPlaces),
-        HighestDecimalPlaces = COALESCE(d.TopHighest, md.HighestDecimalPlaces),
+        /* PR #167 review: the two can come from different sources; a default above the highest would
+           break CK_MeasurementDevices_DecimalPlaces and abort the run, so the device then keeps its
+           own two values (the import skips that case too, as a conflict) */
+        DefaultDecimalPlaces = IIF(dp.Def > dp.High, md.DefaultDecimalPlaces, dp.Def),
+        HighestDecimalPlaces = IIF(dp.Def > dp.High, md.HighestDecimalPlaces, dp.High),
         UpdateDate      = @RunStamp
     FROM dbo.MeasurementDevices AS md
     JOIN #Grp AS g ON g.Survivor = md.ID
@@ -639,7 +641,10 @@ BEGIN TRANSACTION;
     OUTER APPLY (SELECT TOP (1) Qty, RangeMin, RangeMax, DefaultDecimalPlaces FROM #Rng WHERE Survivor = md.ID AND Qty = @QtyRH) AS h
     OUTER APPLY (SELECT LastCal = MAX(CalibrationDate), NextCal = MAX(NextCalibration),
                         TopHighest = MAX(HighestDecimalPlaces), N = COUNT(*)
-                 FROM #Rng WHERE Survivor = md.ID) AS d;
+                 FROM #Rng WHERE Survivor = md.ID) AS d
+    CROSS APPLY (SELECT Def  = COALESCE(IIF(t.Qty IS NOT NULL, t.DefaultDecimalPlaces, IIF(d.N = 1, h.DefaultDecimalPlaces, NULL)),
+                                        md.DefaultDecimalPlaces),
+                        High = COALESCE(d.TopHighest, md.HighestDecimalPlaces)) AS dp;
 
     /* serial numbers Nofar named (@Serials), on merged devices only; result 2 holds the old ones.
        Leading zeros do not count: 21-488 is stored as 0020610943 and stays so. */
