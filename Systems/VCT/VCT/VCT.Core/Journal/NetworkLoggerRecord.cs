@@ -163,7 +163,7 @@ namespace Maba.VCT.Core.Journal
             var data = new JObject
             {
                 ["why"] = why,
-                ["calibrator"] = _list?.Calibrator,
+                ["station"] = _list?.Station,
                 ["loggers"] = loggers,
             };
 

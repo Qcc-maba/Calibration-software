@@ -226,8 +226,8 @@ namespace Maba.VCT.Core.Tests
             var list = published[0];
             Assert.AreSame(list, loads.Current);
             Assert.AreEqual(1L, list.Version);
-            Assert.AreEqual(A, list.Calibrator);
-            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, list.Why);
+            Assert.AreEqual(A, list.Station);
+            Assert.AreEqual(NetworkLoggerList.WhyStation, list.Why);
             Assert.AreEqual(1, list.Loggers.Count);
             Assert.AreEqual("31-83", list.Loggers[0].MabaId);
             Assert.AreEqual("10.3.3.43", list.Loggers[0].Host);
@@ -275,8 +275,8 @@ namespace Maba.VCT.Core.Tests
 
             loads.Loaded(settings, B, Loggers("31-80 10.3.3.42:3490"));
 
-            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, published.Single().Why);
-            Assert.AreEqual(B, published.Single().Calibrator);
+            Assert.AreEqual(NetworkLoggerList.WhyStation, published.Single().Why);
+            Assert.AreEqual(B, published.Single().Station);
         }
 
         [TestMethod]
@@ -290,7 +290,7 @@ namespace Maba.VCT.Core.Tests
 
             var list = published.Single();
             Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, list.Why);
-            Assert.AreEqual(B, list.Calibrator);
+            Assert.AreEqual(B, list.Station);
             Assert.AreEqual(0, list.Loggers.Count);
             CollectionAssert.AreEqual(new[] { "31-83" }, list.LeftList.ToList());
             Assert.AreEqual("timeout", list.Error);
@@ -318,7 +318,7 @@ namespace Maba.VCT.Core.Tests
 
             var list = published.Single();
             Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, list.Why);
-            Assert.AreEqual(A, list.Calibrator);
+            Assert.AreEqual(A, list.Station);
             Assert.AreEqual("timeout", list.Error);
             Assert.AreEqual(0, list.Loggers.Count);
             Assert.AreEqual(0, list.LeftList.Count);
@@ -334,7 +334,7 @@ namespace Maba.VCT.Core.Tests
 
             loads.Failed(settings, B, "timeout");
 
-            Assert.AreEqual(B, published.Single().Calibrator);
+            Assert.AreEqual(B, published.Single().Station);
             Assert.AreEqual(NetworkLoggerList.WhyLoadFailed, published.Single().Why);
             Assert.AreSame(published.Single(), loads.Current);
         }
@@ -352,8 +352,8 @@ namespace Maba.VCT.Core.Tests
             Assert.IsTrue(loads.Loaded(settings, A, Loggers()));
 
             var list = published.Single();
-            Assert.AreEqual(A, list.Calibrator);
-            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, list.Why);
+            Assert.AreEqual(A, list.Station);
+            Assert.AreEqual(NetworkLoggerList.WhyStation, list.Why);
             Assert.AreSame(list, loads.Current);
 
             loads.Loaded(settings, A, Loggers());
@@ -374,7 +374,7 @@ namespace Maba.VCT.Core.Tests
 
             Assert.AreSame(tunnel, settings.Tunnels.Single(DatabaseTunnels.IsFromDatabase), "unchanged: the link stays");
             Assert.AreEqual("31-83", published.Single().Loggers.Single().MabaId);
-            Assert.AreEqual(NetworkLoggerList.WhyCalibrator, published.Single().Why);
+            Assert.AreEqual(NetworkLoggerList.WhyStation, published.Single().Why);
         }
 
         [TestMethod]

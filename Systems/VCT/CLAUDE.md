@@ -446,7 +446,8 @@ MABA's master loggers that sit on the office network - GW Instek **DAQ-9600** an
 on port **3490**: verified on the DAQ-9600, whose factory socket port it is (nothing listens on the
 5025 its manual gives); not yet tried on a Hydra III. The owner's master list (`IP:port,MABA` per
 line) is kept outside the repo; on 2026-12-03 all 16 listed loggers with a record carried their IP on
-STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
+STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`. The other two on that list, Hydra
+III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; they are off the list.
 
 - **MBA-1071 is the standing ticket for adding an instrument.** Every new device or unit goes through
   it, and stays In Progress. What a new unit needs is step 9 of the `bringing-up-an-instrument` skill;
@@ -465,38 +466,40 @@ STAGE and PROD, filled by `database/data/Set-NetworkLoggerIPs.sql`.
   @WorkstationName` returns that station's port (`PortSavedOnStation` = 1), else the old `IP` value, and
   `CalibratorLoggerSettingsFromDb` passes its own machine name and prefers a port saved on it. With no
   station name (older VCT or a page off the station) everything reads and writes `IP` as before.
-- **The station dials the network loggers its calibrator owns, from `MeasurementDevices.IP`**
-  (MBA-1071). `CalibratorLoggerSettingsFromDb.ApplyNetworkLoggers` reads the loggers with `Connection`
-  `IP` whose sensor relations the signed-in calibrator was the last to save
-  (`SensorToLoggerRelation.UpdateUserID`, last save wins since MBA-1056) and adds one in-memory tunnel
-  per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not the
-  name). It runs at startup (App.config email), again on every sign-in, replacing the previous
-  calibrator's `DB` tunnels, and every `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless
-  the list changes), because a logger saved in the app after sign-in sends the station nothing. The
-  rediscovery pass dials them, so that timer now always runs; with `RediscoverIntervalSeconds` 0 the list
-  is read only at startup and sign-in. If the list cannot be read at a sign-in, the previous calibrator's
-  tunnels are dropped (not kept for the new one) and the refresh retries; a failed refresh for the same
-  calibrator keeps the list. `SkipCalibratorLoggerFromDatabase` turns this off together with the serial
-  override. They are never
-  written to `VCT.json`. **Assumption, asked of Nofar on MBA-1071 (Jira comment 38923):** one calibrator per
-  station - a calibrator signed in on two stations makes both dial the same loggers, and a colleague's
-  save moves a logger to their station. Relations with no owner (pre-MBA-902) are not dialled, so a
-  logger is dialled only after someone saves its setup in the app (within one refresh interval, about
-  30 s, plus one rediscovery pass). A link already open to a logger that
-  is no longer this calibrator's stays open until it drops or the server restarts. A hand-written
+- **The station dials the network loggers that were set up on it, from `MeasurementDevices.IP`**
+  (MBA-1071). A logger belongs to the computer it was last set up on, not to the signed-in calibrator:
+  one calibrator account is often on several stations at once - several computers taken out to a site,
+  and shared in-house computers signed in under a general account like "Temp computer 1" (Nofar, Jira
+  39310; the first version assumed one calibrator per station and never shipped). A save made on a
+  station records it in `dbo.LoggerLastStation` (one row per logger, any connection; written by
+  `AssignMeasurmentDevicesToCalibrator` from `@WorkstationName`, the machine name MBA-1122 already sends;
+  a save with no station name leaves it). `CalibratorLoggerSettingsFromDb.LoadNetworkLoggers` calls
+  `dbo.GetStationNetworkLoggers @WorkstationName = Environment.MachineName`: loggers with `Connection`
+  `IP`, an address, a live sensor relation and this station as their last station. It adds one in-memory
+  tunnel per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not
+  the name). It runs at startup (no sign-in needed), at every sign-in, and every
+  `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless the list changes), because a save in
+  the app sends the station nothing. To move a logger, open its setup on the other computer and save:
+  within one refresh the old station drops it from its list and the new one dials it. The rediscovery
+  pass dials them, so that timer now always runs; with `RediscoverIntervalSeconds` 0 the list is read only
+  at startup and sign-in. A failed read keeps the list already dialled and is logged once.
+  `SkipCalibratorLoggerFromDatabase` turns this off together with the serial override. They are never
+  written to `VCT.json`. A logger is dialled only after someone saves its setup in the app on a station
+  (then within one refresh interval, about 30 s, plus one rediscovery pass). A link already open to a
+  logger that was since set up on another station stays open until it drops or the server restarts,
+  and a DAQ-9600 takes one client, so the new station connects once that link is gone. A hand-written
   `TcpClientAddress` tunnel in `VCT.json` still works, and an address it already dials is not added
   twice. The connection itself (`TcpInstrumentCom`, MBA-1058, #87) was verified against DAQ-9600 31-83
   on 2026-11-26.
 - **The station journal records them (MBA-1096, Jira 39136).** `NetworkLoggerLoads.Changed` (raised after its
   lock is left, so it can arrive out of order: receivers keep the highest `Version`) hands to
-  `ServerCore.NetworkLoggersChanged`, which keeps the newest and gives it to the journal: each changed list; a sign-in
-  whose load failed (once per calibrator); and an unchanged list when the last one raised was not this calibrator's own
-  successful list (they are back after a colleague's failed sign-in, or after their own failed load - raised as
-  `calibrator`, tunnels and links kept). A failed dial of a DB logger that left the list meanwhile is neither counted nor
+  `ServerCore.NetworkLoggersChanged`, which keeps the newest and gives it to the journal: each changed list; a load
+  that failed (once); and an unchanged list read again after a failed load (raised as `station`, tunnels and links
+  kept). The event names the station (`station`, its computer name; MBA-1071 2026-12-24, it was `calibrator`). A failed dial of a DB logger that left the list meanwhile is neither counted nor
   journaled (`ServerCore.NetworkTunnelStillListed`, and the journal's record ignores it too). The journal keeps the list and the open links per run
   (`Journal/NetworkLoggerRecord.cs`, under its lock) because the list loads before any session is open: each
   session starts with a `NetworkLoggers` event (`why` `sessionStart` / `resumed`), and a change while one is open
-  is written at once (`calibrator` / `list` / `loadFailed`, with `leftList` and `skipped`). Links:
+  is written at once (`station` / `list` / `loadFailed`, with `leftList` and `skipped`). Links:
   `NetworkLoggerConnected` (`afterFailures`), `NetworkLoggerDropped` (`upSeconds`, from `LayerClosed`; `reason` is
   `server stopping`, else `TcpInstrumentCom.CloseReason` - the instrument closed it, read / send failed, could not be
   added - else `closed by VCT`) and `NetworkLoggerUnreachable` (first failure of a run only; kept until the link opens

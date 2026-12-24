@@ -55,6 +55,12 @@
     logger with ranges in dbo.MeasurementDeviceRanges) is accepted as the sensor too. Before the
     merge its -1 / -2 records were sensors; the sensor list offers it again, and without this the
     save refused it with 51000. A data logger without ranges is still refused.
+
+    MBA-1071 (2026-12-24): a station dials the network loggers that were last set up on it, not those
+    of the calibrator signed in: one calibrator account is often on several stations at once (Nofar,
+    Jira 39310). A save made on a named station records that station in dbo.LoggerLastStation, one row
+    per logger, whatever the connection. A save with no station name leaves it as it was. Read by
+    dbo.GetStationNetworkLoggers.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -169,6 +175,21 @@ BEGIN TRY
 		WHERE NOT EXISTS (SELECT 1 FROM [dbo].[LoggerStationComPort]
 		                  WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
 		                    AND WorkstationName = @Workstation)
+	END
+
+	/* MBA-1071: the station this logger was set up on is the one that dials it (if it is a network logger) */
+	IF @Workstation IS NOT NULL
+	BEGIN
+		UPDATE [dbo].[LoggerLastStation]
+		SET WorkstationName = @Workstation, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId
+		WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
+		  AND WorkstationName <> @Workstation
+
+		/* serialised by the logger-row UPDATE above, which every save of this logger takes first */
+		INSERT [dbo].[LoggerLastStation]([LoggerMeasurementDeviceId],[WorkstationName],[UpdateUserID])
+		SELECT @LoggerMeasurementDeviceId, @Workstation, @LoggedInUserId
+		WHERE NOT EXISTS (SELECT 1 FROM [dbo].[LoggerLastStation]
+		                  WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId)
 	END
 
 	/* MBA-902: record WHO configured this. The insert named only the two device ids, so

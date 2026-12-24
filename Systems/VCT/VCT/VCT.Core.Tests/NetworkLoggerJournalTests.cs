@@ -75,7 +75,7 @@ namespace Maba.VCT.Core.Tests
         {
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 Assert.IsNull(j.SessionId, "the list opens no session");
 
                 j.EnsureSession("scan");
@@ -85,7 +85,7 @@ namespace Maba.VCT.Core.Tests
                 Assert.AreEqual("NetworkLoggers", (string)events[1]["type"]);
                 var data = Data(events[1]);
                 Assert.AreEqual("sessionStart", (string)data["why"]);
-                Assert.AreEqual(A, (string)data["calibrator"]);
+                Assert.AreEqual(A, (string)data["station"]);
                 var logger = (JObject)((JArray)data["loggers"]).Single();
                 Assert.AreEqual("31-83", (string)logger["mabaId"]);
                 Assert.AreEqual("10.3.3.43", (string)logger["host"]);
@@ -111,7 +111,7 @@ namespace Maba.VCT.Core.Tests
         {
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
                 j.EnsureSession("scan");
                 j.RecordNetworkLinkOpened(Logger83, 0);
 
@@ -157,7 +157,7 @@ namespace Maba.VCT.Core.Tests
                 j.EnsureSession("scan");
                 j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
 
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
                 j.RecordNetworkLoggers(null);
 
@@ -176,7 +176,7 @@ namespace Maba.VCT.Core.Tests
 
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
 
                 Assert.AreEqual(id, j.OpenLatest());
 
@@ -190,7 +190,7 @@ namespace Maba.VCT.Core.Tests
         {
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 var first = j.EnsureSession("scan");
 
                 j.CloseSession("all reports sent", carryLoggers: true);
@@ -208,7 +208,7 @@ namespace Maba.VCT.Core.Tests
         {
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 j.RecordNetworkLinkOpened(Logger83, 0);
                 j.RecordNetworkLinkOpened(Bench, 0);
                 Assert.IsNull(j.SessionId);
@@ -235,7 +235,7 @@ namespace Maba.VCT.Core.Tests
                 j.EnsureSession("scan");
 
                 var data = Data(Events(j, "NetworkLoggers").Single());
-                Assert.AreEqual(JTokenType.Null, data["calibrator"].Type);
+                Assert.AreEqual(JTokenType.Null, data["station"].Type);
                 Assert.AreEqual(0, ((JArray)data["loggers"]).Count);
                 Assert.AreEqual(1, ((JArray)data["otherLinks"]).Count);
             }
@@ -285,7 +285,7 @@ namespace Maba.VCT.Core.Tests
         {
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 j.RecordNetworkLinkOpened(Logger83, 0);
                 j.RecordNetworkLinkClosed(Logger83, "closed");
 
@@ -319,7 +319,7 @@ namespace Maba.VCT.Core.Tests
             // review of #147: a logger off since start-up fails before any session is open
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 j.RecordNetworkLinkUnreachable(Logger83, "no answer");
                 j.RecordNetworkLinkUnreachable(Bench, "refused");
 
@@ -346,11 +346,11 @@ namespace Maba.VCT.Core.Tests
             // review of #147 (round 2): it is no longer dialled, so it never opens to clear itself
             using (var j = NewJournal())
             {
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 j.RecordNetworkLinkUnreachable(Logger83, "no answer");
                 j.RecordNetworkLinkUnreachable(Bench, "refused");
 
-                j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyCalibrator, "31-80 10.3.3.42:3490"));
+                j.RecordNetworkLoggers(List(2, NetworkLoggerList.WhyStation, "31-80 10.3.3.42:3490"));
                 j.EnsureSession("scan");
 
                 var data = Data(Events(j, "NetworkLoggers").Single());
@@ -367,7 +367,7 @@ namespace Maba.VCT.Core.Tests
             using (var j = NewJournal())
             {
                 j.EnsureSession("scan");
-                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyCalibrator, "31-80 10.3.3.42:3490"));
+                j.RecordNetworkLoggers(List(1, NetworkLoggerList.WhyStation, "31-80 10.3.3.42:3490"));
 
                 j.RecordNetworkLinkUnreachable(Logger83, "no answer");
                 j.RecordNetworkLinkUnreachable(Bench, "refused"); // a VCT.json tunnel is always dialled
@@ -467,7 +467,7 @@ namespace Maba.VCT.Core.Tests
             try
             {
                 server.NetworkLoggersChanged(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
-                server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 server.NetworkLoggersChanged(null);
                 Assert.AreEqual(2L, server.NetworkLoggers.Version, "an older list handed over late is ignored");
 
@@ -494,7 +494,7 @@ namespace Maba.VCT.Core.Tests
             failures["10.3.3.43:3490"] = 7;
             failures["10.3.3.42:3490"] = 2;
 
-            server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
+            server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490", "31-80 10.3.3.42:3490"));
             Assert.AreEqual(2, failures.Count, "the first list removes nothing");
 
             server.NetworkLoggersChanged(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
@@ -514,7 +514,7 @@ namespace Maba.VCT.Core.Tests
                 var journal = server.StartJournal(_root);
                 journal.EnsureSession("scan");
                 var tunnel = DatabaseTunnels.Replace(null, new[] { new KeyValuePair<string, string>("31-83", "10.3.3.43:3490") }).Single();
-                server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+                server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
                 server.NetworkLoggersChanged(List(2, NetworkLoggerList.WhyList, "31-80 10.3.3.42:3490"));
                 var failures = (System.Collections.Concurrent.ConcurrentDictionary<string, int>)new PrivateObject(server).GetField("_tcpConnectFailures");
                 failures["10.3.3.43:3490"] = 1; // what OpenTcpInstrument counted just before
@@ -642,7 +642,7 @@ namespace Maba.VCT.Core.Tests
         public void WithNoJournalOrNoNetworkTunnelTheServerDoesNothing()
         {
             var server = new ServerCore();
-            server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyCalibrator, "31-83 10.3.3.43:3490"));
+            server.NetworkLoggersChanged(List(1, NetworkLoggerList.WhyStation, "31-83 10.3.3.43:3490"));
             var tunnel = new Tunnel { Name = "Bench DMM", TcpClientAddress = "10.3.3.50", TcpClientPort = 5025 };
             var link = new TcpInstrumentCom(tunnel.TcpClientAddress, tunnel.TcpClientPort, tunnel);
 
