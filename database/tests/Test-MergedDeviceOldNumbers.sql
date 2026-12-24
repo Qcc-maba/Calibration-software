@@ -10,6 +10,9 @@
                  and Humidity (old number ZZ-1019-2, no calibration date = "Not calibrated");
                  a one-axis degC certificate v1 (deviation 0.1) and a one-axis percent RH v2 (0.5)
       ZZ-1019-2  the retired humidity record
+      ZZ-1019P-1 (PR #167 review) a meter's probe merged under its FIRST record, which keeps its
+                 number: Temperature range with no old number, Humidity range with old number
+                 ZZ-1019P-2 (retired); degC certificate v1 (0.2), percent RH v2 (0.6)
 
       1  dbo.fnDeviceForMabaId: the device's own number -> itself, no quantity
       2  an old number -> the merged device and the old record's quantity
@@ -39,6 +42,12 @@
          range's past one (PR #84 review)
      25  a one-year interval carried across a leap day stays one year: 2027-03-01 -> 2028-03-01,
          not 2028-02-29 (PR #84 review)
+     The probe that keeps its number (ZZ-1019P-1), cases 1, 2, 5, 6 and 7 again (PR #167 review):
+     26  its own number -> itself, not "retired"
+     27  its humidity record's old number -> the probe and percent RH
+     28  station: GetMeasurementDevicesCorrections('ZZ-1019P-1') -> the degC curve
+     29  station: GetMeasurementDevicesCorrections('ZZ-1019P-2') -> the percent RH curve
+     30  hourly sync: a percent RH certificate sent as ZZ-1019P-2 lands on ZZ-1019P-1, not on the retired record
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;
@@ -62,7 +71,7 @@ DECLARE @Corr TABLE (ID INT, Value1 DECIMAL(18,6), Value2 DECIMAL(18,6), Deviati
                      MeasurementDevicesId INT, MeasurementId INT, UnitID INT, CreatedDate DATETIME, CorVersion INT,
                      DepartmentId INT, Equation NVARCHAR(200));
 DECLARE @Snap TABLE (Test INT, Actual NVARCHAR(200), Pass BIT);
-DECLARE @Dev INT, @Old INT, @Other INT, @Set INT, @Err INT;
+DECLARE @Dev INT, @Old INT, @Other INT, @Set INT, @Err INT, @PDev INT, @POld INT;
 
 BEGIN TRAN;
 
@@ -90,6 +99,43 @@ INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, Correction
 VALUES (@Dev, @Rh, 1, 2, N'Manual', GETDATE());
 SET @Set = SCOPE_IDENTITY();
 INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 10, 10.5), (@Set, 90, 90.5);
+
+/* the probe that keeps its number (PR #167 review) */
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, WorkRangeMin, WorkRangeMax, WorkRangeUnitId, IsDeleted, DisplayToCoordinator, CreateDate)
+VALUES (N'ZZ-1019P-1', @DegC, 0, 100, @UnitC, 0, 1, GETDATE());
+SET @PDev = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate, RemoveDate)
+VALUES (N'ZZ-1019P-2', @Rh, 1, 1, GETDATE(), GETDATE());
+SET @POld = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId, LegacyMabaID, LegacyMeasurementDevicesId)
+VALUES (@PDev, @DegC, 0, 100, @UnitC, NULL, @PDev),
+       (@PDev, @Rh,   0, 100, @UnitRH, N'ZZ-1019P-2', @POld);
+INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
+VALUES (@PDev, @DegC, 1, 1, N'Manual', GETDATE());
+SET @Set = SCOPE_IDENTITY();
+INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 0, 0.2), (@Set, 50, 50.2);
+INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
+VALUES (@PDev, @Rh, 1, 2, N'Manual', GETDATE());
+SET @Set = SCOPE_IDENTITY();
+INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 10, 10.6), (@Set, 90, 90.6);
+
+/* 26-27 */
+INSERT @Snap SELECT 26, CONCAT(IIF(MeasurementDevicesId = @PDev, N'itself', N'other'), N', ', IIF(ViaLegacyMabaID = 1, N'retired', N'own number')),
+       IIF(MeasurementDevicesId = @PDev AND MeasurementId IS NULL AND ViaLegacyMabaID = 0, 1, 0)
+FROM dbo.fnDeviceForMabaId(N'ZZ-1019P-1');
+INSERT @Snap SELECT 27, CONCAT(IIF(MeasurementDevicesId = @PDev, N'ZZ-1019P-1', N'other'), N', ', IIF(MeasurementId = @Rh, N'percent RH', N'other qty')),
+       IIF(MeasurementDevicesId = @PDev AND MeasurementId = @Rh AND ViaLegacyMabaID = 1, 1, 0)
+FROM dbo.fnDeviceForMabaId(N'ZZ-1019P-2');
+
+/* 28-29 */
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019P-1', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 28, CONCAT(COUNT(*), N' rows, qty ', IIF(MIN(MeasurementId) = @DegC AND MAX(MeasurementId) = @DegC, N'degC', N'other'), N', dev ', MIN(Deviation)),
+       IIF(COUNT(*) = 1 AND MIN(MeasurementId) = @DegC AND MIN(Deviation) = 0.2, 1, 0) FROM @Corr;
+DELETE @Corr;
+INSERT @Corr EXEC dbo.GetMeasurementDevicesCorrections @MabaID = N'ZZ-1019P-2', @GetLatestVersionOnly = 1;
+INSERT @Snap SELECT 29, CONCAT(COUNT(*), N' rows, qty ', IIF(MIN(MeasurementId) = @Rh AND MAX(MeasurementId) = @Rh, N'percent RH', N'other'), N', dev ', MIN(Deviation)),
+       IIF(COUNT(*) = 1 AND MIN(MeasurementId) = @Rh AND MIN(Deviation) = 0.6, 1, 0) FROM @Corr;
+DELETE @Corr;
 
 /* 1-3 */
 INSERT @Snap SELECT 1, CONCAT(IIF(MeasurementDevicesId = @Dev, N'itself', N'other'), N', qty ', ISNULL(CAST(MeasurementId AS NVARCHAR(10)), N'none')),
@@ -134,10 +180,16 @@ INSERT stg.stg_MeasurementDevicesCorrections
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
 SELECT 10, 90, N'x * (0)  + 0.7', GETDATE(), 77, v.Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', v.Src, 0.7
-FROM (VALUES (N'ZZ-1019-2', -1019001), (N'ZZ-1019', -1019002)) AS v (Maba, Src)
+FROM (VALUES (N'ZZ-1019-2', -1019001), (N'ZZ-1019', -1019002), (N'ZZ-1019P-2', -1019003)) AS v (Maba, Src)
 JOIN dbo.Measurements AS m ON m.ID = @Rh;
 
 EXEC stg.MergeMeasurementDevicesCorrection;
+
+INSERT @Snap SELECT 30, CONCAT(SUM(IIF(s.MeasurementDevicesId = @PDev AND s.MeasurementId = @Rh, 1, 0)), N' on ZZ-1019P-1 as percent RH, ',
+                               SUM(IIF(s.MeasurementDevicesId = @POld, 1, 0)), N' on the retired record'),
+       IIF(SUM(IIF(s.MeasurementDevicesId = @PDev AND s.MeasurementId = @Rh, 1, 0)) = 1 AND SUM(IIF(s.MeasurementDevicesId = @POld, 1, 0)) = 0, 1, 0)
+FROM dbo.DeviceCorrectionSets AS s
+WHERE s.SourceSystem = N'MABA2000' AND s.SourceCorVersion = 77 AND s.MeasurementDevicesId IN (@PDev, @POld);
 
 INSERT @Snap SELECT 7, CONCAT(SUM(IIF(s.MeasurementDevicesId = @Dev AND s.MeasurementId = @Rh, 1, 0)), N' on ZZ-1019 as percent RH, ',
                               SUM(IIF(s.MeasurementDevicesId = @Old, 1, 0)), N' on the retired record'),
@@ -362,7 +414,12 @@ FROM (VALUES (1, N'1 own number -> itself', N'itself, qty none'),
              (22, N'22 a save never moves a range date backwards', N'2099-01-01'),
              (23, N'23 no next date from the item -> range keeps its interval', N'today + 1 year'),
              (24, N'24 no next date, other range expired -> device shows none', N'device today, next none'),
-             (25, N'25 one-year interval across a leap day stays one year', N'2027-03-01 -> 2028-03-01')) AS t (N, Name, Expected)
+             (25, N'25 one-year interval across a leap day stays one year', N'2027-03-01 -> 2028-03-01'),
+             (26, N'26 probe that keeps its number -> itself, not retired', N'itself, own number'),
+             (27, N'27 its humidity record''s old number -> the probe + percent RH', N'ZZ-1019P-1, percent RH'),
+             (28, N'28 station, probe number -> degC curve', N'1 rows, qty degC, dev 0.2'),
+             (29, N'29 station, humidity old number -> percent RH curve', N'1 rows, qty percent RH, dev 0.6'),
+             (30, N'30 sync: old number lands on the probe', N'1 on ZZ-1019P-1 as percent RH, 0 on retired')) AS t (N, Name, Expected)
 LEFT JOIN @Snap AS s ON s.Test = t.N
 ORDER BY t.N;
 

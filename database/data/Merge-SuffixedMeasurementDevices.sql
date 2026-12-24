@@ -23,10 +23,17 @@
       @Pairs   = group B: one meter with two probes. Each probe becomes its own device under the
                  number of its first record: 21-544-1 takes 21-544-2, 21-544-3 takes 21-544-4; the
                  same for 21-570 and 21-604. The meter's own record (21-544) is left as it is.
-      @Serials = serial numbers she corrected: 21-604-1 is 20611080 (-3 keeps 61875064).
+      @Serials = serial numbers she named: 21-604-1 is 20611080 (-3 keeps 61875064); 21-488 and
+                 31-68 are checked against hers and set only if they differ (leading zeros aside).
       @RetireCerts = records whose certificates are made inactive (IsDeleted = 1, kept) before the
                  merge, so the record takes its suffix's quantity: 21-403-2's only certificate is a
                  2014 TEMPERATURE calibration; it becomes the Humidity range (Nofar, Jira 39311).
+                 Those certificates stay on the retired record they were entered on (moved, they
+                 would keep their MABA 2000 version, and the hourly sync could append a later
+                 certificate of 21-403 with the same version to them - PR #167 review).
+      Decimal places (MBA-843): each range takes its record's Default/HighestDecimalPlaces; the
+                 survivor takes the Temperature range's default (else its only range's) and the
+                 highest of all ranges, as dbo.ImportInstrumentPrecisionFromKyulan derives them.
       0 to 1:    36 of the listed numbers have WorkRangeMin 0 / WorkRangeMax 1 on both records (three
                  more temperature records say -273.15 to 1: 21-403-1, 21-405-1, 21-561-1). That
                  is the probe's ANALOG range in volts (HC / HP probes read through a logger); their
@@ -87,8 +94,11 @@
          quantity, range, survivor;
       2. every device row the run changes, AS IT IS BEFORE THE RUN (survivors and retired records);
       3. the moved rows per table and column (with their keys);
-      4. the totals.
-    Idempotent: after an apply, no active record is left to merge and a re-run reports nothing.
+      4. the totals;
+      5. listed numbers with no active record or only one, and @Serials entries not set.
+    Idempotent: after an apply, no active record is left to merge and a re-run reports nothing (a
+    record that already has ranges - a probe of @Pairs - is never taken again). Re-run it after a
+    refused number is sorted out; result 5 then lists the numbers already merged as "no record".
 
     BEFORE APPLYING, save results 2 and 3 of the apply run itself (the before-values are taken
     before its writes) as database/_rollback/<database>.MeasurementDevices.before-MBA-1019.csv and
@@ -97,10 +107,13 @@
     UNDO (all rows of one run share its RemoveDate, printed as RunStamp):
       DELETE dbo.MeasurementDeviceRanges WHERE CreateDate = '<RunStamp>';
       every row of result 2: put back MabaID, MainClassId, MeasurementId, the six WorkRange
-      columns, CalibrationDate, NextCalibration, SerialNumber, UpdateDate and Note, and for RETIRED rows
+      columns, CalibrationDate, NextCalibration, SerialNumber, DefaultDecimalPlaces,
+      HighestDecimalPlaces, UpdateDate and Note, and for RETIRED rows
       IsDeleted = 0, RemoveDate = NULL (match on ID within one database);
       every row of result 3: set its column back to its FromId; for 'IsDeleted (retired)' rows
-      set IsDeleted = 0 on those DeviceCorrectionSetIds (their keys).
+      set IsDeleted = 0 on those DeviceCorrectionSetIds (their keys). SensorToLoggerRelation,
+      ChannelsToSensorRelation and CarsToEquipment have no single key: theirs is logged whole, as
+      it is AFTER the move (logger|sensor|CreateDate, sensor|logger|channel, device|car|CreatedDate).
 */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -140,7 +153,10 @@ INSERT @Pairs (Device, MabaID) VALUES
 
 /* serial numbers Nofar corrected, set on the merged device */
 DECLARE @Serials TABLE (MabaID NVARCHAR(50) COLLATE DATABASE_DEFAULT PRIMARY KEY, SerialNumber NVARCHAR(100) NOT NULL);
-INSERT @Serials (MabaID, SerialNumber) VALUES (N'21-604-1', N'20611080');
+INSERT @Serials (MabaID, SerialNumber) VALUES
+    (N'21-604-1', N'20611080'),
+    /* PR #167 review: the two she named in 39290, set only if the base record differs (leading zeros aside) */
+    (N'21-488', N'20610943'), (N'31-68', N'20664680');
 
 DECLARE @RunStamp DATETIME2(0) = SYSDATETIME();
 
@@ -234,7 +250,11 @@ WHERE md.IsDeleted = 0
        OR md.MabaID LIKE N'%-[12]'
           AND (LEFT(md.MabaID, LEN(md.MabaID) - 2) LIKE N'30-[0-9]%'
                AND LEFT(md.MabaID, LEN(md.MabaID) - 2) NOT LIKE N'30-%[^0-9]%'
-               OR LEFT(md.MabaID, LEN(md.MabaID) - 2) IN (SELECT Base FROM @Bases)));
+               OR LEFT(md.MabaID, LEN(md.MabaID) - 2) IN (SELECT Base FROM @Bases)))
+  /* PR #167 review: a record that already has ranges is merged. A probe of @Pairs stays active
+     under its listed number, so without this a re-run would merge it again into itself. */
+  AND NOT EXISTS (SELECT 1 FROM dbo.MeasurementDeviceRanges AS mr0
+                  WHERE mr0.MeasurementDevicesId = md.ID AND mr0.IsDeleted = 0);
 
 /* ---- per base number: survivor or refusal --------------------------------------------------- */
 CREATE TABLE #Grp
@@ -446,6 +466,8 @@ SELECT Survivor = p.Survivor, r.Qty,
        UnitId = IIF(r.Qty = @QtyC, @UnitC, @UnitRH),
        Resolution = CAST(md.Resolution AS NUMERIC(18, 6)),
        md.AllowMinOutOfRange, md.AllowMaxOutOfRange, md.CalibrationDate, md.NextCalibration,
+       /* PR #167 review: the record's resolution in decimal places (MBA-843) goes with its range */
+       md.DefaultDecimalPlaces, md.HighestDecimalPlaces,
        /* a record that keeps its own number (a probe of @Pairs) has no old number */
        LegacyMabaID = IIF(r.MabaID = r.Base, NULL, r.MabaID), LegacyId = r.RecId
 INTO #Rng
@@ -471,7 +493,8 @@ ORDER BY CASE p.Action WHEN N'REFUSED' THEN 0 ELSE 1 END, r.Base, r.MabaID;
 SELECT RunStamp = @RunStamp, Role = CASE WHEN g.Survivor = md.ID THEN N'SURVIVOR' ELSE N'RETIRED' END,
        md.ID, md.MabaID, md.MainClassId, md.MeasurementId,
        md.WorkRangeMin, md.WorkRangeMax, md.WorkRangeUnitId, md.WorkRangeMin2, md.WorkRangeMax2, md.WorkRangeUnitId2,
-       md.CalibrationDate, md.NextCalibration, md.SerialNumber, md.UpdateDate, md.Note
+       md.CalibrationDate, md.NextCalibration, md.SerialNumber, md.DefaultDecimalPlaces, md.HighestDecimalPlaces,
+       md.UpdateDate, md.Note
 FROM dbo.MeasurementDevices AS md
 JOIN #Grp AS g ON g.Refusal IS NULL
               AND (md.ID = g.Survivor
@@ -484,7 +507,7 @@ CREATE TABLE #MoveLog
 (
     Tbl    SYSNAME,
     Col    SYSNAME,
-    Pk     NVARCHAR(50) NULL,
+    Pk     NVARCHAR(200) NULL,
     FromId INT,
     ToId   INT
 );
@@ -532,7 +555,14 @@ BEGIN TRANSACTION;
                                      WHERE object_id = OBJECT_ID(N'dbo.' + @Tbl)));
             SET @Sql = N'UPDATE x SET ' + QUOTENAME(@Col) + N' = p.Survivor
                          OUTPUT N''' + @Tbl + N''', N''' + @Col + N''', '
-                       + CASE WHEN @Pk IS NULL THEN N'NULL' ELSE N'CAST(inserted.' + QUOTENAME(@Pk) + N' AS NVARCHAR(50))' END
+                       /* PR #167 review: tables with a composite key and no identity log their whole key,
+                          as it is after the move, so the undo can find the row */
+                       + CASE @Tbl
+                           WHEN N'SensorToLoggerRelation'   THEN N'CONCAT(inserted.LoggerMeasurementDeviceId, N''|'', inserted.SensorMeasurementDeviceId, N''|'', CONVERT(NVARCHAR(50), inserted.CreateDate, 126))'
+                           WHEN N'ChannelsToSensorRelation' THEN N'CONCAT(inserted.SensorMeasurementDeviceId, N''|'', inserted.LoggerMeasurementDeviceId, N''|'', inserted.ChannelNumber)'
+                           WHEN N'CarsToEquipment'          THEN N'CONCAT(inserted.MeasurementDeviceId, N''|'', inserted.CarId, N''|'', CONVERT(NVARCHAR(50), inserted.CreatedDate, 126))'
+                           ELSE CASE WHEN @Pk IS NULL THEN N'NULL' ELSE N'CAST(inserted.' + QUOTENAME(@Pk) + N' AS NVARCHAR(200))' END
+                         END
                        + N', deleted.' + QUOTENAME(@Col) + N', inserted.' + QUOTENAME(@Col) + N'
                          INTO #MoveLog (Tbl, Col, Pk, FromId, ToId)
                          FROM dbo.' + QUOTENAME(@Tbl) + N' AS x
@@ -546,6 +576,11 @@ BEGIN TRANSACTION;
                                  AND st.K1 = x.SensorMeasurementDeviceId AND st.K2 = x.LoggerMeasurementDeviceId AND st.K3 = CAST(x.ChannelNumber AS NVARCHAR(50)))'
                            WHEN N'CarsToEquipment' THEN N' AND NOT EXISTS (SELECT 1 FROM #Stay AS st WHERE st.Tbl = N''CarsToEquipment''
                                  AND st.K1 = x.MeasurementDeviceId AND st.K2 = x.CarId AND st.K3 = CONVERT(NVARCHAR(50), x.CreatedDate, 126))'
+                           /* PR #167 review: @RetireCerts' sets stay on the record they were entered on. On
+                              the survivor they would keep their MABA 2000 SourceCorVersion, and the hourly
+                              sync could append a later degC certificate of the same version to them. */
+                           WHEN N'DeviceCorrectionSets' THEN N' AND NOT EXISTS (SELECT 1 FROM #MoveLog AS ml WHERE ml.Col = N''IsDeleted (retired)''
+                                 AND ml.Pk = CAST(x.DeviceCorrectionSetId AS NVARCHAR(200)))'
                            ELSE N'' END
                        + N';';
             EXEC sys.sp_executesql @Sql;
@@ -568,9 +603,11 @@ BEGIN TRANSACTION;
     INSERT dbo.MeasurementDeviceRanges
         (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId, Resolution,
          AllowMinOutOfRange, AllowMaxOutOfRange, CalibrationDate, NextCalibration,
+         DefaultDecimalPlaces, HighestDecimalPlaces,
          LegacyMabaID, LegacyMeasurementDevicesId, CreateDate, IsDeleted)
     SELECT Survivor, Qty, RangeMin, RangeMax, UnitId, Resolution,
            AllowMinOutOfRange, AllowMaxOutOfRange, CalibrationDate, NextCalibration,
+           DefaultDecimalPlaces, HighestDecimalPlaces,
            LegacyMabaID, LegacyId, @RunStamp, 0
     FROM #Rng;
 
@@ -590,19 +627,29 @@ BEGIN TRANSACTION;
         WorkRangeUnitId2 = IIF(t.Qty IS NOT NULL AND h.Qty IS NOT NULL, @UnitRH, NULL),
         CalibrationDate = COALESCE(d.LastCal, md.CalibrationDate),
         NextCalibration = COALESCE(d.NextCal, md.NextCalibration),
+        /* PR #167 review, as dbo.ImportInstrumentPrecisionFromKyulan derives them (MBA-843): the
+           default of the Temperature range, else of the only range; the highest of all ranges */
+        DefaultDecimalPlaces = COALESCE(IIF(t.Qty IS NOT NULL, t.DefaultDecimalPlaces, IIF(d.N = 1, h.DefaultDecimalPlaces, NULL)),
+                                        md.DefaultDecimalPlaces),
+        HighestDecimalPlaces = COALESCE(d.TopHighest, md.HighestDecimalPlaces),
         UpdateDate      = @RunStamp
     FROM dbo.MeasurementDevices AS md
     JOIN #Grp AS g ON g.Survivor = md.ID
-    OUTER APPLY (SELECT TOP (1) Qty, RangeMin, RangeMax FROM #Rng WHERE Survivor = md.ID AND Qty = @QtyC) AS t
-    OUTER APPLY (SELECT TOP (1) Qty, RangeMin, RangeMax FROM #Rng WHERE Survivor = md.ID AND Qty = @QtyRH) AS h
-    OUTER APPLY (SELECT LastCal = MAX(CalibrationDate), NextCal = MAX(NextCalibration)
+    OUTER APPLY (SELECT TOP (1) Qty, RangeMin, RangeMax, DefaultDecimalPlaces FROM #Rng WHERE Survivor = md.ID AND Qty = @QtyC) AS t
+    OUTER APPLY (SELECT TOP (1) Qty, RangeMin, RangeMax, DefaultDecimalPlaces FROM #Rng WHERE Survivor = md.ID AND Qty = @QtyRH) AS h
+    OUTER APPLY (SELECT LastCal = MAX(CalibrationDate), NextCal = MAX(NextCalibration),
+                        TopHighest = MAX(HighestDecimalPlaces), N = COUNT(*)
                  FROM #Rng WHERE Survivor = md.ID) AS d;
 
-    /* serial numbers Nofar corrected (@Serials), on merged devices only; result 2 holds the old ones */
+    /* serial numbers Nofar named (@Serials), on merged devices only; result 2 holds the old ones.
+       Leading zeros do not count: 21-488 is stored as 0020610943 and stays so. */
     UPDATE md SET SerialNumber = s.SerialNumber, UpdateDate = @RunStamp
     FROM dbo.MeasurementDevices AS md
     JOIN #Grp AS g ON g.Survivor = md.ID
-    JOIN @Serials AS s ON s.MabaID = md.MabaID;
+    JOIN @Serials AS s ON s.MabaID = md.MabaID
+    WHERE md.SerialNumber IS NULL
+       OR SUBSTRING(LTRIM(RTRIM(md.SerialNumber)), PATINDEX(N'%[^0]%', LTRIM(RTRIM(md.SerialNumber)) + N'.'), 100)
+          <> SUBSTRING(s.SerialNumber, PATINDEX(N'%[^0]%', s.SerialNumber + N'.'), 100);
     DECLARE @SerialsSet INT = @@ROWCOUNT;
 
     /* checks that fail if the merge went wrong */
@@ -621,7 +668,9 @@ BEGIN TRANSACTION;
                  AND (f.MeasurementDevicesId IS NULL OR f.MeasurementDevicesId <> g.Survivor OR f.ViaLegacyMabaID = 1))
         THROW 51195, N'A probe that keeps its number does not resolve to itself.', 1;
     IF EXISTS (SELECT 1 FROM dbo.DeviceCorrectionSets AS s
-               JOIN #Plan AS p ON p.RecId = s.MeasurementDevicesId AND p.Action = N'RETIRE')
+               JOIN #Plan AS p ON p.RecId = s.MeasurementDevicesId AND p.Action = N'RETIRE'
+               WHERE NOT EXISTS (SELECT 1 FROM #MoveLog AS ml WHERE ml.Col = N'IsDeleted (retired)'
+                                                              AND ml.Pk = CAST(s.DeviceCorrectionSetId AS NVARCHAR(200))))
         THROW 51194, N'A certificate is still on a retired record.', 1;
 
     INSERT @Moved (Tbl, Col, N, Pks)
@@ -645,6 +694,24 @@ IF @Apply = 1
 ELSE
     ROLLBACK TRANSACTION;
 
-/* ---- results 2 and 3 ------------------------------------------------------------------------ */
+/* ---- results 3 and 4 ------------------------------------------------------------------------ */
 SELECT Tbl, Col, MovedRows = N, KeysAndFromIds = Pks FROM @Moved ORDER BY Tbl, Col;
 SELECT RunStamp = @RunStamp, Applied = @Apply, * FROM @Totals;
+
+/* ---- result 5 (PR #167 review): listed numbers with no active record, or with only one -------
+   A number missing on this database, already merged (after an apply), mistyped or retired is
+   otherwise silent; a base with one record left is merged with a single range. */
+SELECT Listed = N'@Bases', Number = b.Base, ActiveRecords = COUNT(md.ID),
+       Note = IIF(COUNT(md.ID) = 0, N'no active -1 / -2 record (already merged, retired or missing)', N'only one record: one range')
+FROM @Bases AS b
+LEFT JOIN dbo.MeasurementDevices AS md ON md.IsDeleted = 0 AND md.MabaID IN (b.Base + N'-1', b.Base + N'-2')
+GROUP BY b.Base HAVING COUNT(md.ID) < 2
+UNION ALL
+SELECT N'@Pairs', pr.MabaID, 0, N'no active record (already merged, retired or missing)'
+FROM @Pairs AS pr
+WHERE NOT EXISTS (SELECT 1 FROM dbo.MeasurementDevices AS md WHERE md.MabaID = pr.MabaID AND md.IsDeleted = 0)
+UNION ALL
+SELECT N'@Serials', s.MabaID, 0, N'not a merged device of this run: serial not set'
+FROM @Serials AS s
+WHERE NOT EXISTS (SELECT 1 FROM #Grp AS g JOIN dbo.MeasurementDevices AS md ON md.ID = g.Survivor WHERE md.MabaID = s.MabaID)
+ORDER BY 1, 2;
