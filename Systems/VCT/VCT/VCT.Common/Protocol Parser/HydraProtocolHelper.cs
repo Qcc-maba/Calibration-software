@@ -402,6 +402,11 @@ namespace Maba.VCT.Common
                 case MeasureTypes.VDC:
                     command = "CONF:VOLT:DC";
                     break;
+                // MBA-1127: genuine DC volts (unit Volt, no Ohm->degC conversion). As with VDC, an RTD/FRTD
+                // SensType below still wins, so the meter is in DC volts only with SensType None.
+                case MeasureTypes.VoltageDC:
+                    command = "CONF:VOLT:DC";
+                    break;
                 default:
                     break;
             }
@@ -432,6 +437,9 @@ namespace Maba.VCT.Common
                 case MeasureTypes.TEMP:
                     break;
                 case MeasureTypes.VDC:
+                    command = "VOLT:DC:RANG:AUTO ON";
+                    break;
+                case MeasureTypes.VoltageDC: // MBA-1127, see Build_Configuration
                     command = "VOLT:DC:RANG:AUTO ON";
                     break;
                 default:

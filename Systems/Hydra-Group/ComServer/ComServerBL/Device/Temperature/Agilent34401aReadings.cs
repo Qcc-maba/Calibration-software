@@ -20,7 +20,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         /// <summary>
         /// True when the measured quantity is a resistance-based RTD (2- or 4-wire) that must be
-        /// converted Ohm→°C. VDC and unset sensors are returned as-is.
+        /// converted Ohm→°C. VDC, VoltageDC (genuine volts, MBA-1127) and unset sensors are returned as-is.
         /// </summary>
         public static bool RequiresTemperatureConversion(SensorType sensor)
         {

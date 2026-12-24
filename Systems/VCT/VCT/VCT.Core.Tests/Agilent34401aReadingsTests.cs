@@ -63,5 +63,46 @@ namespace Maba.VCT.Core.Tests
         }
 
         #endregion
+
+        #region MBA-1127: DC-volts mode
+
+        private static SensorType VoltsDc() => new SensorType
+        {
+            MeasureType = SensorType.MeasureTypes.VoltageDC,
+            SensType = SensorType.SensorTypes.None
+        };
+
+        [TestMethod]
+        public void RequiresTemperatureConversion_VoltageDc_False()
+        {
+            // The READ? value is broadcast as measured: no Ohm -> degC through the master's coefficients.
+            Assert.IsFalse(Agilent34401aReadings.RequiresTemperatureConversion(VoltsDc()));
+        }
+
+        [TestMethod]
+        public void UnitsForSensor_VoltageDc_IsVolt()
+        {
+            Assert.AreEqual(HardwareBL_Settings.Units_Voltage, HardwareBL_Settings.UnitsForSensor(VoltsDc()));
+        }
+
+        [TestMethod]
+        public void DefaultUnits_AgilentFamilyInDcVoltsMode_IsVolt()
+        {
+            // What a station sends when the app has associated no sensor: the Agilent family's own Sensor.
+            var s = HardwareBL_Settings.CreateDefaultSettings();
+            s.Agilent.Sensor = VoltsDc();
+            Assert.AreEqual(HardwareBL_Settings.Units_Voltage, s.DefaultUnitsForDeviceSN("HEWLETT-PACKARD"));
+        }
+
+        [TestMethod]
+        public void ShippedPrtSettings_StillConvertedAndCelsius()
+        {
+            // VDC + FRTD, as installed: converted Ohm -> degC and labelled Celsius, unchanged by MBA-1127.
+            var prt = new SensorType { MeasureType = SensorType.MeasureTypes.VDC, SensType = SensorType.SensorTypes.FRTD };
+            Assert.IsTrue(Agilent34401aReadings.RequiresTemperatureConversion(prt));
+            Assert.AreEqual(HardwareBL_Settings.Units_Temperature, HardwareBL_Settings.UnitsForSensor(prt));
+        }
+
+        #endregion
     }
 }
