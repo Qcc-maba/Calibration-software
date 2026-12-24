@@ -110,6 +110,7 @@ BODIES      | DIFFERS    | dbo.SaveMasterSensorCorrectionsBatch                 
 BODIES      | DIFFERS    | dbo.GetAllCalibrationDevices                         | MBA-939 CertificateStatus column and MBA-1019 merged loggers in the sensor list (2026-12-23), neither deployed to PROD yet (MBA-1019 RangesJson is on PROD since 2026-12-09)
 BODIES      | DIFFERS    | dbo.AssignMeasurmentDevicesToCalibrator              | MBA-1019 accepts a merged temperature/humidity logger as the sensor (2026-12-23), not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetSensorsConfiguredByCalibrator                 | MBA-1019 returns a merged temperature/humidity logger saved as a sensor (2026-12-23), not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.ImportInstrumentPrecisionFromKyulan              | MBA-1019 a range with no old number matches its device's own number (2026-12-24), not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.GetEquipmentManagementTableData                  | MBA-1019 RangesJson column (file added to the repo), not deployed to PROD yet
 
 # ---- MBA-984 billing cycles per chamber line: on STAGE 2026-12-03, not on PROD yet ----

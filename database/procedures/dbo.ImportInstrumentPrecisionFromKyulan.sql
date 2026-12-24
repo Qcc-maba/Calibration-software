@@ -13,6 +13,9 @@
                    21-420-2 became device 21-420 with two ranges). The values go on THAT range,
                    because kyulan keeps precision per record and the two differ (1/2 vs 1/3).
                    571 devices.
+                   2026-12-24 (MBA-1019, PR #167 review): or the range has no LegacyMabaID and the
+                   number is its device's own. A meter's probe merged under its first record
+                   (21-544-1 took 21-544-2) keeps that number, so its degC range has no old number.
       2. Device  - the device dbo.fnDeviceForMabaId answers for the number, when it has no ranges
                    of its own (a number that is a range's old number was taken by rule 1).
       3. Slash   - kyulan writes 21-712-5 where this database has 21-712/5. Only when no device or
@@ -120,9 +123,12 @@ BEGIN
     SELECT 'Range', r.MeasurementDeviceRangeId, r.MeasurementDevicesId, s.MabaID, 'Range', 1,
            s.DefaultPrecision, s.HighestPrecision
     FROM #Src AS s
-    JOIN dbo.MeasurementDeviceRanges AS r ON r.LegacyMabaID = s.MabaID AND r.IsDeleted = 0
+    JOIN dbo.MeasurementDeviceRanges AS r ON r.IsDeleted = 0
     JOIN dbo.MeasurementDevices AS md ON md.ID = r.MeasurementDevicesId AND md.IsDeleted = 0
-    WHERE s.IsValid = 1;
+    WHERE s.IsValid = 1
+      AND (r.LegacyMabaID = s.MabaID
+           /* MBA-1019: the range of a device that kept its own number (see the header) */
+           OR (r.LegacyMabaID IS NULL AND md.MabaID = s.MabaID));
 
     /* A device with live ranges takes its values from them (below), never directly. */
     INSERT INTO #Match
