@@ -18,8 +18,8 @@
     MBA-1126 (2026-12-24): the connection is the one chosen on the station (dbo.LoggerLastStation.Connection),
     not MeasurementDevices.Connection: a logger that has both can be on USB on one computer and on the
     network on another, and a station dials it only when it chose the network. IP also holds COM ports on
-    some rows, and a save made off any station still writes its COM port there, so a value that is a COM
-    port is not an address and is not dialled.
+    some legacy rows (written by COM saves before MBA-1126 stopped them), so a value that is a COM port is
+    not an address and is not dialled.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetStationNetworkLoggers]
     @WorkstationName NVARCHAR(128)

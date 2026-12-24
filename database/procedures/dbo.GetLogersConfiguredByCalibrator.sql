@@ -45,8 +45,8 @@
     another, so ComServer opens the serial port only where USB was chosen. The COM port then comes from
     the station as above; for IP, CommunicationDetails is the logger's address. Columns, rows and order
     are unchanged: that join is one row at most too.
-    Review of #168, two exceptions: this station's IP choice is ignored once a save off any station has
-    written a COM port into the logger row's IP (the station then opens that port, as before); and a
+    Review of #168, two exceptions: this station's IP choice is ignored when the logger row's IP holds a
+    COM port (a legacy row: no COM save writes IP since MBA-1126; the station then opens that port); and a
     logger last set up by USB on ANOTHER station is still COM here when this station saved a port for it.
     dbo.GetLoggerStationConnections applies the same rules for the app.
 */
@@ -100,7 +100,7 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 		JOIN dbo.SensorToLoggerRelation as srl ON ltc.ID = srl.LoggerMeasurementDeviceId AND srl.IsDeleted = 0
 		LEFT JOIN dbo.LoggerLastStation as ls ON ls.LoggerMeasurementDeviceId = ltc.ID   -- one row per logger
 		CROSS APPLY (SELECT CASE
-		    -- this station's choice; but not IP once a save off any station has put a COM port in IP: the
+		    -- this station's choice; but not IP on a legacy row with a COM port in IP: the
 		    -- station then opens that port, as before, instead of neither dialling nor opening (review of #168)
 		    WHEN ls.WorkstationName = @Workstation
 		         AND NOT (ls.[Connection] = N'IP' AND LTRIM(ltc.IP) LIKE N'COM[0-9]%') THEN ls.[Connection]

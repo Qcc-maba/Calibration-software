@@ -10,8 +10,9 @@
 
     Same rules as dbo.GetLogersConfiguredByCalibrator @WorkstationName (review of #168), so the dialog
     starts where ComServer is:
-      - this station's choice, except IP once a save off any station has written a COM port into the
-        logger row's IP (no row: the app falls back to the logger row, which that save set to COM);
+      - this station's choice, except IP when the logger row's IP holds a COM port (a legacy row; no COM
+        save writes IP since MBA-1126). No row then: the app falls back to the logger row, and never
+        offers LAN without an address;
       - COM for a logger last set up by USB on ANOTHER station, when this station saved a port for it.
 
     A logger missing from the result falls back, in the app, to the logger row (MeasurementDevices.Connection).

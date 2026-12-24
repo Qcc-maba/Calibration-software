@@ -234,11 +234,13 @@ INSERT @Out (Test, Expected, Actual, Result) VALUES
   IIF(@Err3 IS NULL AND @CfgA3 = N'IP ' + @Addr AND @CfgB3 = N'COM', N'PASS', N'FAIL'));
 
 /* ---------------------------------------------------------------------------------------------
-   Case 4: what a save without a station, or with another protocol, does. A COM save off any station
-   still writes its port into IP (MBA-1122 decision 2): A, on IP, must not dial "COM5". A station save
-   with a protocol that is neither COM nor IP clears the row.
+   Case 4: what a save without a station, or with another protocol, does. A COM save off any station no
+   longer writes its port into IP (MBA-1126, replacing MBA-1122 decision 2 for COM): the address stays and A,
+   on IP, still dials it. A legacy row that already holds a COM port in IP is not dialled; A opens that
+   port instead (review of #168). A station save with a protocol that is neither COM nor IP clears the row.
    --------------------------------------------------------------------------------------------- */
-DECLARE @Err4 NVARCHAR(4000), @Ls4 NVARCHAR(200), @DialA4 INT, @Rows4 INT, @CfgA4 NVARCHAR(200), @StConnA4 INT;
+DECLARE @Err4 NVARCHAR(4000), @Ls4 NVARCHAR(200), @DialA4 INT, @Rows4 INT, @CfgA4 NVARCHAR(200), @StConnA4 NVARCHAR(10),
+        @RowIp4 NVARCHAR(100), @DialA4L INT, @CfgA4L NVARCHAR(200), @StConnA4L INT;
 BEGIN TRY
     BEGIN TRAN;
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
@@ -248,14 +250,25 @@ BEGIN TRY
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
          @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM5',
          @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0';
+    SELECT @RowIp4 = IP FROM dbo.MeasurementDevices WHERE ID = @L;
     SELECT @Ls4 = CONCAT(WorkstationName, N' / ', [Connection]) FROM dbo.LoggerLastStation WHERE LoggerMeasurementDeviceId = @L;
     INSERT #Net EXEC dbo.GetStationNetworkLoggers @WorkstationName = @StA;
-    SELECT @DialA4 = COUNT(*) FROM #Net WHERE MabaID = @Maba; DELETE #Net;
+    SELECT @DialA4 = COUNT(*) FROM #Net WHERE MabaID = @Maba AND IP = @Addr; DELETE #Net;
     INSERT #Configured EXEC dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = @A, @WorkstationName = @StA;
     SELECT @CfgA4 = CONCAT(CommunicationProtocol, N' ', CommunicationDetails) FROM #Configured WHERE LoggerMeasurementDeviceId = @L;
     DELETE #Configured;
     INSERT #Conn EXEC dbo.GetLoggerStationConnections @WorkstationName = @StA;
-    SELECT @StConnA4 = COUNT(*) FROM #Conn WHERE LoggerMeasurementDeviceId = @L; DELETE #Conn;
+    SELECT @StConnA4 = [Connection] FROM #Conn WHERE LoggerMeasurementDeviceId = @L; DELETE #Conn;
+
+    /* a legacy row: a port written into IP before MBA-1126 */
+    UPDATE dbo.MeasurementDevices SET IP = N'COM5' WHERE ID = @L;
+    INSERT #Net EXEC dbo.GetStationNetworkLoggers @WorkstationName = @StA;
+    SELECT @DialA4L = COUNT(*) FROM #Net WHERE MabaID = @Maba; DELETE #Net;
+    INSERT #Configured EXEC dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = @A, @WorkstationName = @StA;
+    SELECT @CfgA4L = CONCAT(CommunicationProtocol, N' ', CommunicationDetails) FROM #Configured WHERE LoggerMeasurementDeviceId = @L;
+    DELETE #Configured;
+    INSERT #Conn EXEC dbo.GetLoggerStationConnections @WorkstationName = @StA;
+    SELECT @StConnA4L = COUNT(*) FROM #Conn WHERE LoggerMeasurementDeviceId = @L; DELETE #Conn;
 
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
          @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'USB', @CommunicationDetails = N'',
@@ -269,12 +282,16 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;
 END CATCH
 INSERT @Out (Test, Expected, Actual, Result) VALUES
- (N'4a COM save off any station leaves A / IP', @StA + N' / IP', COALESCE(LEFT(@Err4, 80), @Ls4),
+ (N'4a COM save off any station keeps the address in IP', @Addr, COALESCE(LEFT(@Err4, 80), @RowIp4),
+  IIF(@Err4 IS NULL AND @RowIp4 = @Addr, N'PASS', N'FAIL')),
+ (N'4b ...and leaves A / IP', @StA + N' / IP', COALESCE(LEFT(@Err4, 80), @Ls4),
   IIF(@Err4 IS NULL AND @Ls4 = @StA + N' / IP', N'PASS', N'FAIL')),
- (N'4b ...but A does not dial the COM port it wrote', N'0', CONCAT(@DialA4, N''), IIF(@Err4 IS NULL AND @DialA4 = 0, N'PASS', N'FAIL')),
- (N'4c ...A opens that port instead (review of #168)', N'COM COM5', COALESCE(LEFT(@Err4, 80), @CfgA4),
-  IIF(@Err4 IS NULL AND @CfgA4 = N'COM COM5', N'PASS', N'FAIL')),
- (N'4d ...and the app gets no LAN choice for A', N'0', CONCAT(@StConnA4, N''), IIF(@Err4 IS NULL AND @StConnA4 = 0, N'PASS', N'FAIL')),
+ (N'4c ...A still dials the address, reads IP, app gets IP', N'1 / IP ' + @Addr + N' / IP',
+  COALESCE(LEFT(@Err4, 80), CONCAT(@DialA4, N' / ', @CfgA4, N' / ', @StConnA4)),
+  IIF(@Err4 IS NULL AND @DialA4 = 1 AND @CfgA4 = N'IP ' + @Addr AND @StConnA4 = N'IP', N'PASS', N'FAIL')),
+ (N'4d legacy COM port in IP: A does not dial, opens it, no LAN', N'0 / COM COM5 / 0',
+  COALESCE(LEFT(@Err4, 80), CONCAT(@DialA4L, N' / ', @CfgA4L, N' / ', @StConnA4L)),
+  IIF(@Err4 IS NULL AND @DialA4L = 0 AND @CfgA4L = N'COM COM5' AND @StConnA4L = 0, N'PASS', N'FAIL')),
  (N'4e station save with another protocol clears the row', N'0', COALESCE(LEFT(@Err4, 80), CONCAT(@Rows4, N'')),
   IIF(@Err4 IS NULL AND @Rows4 = 0, N'PASS', N'FAIL'));
 

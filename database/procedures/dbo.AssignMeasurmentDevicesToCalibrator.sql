@@ -72,6 +72,10 @@
     protocol, and any save with no station name, are what they were. Review of #168: only a COM or IP
     default is left alone; any other value (imported 'RS-232', 'USB + LAN', NULL) takes the station's
     choice, because ComServer reads the baud rate from the digits in Connection.
+    MBA-1126, replacing MBA-1122 decision 2 for COM (Jira MBA-1126): a COM save with no station name no
+    longer writes its port into IP either, so no COM save ever overwrites a network address. Its port is
+    not kept anywhere (VCT finds serial ports itself; whether the port is needed at all is a follow-up
+    ticket). Ports already in IP (legacy rows) are still read as the fallback.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -175,8 +179,10 @@ BEGIN TRY
 		Connection = CASE WHEN @StationConnection IS NULL THEN @CommunicationProtocol
 		                  WHEN UPPER(LTRIM(RTRIM(Connection))) IN (N'COM', N'IP') THEN Connection
 		                  ELSE @StationConnection END,
-		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below */
-		IP = IIF(@IsStationComSave = 1, IP, @CommunicationDetails),
+		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below.
+		   MBA-1126: nor is any other COM save's - IP holds the logger's network address, and a USB save made off
+		   any station wiped it (only Set-NetworkLoggerIPs.sql brought it back). A COM save never writes IP. */
+		IP = IIF(UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', IP, @CommunicationDetails),
 		UpdateDate = GETDATE(),
 		UpdateUserID = @LoggedInUserId
 	WHERE ID = @LoggerMeasurementDeviceId
