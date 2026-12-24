@@ -238,7 +238,7 @@ INSERT @Out (Test, Expected, Actual, Result) VALUES
    still writes its port into IP (MBA-1122 decision 2): A, on IP, must not dial "COM5". A station save
    with a protocol that is neither COM nor IP clears the row.
    --------------------------------------------------------------------------------------------- */
-DECLARE @Err4 NVARCHAR(4000), @Ls4 NVARCHAR(200), @DialA4 INT, @Rows4 INT;
+DECLARE @Err4 NVARCHAR(4000), @Ls4 NVARCHAR(200), @DialA4 INT, @Rows4 INT, @CfgA4 NVARCHAR(200), @StConnA4 INT;
 BEGIN TRY
     BEGIN TRAN;
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
@@ -251,6 +251,11 @@ BEGIN TRY
     SELECT @Ls4 = CONCAT(WorkstationName, N' / ', [Connection]) FROM dbo.LoggerLastStation WHERE LoggerMeasurementDeviceId = @L;
     INSERT #Net EXEC dbo.GetStationNetworkLoggers @WorkstationName = @StA;
     SELECT @DialA4 = COUNT(*) FROM #Net WHERE MabaID = @Maba; DELETE #Net;
+    INSERT #Configured EXEC dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = @A, @WorkstationName = @StA;
+    SELECT @CfgA4 = CONCAT(CommunicationProtocol, N' ', CommunicationDetails) FROM #Configured WHERE LoggerMeasurementDeviceId = @L;
+    DELETE #Configured;
+    INSERT #Conn EXEC dbo.GetLoggerStationConnections @WorkstationName = @StA;
+    SELECT @StConnA4 = COUNT(*) FROM #Conn WHERE LoggerMeasurementDeviceId = @L; DELETE #Conn;
 
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
          @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'USB', @CommunicationDetails = N'',
@@ -267,8 +272,81 @@ INSERT @Out (Test, Expected, Actual, Result) VALUES
  (N'4a COM save off any station leaves A / IP', @StA + N' / IP', COALESCE(LEFT(@Err4, 80), @Ls4),
   IIF(@Err4 IS NULL AND @Ls4 = @StA + N' / IP', N'PASS', N'FAIL')),
  (N'4b ...but A does not dial the COM port it wrote', N'0', CONCAT(@DialA4, N''), IIF(@Err4 IS NULL AND @DialA4 = 0, N'PASS', N'FAIL')),
- (N'4c station save with another protocol clears the row', N'0', COALESCE(LEFT(@Err4, 80), CONCAT(@Rows4, N'')),
+ (N'4c ...A opens that port instead (review of #168)', N'COM COM5', COALESCE(LEFT(@Err4, 80), @CfgA4),
+  IIF(@Err4 IS NULL AND @CfgA4 = N'COM COM5', N'PASS', N'FAIL')),
+ (N'4d ...and the app gets no LAN choice for A', N'0', CONCAT(@StConnA4, N''), IIF(@Err4 IS NULL AND @StConnA4 = 0, N'PASS', N'FAIL')),
+ (N'4e station save with another protocol clears the row', N'0', COALESCE(LEFT(@Err4, 80), CONCAT(@Rows4, N'')),
   IIF(@Err4 IS NULL AND @Rows4 = 0, N'PASS', N'FAIL'));
+
+/* ---------------------------------------------------------------------------------------------
+   Case 6 (review of #168): USB on A, then USB on B, then back on A. The logger row's default is IP.
+   B's USB save moves the one row to B; A still opens the port it saved, and the app starts A on COM.
+   --------------------------------------------------------------------------------------------- */
+DECLARE @Err6 NVARCHAR(4000), @CfgA6 NVARCHAR(200), @CfgB6 NVARCHAR(200), @StConnA6 NVARCHAR(10), @DialA6 INT;
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'IP', @CommunicationDetails = @Addr,
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0';
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM3',
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
+         @WorkstationName = @StA;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM5',
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
+         @WorkstationName = @StB;
+
+    INSERT #Configured EXEC dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = @A, @WorkstationName = @StA;
+    SELECT @CfgA6 = CONCAT(CommunicationProtocol, N' ', CommunicationDetails, N' ', CAST(PortSavedOnStation AS INT))
+    FROM #Configured WHERE LoggerMeasurementDeviceId = @L;
+    DELETE #Configured;
+    INSERT #Configured EXEC dbo.GetLogersConfiguredByCalibrator @LoggedInUserEmail = @A, @WorkstationName = @StB;
+    SELECT @CfgB6 = CONCAT(CommunicationProtocol, N' ', CommunicationDetails) FROM #Configured WHERE LoggerMeasurementDeviceId = @L;
+    DELETE #Configured;
+    INSERT #Conn EXEC dbo.GetLoggerStationConnections @WorkstationName = @StA;
+    SELECT @StConnA6 = [Connection] FROM #Conn WHERE LoggerMeasurementDeviceId = @L; DELETE #Conn;
+    INSERT #Net EXEC dbo.GetStationNetworkLoggers @WorkstationName = @StA;
+    SELECT @DialA6 = COUNT(*) FROM #Net WHERE MabaID = @Maba; DELETE #Net;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err6 = ERROR_MESSAGE();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH
+INSERT @Out (Test, Expected, Actual, Result) VALUES
+ (N'6a USB on A then on B: A still opens its port', N'COM COM3 1', COALESCE(LEFT(@Err6, 80), @CfgA6),
+  IIF(@Err6 IS NULL AND @CfgA6 = N'COM COM3 1', N'PASS', N'FAIL')),
+ (N'6b ...B opens its own', N'COM COM5', COALESCE(LEFT(@Err6, 80), @CfgB6),
+  IIF(@Err6 IS NULL AND @CfgB6 = N'COM COM5', N'PASS', N'FAIL')),
+ (N'6c ...the app starts A on COM, and A dials nothing', N'COM / 0', CONCAT(@StConnA6, N' / ', @DialA6),
+  IIF(@Err6 IS NULL AND @StConnA6 = N'COM' AND @DialA6 = 0, N'PASS', N'FAIL'));
+
+/* ---------------------------------------------------------------------------------------------
+   Case 7 (review of #168): a logger row whose Connection is imported text ('RS-232') takes the station's
+   choice, so ComServer does not read 232 baud from it; a COM or IP default is kept (case 1a, 3a).
+   --------------------------------------------------------------------------------------------- */
+DECLARE @Err7 NVARCHAR(4000), @RowConn7 NVARCHAR(100);
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'IP', @CommunicationDetails = @Addr,
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0';
+    UPDATE dbo.MeasurementDevices SET [Connection] = N'RS-232' WHERE ID = @L;
+    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM3',
+         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
+         @WorkstationName = @StA;
+    SELECT @RowConn7 = [Connection] FROM dbo.MeasurementDevices WHERE ID = @L;
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err7 = ERROR_MESSAGE();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH
+INSERT @Out (Test, Expected, Actual, Result) VALUES
+ (N'7 RS-232 default + USB on A: the row becomes COM', N'COM', COALESCE(LEFT(@Err7, 80), @RowConn7),
+  IIF(@Err7 IS NULL AND @RowConn7 = N'COM', N'PASS', N'FAIL'));
 
 /* ---------------------------------------------------------------------------------------------
    Case 5: the file left nothing behind.

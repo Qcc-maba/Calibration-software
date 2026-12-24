@@ -69,7 +69,9 @@
     save keeps the row as COM where #166 deleted it) and leaves MeasurementDevices.Connection alone: that
     stays the default for the other stations and for a page that is not on a station. The logger row's IP
     is the logger's network address and is written only by an IP save. A station save with any other
-    protocol, and any save with no station name, are what they were.
+    protocol, and any save with no station name, are what they were. Review of #168: only a COM or IP
+    default is left alone; any other value (imported 'RS-232', 'USB + LAN', NULL) takes the station's
+    choice, because ComServer reads the baud rate from the digits in Connection.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -167,8 +169,12 @@ BEGIN TRY
 	UPDATE [dbo].[MeasurementDevices]
 	SET FlowRate = @FlowRate,
 		Interval = @Interval,
-		/* MBA-1126: a station's choice is the station's; it goes to LoggerLastStation below */
-		Connection = IIF(@StationConnection IS NOT NULL, Connection, @CommunicationProtocol),
+		/* MBA-1126: a station's choice is the station's; it goes to LoggerLastStation below. A COM or IP default
+		   is kept; anything else (imported text such as 'RS-232', which ComServer reads as 232 baud, or NULL)
+		   takes the station's choice, as every save did before. Review of #168. */
+		Connection = CASE WHEN @StationConnection IS NULL THEN @CommunicationProtocol
+		                  WHEN UPPER(LTRIM(RTRIM(Connection))) IN (N'COM', N'IP') THEN Connection
+		                  ELSE @StationConnection END,
 		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below */
 		IP = IIF(@IsStationComSave = 1, IP, @CommunicationDetails),
 		UpdateDate = GETDATE(),

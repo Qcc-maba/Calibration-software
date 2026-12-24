@@ -12,10 +12,12 @@
 
     Run before deploying the MBA-1126 versions of dbo.AssignMeasurmentDevicesToCalibrator,
     dbo.GetStationNetworkLoggers, dbo.GetLogersConfiguredByCalibrator and
-    dbo.GetLoggerStationConnections. dbo.LoggerLastStation.table.sql creates the column on a database
-    that has no table yet. Replayable.
+    dbo.GetLoggerStationConnections, and after dbo.LoggerLastStation.table.sql, which creates the table
+    (with the column) on a database that has none and does nothing otherwise. Without the table this
+    script does nothing (review of #168). Replayable.
 */
-IF COL_LENGTH('dbo.LoggerLastStation', 'Connection') IS NULL
+IF OBJECT_ID('dbo.LoggerLastStation', 'U') IS NOT NULL
+   AND COL_LENGTH('dbo.LoggerLastStation', 'Connection') IS NULL
 BEGIN
     ALTER TABLE dbo.LoggerLastStation
         ADD [Connection] NVARCHAR(10) NOT NULL
@@ -24,7 +26,8 @@ BEGIN
     ALTER TABLE dbo.LoggerLastStation DROP CONSTRAINT DF_LoggerLastStation_Connection_Backfill;
 END
 GO
-IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+IF OBJECT_ID('dbo.LoggerLastStation', 'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.check_constraints
                WHERE parent_object_id = OBJECT_ID('dbo.LoggerLastStation') AND name = 'CK_LoggerLastStation_Connection')
     ALTER TABLE dbo.LoggerLastStation
         ADD CONSTRAINT CK_LoggerLastStation_Connection CHECK ([Connection] IN (N'COM', N'IP'));
