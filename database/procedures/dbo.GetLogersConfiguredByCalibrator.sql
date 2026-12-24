@@ -38,6 +38,13 @@
     logger row's value as before (decision 1, Jira 39231). PortSavedOnStation says which one it is,
     so ComServer can prefer a logger that was actually set up on this PC. Without @WorkstationName
     nothing changes. Rows and their order are unchanged either way: the join is one row at most.
+
+    MBA-1126 (2026-12-24): with @WorkstationName, CommunicationProtocol is the connection chosen on THAT
+    station when it is the station the logger was last set up on (dbo.LoggerLastStation.Connection), else
+    the logger row's, as before. A logger that has both can be on USB on one computer and on the network on
+    another, so ComServer opens the serial port only where USB was chosen. The COM port then comes from
+    the station as above; for IP, CommunicationDetails is the logger's address. Columns, rows and order
+    are unchanged: that join is one row at most too.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetLogersConfiguredByCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -74,7 +81,7 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 		       ltc.ID as LoggerMeasurementDeviceId,
 		       ltc.FlowRate,
 			   ltc.Interval,
-			   ltc.Connection as CommunicationProtocol,
+			   cn.Connection as CommunicationProtocol,   -- MBA-1126: this station's choice, else the logger row's
 			   -- MBA-1122: a COM logger's port is this station's, when it saved one
 			   IIF(sp.COMAddress IS NOT NULL, sp.COMAddress, ltc.IP) AS CommunicationDetails,
 			   CAST(IIF(sp.COMAddress IS NOT NULL, 1, 0) AS BIT) AS PortSavedOnStation,
@@ -87,9 +94,12 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 		FROM dbo.MeasurementDevices as ltc
 		JOIN dbo.MeasurementDevicesMainClasses as mc ON ltc.MainClassId = mc.Id
 		JOIN dbo.SensorToLoggerRelation as srl ON ltc.ID = srl.LoggerMeasurementDeviceId AND srl.IsDeleted = 0
+		LEFT JOIN dbo.LoggerLastStation as ls ON ls.LoggerMeasurementDeviceId = ltc.ID
+		                                     AND ls.WorkstationName = @Workstation
+		CROSS APPLY (SELECT COALESCE(ls.[Connection], ltc.Connection) AS Connection) AS cn
 		LEFT JOIN dbo.LoggerStationComPort as sp ON sp.LoggerMeasurementDeviceId = ltc.ID
 		                                        AND sp.WorkstationName = @Workstation
-		                                        AND UPPER(LTRIM(RTRIM(ltc.Connection))) = N'COM'
+		                                        AND UPPER(LTRIM(RTRIM(cn.Connection))) = N'COM'
 		WHERE mc.NameEnglish = 'Data logger' AND ltc.IsDeleted = 0
 		  -- MBA-902: this caller's own configurations, plus the ones that predate owner tracking
 		  AND (@OnlyMine = 0
