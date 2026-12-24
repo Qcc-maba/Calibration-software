@@ -1490,16 +1490,6 @@ namespace Maba.VCT.Core.Device
         }
 
         /// <summary>
-        /// True when an identification reply names a Meatest M-142 calibrator, whose <c>*IDN?</c>
-        /// answers "MEATEST,M-142,&lt;serial&gt;,&lt;firmware&gt;".
-        /// <para>
-        /// Both halves are required. The model number alone is matched with spaces and hyphens
-        /// stripped (the instrument writes "M-142", the settings and our SN use the same spelling but
-        /// a reply could reasonably print "M 142"), and the vendor name keeps that loose model match
-        /// from claiming an unrelated instrument whose reply happens to contain those digits.
-        /// </para>
-        /// </summary>
-        /// <summary>
         /// MBA-1127: the Agilent/HP 34401A multimeter. Verified reply (21-479, 2026-07-16):
         /// "HEWLETT-PACKARD,34401A,0,10-5-2". The vendor may also read "Agilent" (accepted, never seen on a
         /// unit). Both halves are required: the generic "HEWLETT" branch below gives every other HP
@@ -1519,6 +1509,16 @@ namespace Maba.VCT.Core.Device
             return normalized.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// True when an identification reply names a Meatest M-142 calibrator, whose <c>*IDN?</c>
+        /// answers "MEATEST,M-142,&lt;serial&gt;,&lt;firmware&gt;".
+        /// <para>
+        /// Both halves are required. The model number alone is matched with spaces and hyphens
+        /// stripped (the instrument writes "M-142", the settings and our SN use the same spelling but
+        /// a reply could reasonably print "M 142"), and the vendor name keeps that loose model match
+        /// from claiming an unrelated instrument whose reply happens to contain those digits.
+        /// </para>
+        /// </summary>
         internal static bool IsMeatestM142(string identificationReply)
         {
             if (string.IsNullOrEmpty(identificationReply))
