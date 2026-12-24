@@ -43,6 +43,10 @@
     {
       "AssemblyName": "Maba.VCT.CommServer.BL.HydraDevices",
       "TypeName": "Maba.VCT.CommServer.BL.HydraDevices.BLCore.Daq9600BLCore"
+    },
+    {
+      "AssemblyName": "Maba.VCT.CommServer.BL.HydraDevices",
+      "TypeName": "Maba.VCT.CommServer.BL.HydraDevices.BLCore.Agilent34401aBLCore"
     }
   ],
   "IP2Scan": [

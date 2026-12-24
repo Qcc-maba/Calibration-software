@@ -25,8 +25,10 @@ The worked example is the DAQ-9600: PR #76 (identification, BL, settings, instal
   `IsMeatestM142`, `IsKeysight1000XSeries`. `InternalsVisibleTo` lets the tests call it.
 - **Its branch in `handlePacket` goes above every vendor-wide branch.** `res.Contains("FLUKE")`,
   `"HEWLETT"`, `"TAU"`, `"TTI"` and `"Instek"` are case-sensitive, greedy, and cut the SN with a fixed
-  `Substring` (11 characters for `FLUKE`, 15 for `HEWLETT`) - below them, the HP 53181A counter would
-  be claimed by the 34401A multimeter's BL and driven with `CONF:VOLT:DC`. The generic `"Instek"`
+  `Substring` (11 characters for `FLUKE`, 15 for `HEWLETT`), so every HP instrument below them gets the
+  same SN `HEWLETT-PACKARD`. That is why the 53181A (`53181A`) and the 34401A (`IsHp34401a`, `34401A`)
+  have their own branches above it, and why no BL core may claim a vendor-wide token: until MBA-1127
+  the 34401A's core claimed `HEWLETT` and so took every other HP instrument. The generic `"Instek"`
   branch hands the instrument to `InstekBLCore`, a BL that was never
   finished and whose `READ?` never returns. The **last** branch is the Datron 9100, and it claims any
   reply that merely contains `9100` - a serial or firmware number will do. Never add a branch after it.

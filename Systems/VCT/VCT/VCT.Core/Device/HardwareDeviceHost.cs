@@ -1490,6 +1490,26 @@ namespace Maba.VCT.Core.Device
         }
 
         /// <summary>
+        /// MBA-1127: the Agilent/HP 34401A multimeter. Verified reply (21-479, 2026-07-16):
+        /// "HEWLETT-PACKARD,34401A,0,10-5-2". The vendor may also read "Agilent" (accepted, never seen on a
+        /// unit). Both halves are required: the generic "HEWLETT" branch below gives every other HP
+        /// instrument (34970A, 3458A, ...) the SN "HEWLETT-PACKARD", which no BL core claims, so an unknown
+        /// HP instrument is no longer driven with multimeter commands.
+        /// </summary>
+        internal static bool IsHp34401a(string identificationReply)
+        {
+            if (string.IsNullOrEmpty(identificationReply))
+                return false;
+
+            if (identificationReply.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) < 0 &&
+                identificationReply.IndexOf("AGILENT", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            var normalized = identificationReply.Replace(" ", "").Replace("-", "").Replace("_", "");
+            return normalized.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
         /// True when an identification reply names a Meatest M-142 calibrator, whose <c>*IDN?</c>
         /// answers "MEATEST,M-142,&lt;serial&gt;,&lt;firmware&gt;".
         /// <para>
@@ -1588,11 +1608,16 @@ namespace Maba.VCT.Core.Device
                     // HP 53181A counter. Verified live 2026-09-02: *IDN? answers
                     // "HEWLETT-PACKARD,53181A,0,3703".
                     // ⚠️ This branch MUST come before the "HEWLETT" one below: that branch takes the
-                    // first 15 characters, which is "HEWLETT-PACKARD" for this counter and for the
-                    // 34401A multimeter alike. Sharing an SN would let Agilent34401aBLCore (token
-                    // "HEWLETT") claim the counter and drive it with multimeter commands, and would
-                    // collide in BaseBLCore's per-SN dictionary if both were on the bench.
+                    // first 15 characters, which is "HEWLETT-PACKARD" for every HP instrument.
+                    // Sharing an SN would collide in BaseBLCore's per-SN dictionary.
                     SN = "53181A";
+                }
+                else if (IsHp34401a(res))
+                {
+                    // MBA-1127: the multimeter is claimed by its model (Agilent34401aBLCore token "34401A"),
+                    // so any other HP instrument falls to the branch below and is claimed by nothing.
+                    // Must stay above "HEWLETT". One SN for every 34401A (one unit per station, MBA-1127 gap 3).
+                    SN = "34401A";
                 }
                 else if (res.Contains("HEWLETT"))
                 {

@@ -7,10 +7,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.BLCore
     /// BL core for the HP 53181A frequency counter, reached over GPIB.
     /// <para>
     /// Claimed by the MODEL token, not the vendor: the counter answers
-    /// "HEWLETT-PACKARD,53181A,0,3703" and the 34401A multimeter answers "HEWLETT-PACKARD,34401A,...",
-    /// so <see cref="Agilent34401aBLCore"/>'s "HEWLETT" token would otherwise claim this instrument
-    /// and drive it with multimeter commands. <c>HardwareDeviceHost.handlePacket</c> gives this model
-    /// the SN "53181A" specifically so the two cannot be confused.
+    /// "HEWLETT-PACKARD,53181A,0,3703", the same vendor as the 34401A multimeter and every other HP
+    /// instrument. <c>HardwareDeviceHost.handlePacket</c> gives this model the SN "53181A" (and the 34401A
+    /// "34401A", MBA-1127) so no two HP instruments share an SN.
     /// </para>
     /// See docs/devices/electronics/HP-53181A/protocol.md.
     /// </summary>
