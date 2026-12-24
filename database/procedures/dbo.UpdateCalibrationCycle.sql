@@ -51,10 +51,12 @@ CREATE OR ALTER PROCEDURE dbo.UpdateCalibrationCycle
     @CalibrationCycleStartDate    DATETIME2(0),
     @CalibrationCycleEndDate      DATETIME2(0),
     @CalibrationCycleStatusId     INT,
-    @CalibrationCycleName         NVARCHAR(200) = NULL,
+    /* wider than their columns (200 / 100): a parameter cuts a too-long value off silently, the column write refuses
+       it (2628) - as the app's inline UPDATE did (review of #165) */
+    @CalibrationCycleName         NVARCHAR(4000) = NULL,
     @UnitId                       INT           = NULL,
     @TestedValue                  DECIMAL(18,6) = NULL,
-    @SpecificationReferenceIds    NVARCHAR(100) = NULL,
+    @SpecificationReferenceIds    NVARCHAR(4000) = NULL,
     @CalibrationCycleNameStatusId INT           = NULL
 AS
 BEGIN

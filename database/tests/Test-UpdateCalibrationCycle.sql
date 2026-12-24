@@ -8,7 +8,7 @@
          the old row is soft-deleted under a fresh id; points, remarks and markers follow
       3  new start onto a soft-deleted row: the row is revived and overwritten from the moving cycle
          (settings, creator, date), and markers left live on it are retired
-      4  a live cycle at the new start: 51041, nothing written
+      4  a live cycle at the new start: 51041
       5  no live cycle at the original start: 51040
       6  report being updated (Open revision): an unchanged re-save passes; a change or a move: 55001
       7  one result row: the Move* procedures called inside return none (@ReturnResult = 0)
@@ -51,6 +51,9 @@ SELECT
     OtherStatusId = (SELECT TOP (1) StatusId FROM dbo.Statuses ORDER BY StatusId DESC),
     UnitId        = (SELECT TOP (1) MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits ORDER BY MeasurementDeviceUnitId),
     OtherUnitId   = (SELECT TOP (1) MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits ORDER BY MeasurementDeviceUnitId DESC),
+    /* a third status and unit, so a revive is seen to write the values passed - not the source's, not the deleted row's */
+    ThirdStatusId = (SELECT StatusId FROM dbo.Statuses ORDER BY StatusId OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY),
+    ThirdUnitId   = (SELECT MeasurementDeviceUnitId FROM dbo.MeasurementDeviceUnits ORDER BY MeasurementDeviceUnitId OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY),
     OrderDetailId = CAST(NULL AS INT),
     T1            = CAST('2099-02-01T10:00:00' AS DATETIME2(0)),
     T2            = CAST('2099-02-01T11:00:00' AS DATETIME2(0))
@@ -130,9 +133,10 @@ DECLARE @Compare NVARCHAR(MAX) = CONCAT(
 DECLARE @CompareParams NVARCHAR(200) = N'@Line INT, @From DATETIME2(0), @To DATETIME2(0), @Differs NVARCHAR(MAX) OUTPUT';
 
 DECLARE @UserEmail NVARCHAR(255), @UserId INT, @OtherUserId INT, @Line INT, @OrderDetailId INT,
-        @StatusId INT, @UnitId INT, @T1 DATETIME2(0), @T2 DATETIME2(0);
+        @StatusId INT, @UnitId INT, @OtherStatusId INT, @OtherUnitId INT, @ThirdStatusId INT, @ThirdUnitId INT, @T1 DATETIME2(0), @T2 DATETIME2(0);
 SELECT @UserEmail = UserEmail, @UserId = UserId, @OtherUserId = OtherUserId, @Line = Line,
-       @OrderDetailId = OrderDetailId, @StatusId = StatusId, @UnitId = UnitId, @T1 = T1, @T2 = T2
+       @OrderDetailId = OrderDetailId, @StatusId = StatusId, @UnitId = UnitId, @OtherStatusId = OtherStatusId, @OtherUnitId = OtherUnitId,
+       @ThirdStatusId = ThirdStatusId, @ThirdUnitId = ThirdUnitId, @T1 = T1, @T2 = T2
 FROM #Ctx;
 
 DECLARE @Err NVARCHAR(4000), @ErrNo INT, @Uid UNIQUEIDENTIFIER, @Differs NVARCHAR(MAX), @Detail NVARCHAR(1000),
@@ -143,6 +147,7 @@ INSERT INTO #Results
 SELECT N'0 user, other user, line, status and unit found',
        IIF(@UserEmail IS NOT NULL AND @OtherUserId IS NOT NULL AND @Line IS NOT NULL AND @OrderDetailId IS NOT NULL
            AND @StatusId IS NOT NULL AND @UnitId IS NOT NULL
+           AND @ThirdStatusId NOT IN (@StatusId, @OtherStatusId) AND @ThirdUnitId NOT IN (@UnitId, @OtherUnitId)
            AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationCycles WHERE OrderDetailsItemId = @Line
                            AND CalibrationCycleStartDate >= '2099-01-01'), N'PASS', N'FAIL'),
        CONCAT(N'line ', @Line, N', user ', @UserId, N', creator ', @OtherUserId);
@@ -207,7 +212,7 @@ BEGIN TRY
     INSERT INTO #R
     EXEC dbo.UpdateCalibrationCycle @LoggedInUserEmail = @UserEmail, @OrderDetailsItemId = @Line,
          @OriginalStartDate = @T1, @CalibrationCycleStartDate = @T2, @CalibrationCycleEndDate = '2099-02-01T11:30:00',
-         @CalibrationCycleStatusId = @StatusId, @CalibrationCycleName = N'MBA-1011 moved', @UnitId = @UnitId,
+         @CalibrationCycleStatusId = @OtherStatusId, @CalibrationCycleName = N'MBA-1011 moved', @UnitId = @OtherUnitId,
          @TestedValue = 30, @SpecificationReferenceIds = N'1,2', @CalibrationCycleNameStatusId = @StatusId;
     SET @Differs = N'(rows not found)';
     EXEC sys.sp_executesql @Compare, @CompareParams, @Line = @Line, @From = @T1, @To = @T2, @Differs = @Differs OUTPUT;
@@ -215,7 +220,7 @@ BEGIN TRY
                              AND MovedPoints = 1 AND MovedRemarks = 1 AND MovedMarkers = 1)
                      AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles
                                  WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2 AND IsDeleted = 0
-                                   AND CycleUid = @Uid AND CalibrationCycleEndDate = '2099-02-01T11:30:00'
+                                   AND CycleUid = @Uid AND CalibrationCycleStatusId = @OtherStatusId AND UnitId = @OtherUnitId AND CalibrationCycleEndDate = '2099-02-01T11:30:00'
                                    AND CalibrationCycleName = N'MBA-1011 moved' AND TestedValue = 30
                                    AND SpecificationReferenceIds = N'1,2' AND CalibrationCycleNameStatusId = @StatusId
                                    AND UpdateUserID = @UserId AND UpdatedDate >= DATEADD(MINUTE, -1, GETDATE()))
@@ -260,8 +265,8 @@ BEGIN TRY
     DELETE #R;
     INSERT INTO #R
     EXEC dbo.UpdateCalibrationCycle @LoggedInUserEmail = @UserEmail, @OrderDetailsItemId = @Line,
-         @OriginalStartDate = @T1, @CalibrationCycleStartDate = @T2, @CalibrationCycleEndDate = '2099-02-01T11:30:00',
-         @CalibrationCycleStatusId = @StatusId, @CalibrationCycleName = N'MBA-1011 revived', @UnitId = @UnitId,
+         @OriginalStartDate = @T1, @CalibrationCycleStartDate = @T2, @CalibrationCycleEndDate = '2099-02-01T11:40:00',
+         @CalibrationCycleStatusId = @ThirdStatusId, @CalibrationCycleName = N'MBA-1011 revived', @UnitId = @ThirdUnitId,
          @TestedValue = 31, @SpecificationReferenceIds = NULL, @CalibrationCycleNameStatusId = NULL;
     SET @Differs = N'(rows not found)';
     EXEC sys.sp_executesql @Compare, @CompareParams, @Line = @Line, @From = @T1, @To = @T2, @Differs = @Differs OUTPUT;
@@ -269,7 +274,8 @@ BEGIN TRY
                              AND MovedPoints = 1 AND MovedRemarks = 1 AND MovedMarkers = 1)
                      AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles
                                  WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2 AND IsDeleted = 0
-                                   AND CycleUid = @Uid AND CalibrationCycleName = N'MBA-1011 revived' AND TestedValue = 31
+                                   AND CycleUid = @Uid AND CalibrationCycleEndDate = '2099-02-01T11:40:00'
+                                   AND CalibrationCycleStatusId = @ThirdStatusId AND UnitId = @ThirdUnitId AND CalibrationCycleName = N'MBA-1011 revived' AND TestedValue = 31
                                    AND SpecificationReferenceIds IS NULL AND CalibrationCycleNameStatusId IS NULL)
                      AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles
                                  WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1 AND IsDeleted = 1
@@ -294,7 +300,7 @@ BEGIN CATCH
     INSERT INTO #Results SELECT N'3 revive', N'FAIL', CONCAT(ERROR_NUMBER(), N' ', ERROR_MESSAGE());
 END CATCH;
 
-/* 4. A live cycle at the new start: 51041, nothing moved */
+/* 4. A live cycle at the new start: 51041 (the refusal only: the rollback leaves nothing to compare) */
 SELECT @ErrNo = NULL, @Err = N'(no error)';
 BEGIN TRY
     BEGIN TRANSACTION;

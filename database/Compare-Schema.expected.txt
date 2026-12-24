@@ -252,10 +252,15 @@ CONSTRAINTS | STAGE only | * dbo.CalibrationReportRevision[ .]*                |
 # Read-only procedure called by app PR #319. PROD: deploy it before app stg -> main. Delete this line in that change.
 ROUTINES    | STAGE only | dbo.CompensateMasterReadings                        | MBA-1118 (CS PR #154), on STAGE 2026-12-22, not deployed to PROD yet
 
-# ---- MBA-1011 cycle update in one procedure: on STAGE (date in the PR), PROD not yet ----
-# PROD order: dbo.MoveCalibrationCycleRemarks, dbo.MoveCalibrationCycleMarkers (both gain @Moved OUTPUT / @ReturnResult),
-# dbo.UpdateCalibrationCycle, then tests/Test-UpdateCalibrationCycle.sql - all before app's updateCalibrationCycle EXEC reaches
-# main. MoveCalibrationCycleMarkers and ThrowIfReportResultsLocked (comment only) are also covered by the MBA-1030 lines above.
-# Delete this block in the change that deploys it to PROD.
-ROUTINES    | STAGE only | dbo.UpdateCalibrationCycle                          | MBA-1011, on STAGE, not deployed to PROD yet
-BODIES      | DIFFERS    | dbo.MoveCalibrationCycleRemarks                     | MBA-1011 (@Moved OUTPUT, @ReturnResult, TOP (1) user), on STAGE, not deployed to PROD yet
+# ---- MBA-1011 cycle update in one procedure: deployed to STAGE when CS PR #165 merges (before app PR #329), PROD not yet ----
+# PROD order: AFTER the MBA-1030 part 2 block above (UpdateCalibrationCycle reads dbo.CalibrationReportRevision and calls
+# dbo.ThrowIfReportResultsLocked; missing, it still compiles and every cycle save fails at run time) and with the MBA-1012
+# CycleUid column on PROD (it has no entry here - check before deploying). Then dbo.MoveCalibrationCycleRemarks,
+# dbo.MoveCalibrationCycleMarkers (both gain @Moved OUTPUT / @ReturnResult), dbo.UpdateCalibrationCycle and
+# tests/Test-UpdateCalibrationCycle.sql - all before app's updateCalibrationCycle EXEC reaches main.
+# ThrowIfReportResultsLocked (comment only) is covered by the MBA-1030 lines above. Delete this block in the change that
+# deploys it to PROD.
+ROUTINES    | STAGE only | dbo.UpdateCalibrationCycle                          | MBA-1011 (CS PR #165), STAGE at merge, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.MoveCalibrationCycleRemarks                     | MBA-1011 (@Moved OUTPUT, @ReturnResult, TOP (1) user), STAGE at merge, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleRemarks                     | MBA-1011 new @Moved OUTPUT + @ReturnResult, STAGE at merge, not deployed to PROD yet
+ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleMarkers                     | MBA-1011 new @Moved OUTPUT + @ReturnResult, STAGE at merge, not deployed to PROD yet

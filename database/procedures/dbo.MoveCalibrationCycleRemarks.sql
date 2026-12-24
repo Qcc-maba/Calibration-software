@@ -1,3 +1,10 @@
+/* QUOTED_IDENTIFIER / ANSI_NULLS ON, whatever client deploys this (sqlcmd defaults QUOTED_IDENTIFIER to OFF):
+   dbo.CalibrationRemarks has a filtered index (IX_CalibrationRemarks_Item) whose key the UPDATE below changes, and
+   a procedure keeps the settings it was created with - OFF fails every move with remarks (1934), and since MBA-1011
+   rolls back the whole dbo.UpdateCalibrationCycle (review of #165). */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 /*
     dbo.MoveCalibrationCycleRemarks                                                        MBA-848
     ---------------------------------------------------------------------------------------------
