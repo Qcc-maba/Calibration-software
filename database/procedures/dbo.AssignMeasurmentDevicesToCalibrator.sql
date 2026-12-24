@@ -61,6 +61,21 @@
     Jira 39310). A network ('IP') save made on a named station records that station in
     dbo.LoggerLastStation, one row per logger; any other save on a named station clears the row (review of
     #166). A save with no station name leaves it as it was. Read by dbo.GetStationNetworkLoggers.
+
+    MBA-1126 (2026-12-24): USB or network per computer, for a logger that has both (Nofar, Jira MBA-1071
+    comment 39310, point 2). MeasurementDevices.Connection was overwritten by every save, so choosing USB
+    on one computer made the logger a USB logger everywhere and no station dialled it. A COM or IP save on
+    a named station now records the choice in dbo.LoggerLastStation.Connection with the station (a USB
+    save keeps the row as COM where #166 deleted it) and leaves MeasurementDevices.Connection alone: that
+    stays the default for the other stations and for a page that is not on a station. The logger row's IP
+    is the logger's network address and is written only by an IP save. A station save with any other
+    protocol, and any save with no station name, are what they were. Review of #168: only a COM or IP
+    default is left alone; any other value (imported 'RS-232', 'USB + LAN', NULL) takes the station's
+    choice, because ComServer reads the baud rate from the digits in Connection.
+    MBA-1126, replacing MBA-1122 decision 2 for COM (Jira MBA-1126): a COM save with no station name no
+    longer writes its port into IP either, so no COM save ever overwrites a network address. Its port is
+    not kept anywhere (VCT finds serial ports itself; whether the port is needed at all is a follow-up
+    ticket). Ports already in IP (legacy rows) are still read as the fallback.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -125,6 +140,10 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 DECLARE @ComPort NVARCHAR(100) = UPPER(LTRIM(RTRIM(@CommunicationDetails)))
 DECLARE @IsStationComSave BIT =
     IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', 1, 0)
+/* MBA-1126: the connection a named station chose, COM or IP; NULL for any other save */
+DECLARE @StationConnection NVARCHAR(10) =
+    IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) IN (N'COM', N'IP'),
+        UPPER(LTRIM(RTRIM(@CommunicationProtocol))), NULL)
 
 IF @IsStationComSave = 1
    AND (@ComPort IS NULL   /* review of #159: NOT (NULL LIKE ...) is unknown, not true */
@@ -154,9 +173,16 @@ BEGIN TRY
 	UPDATE [dbo].[MeasurementDevices]
 	SET FlowRate = @FlowRate,
 		Interval = @Interval,
-		Connection = @CommunicationProtocol,
-		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below */
-		IP = IIF(@IsStationComSave = 1, IP, @CommunicationDetails),
+		/* MBA-1126: a station's choice is the station's; it goes to LoggerLastStation below. A COM or IP default
+		   is kept; anything else (imported text such as 'RS-232', which ComServer reads as 232 baud, or NULL)
+		   takes the station's choice, as every save did before. Review of #168. */
+		Connection = CASE WHEN @StationConnection IS NULL THEN @CommunicationProtocol
+		                  WHEN UPPER(LTRIM(RTRIM(Connection))) IN (N'COM', N'IP') THEN Connection
+		                  ELSE @StationConnection END,
+		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below.
+		   MBA-1126: nor is any other COM save's - IP holds the logger's network address, and a USB save made off
+		   any station wiped it (only Set-NetworkLoggerIPs.sql brought it back). A COM save never writes IP. */
+		IP = IIF(UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', IP, @CommunicationDetails),
 		UpdateDate = GETDATE(),
 		UpdateUserID = @LoggedInUserId
 	WHERE ID = @LoggerMeasurementDeviceId
@@ -177,22 +203,25 @@ BEGIN TRY
 		                    AND WorkstationName = @Workstation)
 	END
 
-	/* MBA-1071: the station a network logger was set up on is the one that dials it. Review of #166: only a
-	   network save records it; any other save on a station clears it, so a later network save made off any station
-	   does not make an old station dial it. A save with no station name leaves it. */
-	IF @Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) <> N'IP'
+	/* MBA-1071: the station a logger was last set up on; only an IP row is dialled (GetStationNetworkLoggers).
+	   MBA-1126: a COM or IP save on a station records the station AND its choice, so a USB save keeps the row as
+	   COM and the station still dials nothing. A station save with any other protocol clears it. A save with no
+	   station name leaves it, so a network save made off any station does not make an old station dial it. */
+	IF @Workstation IS NOT NULL AND @StationConnection IS NULL
 		DELETE [dbo].[LoggerLastStation] WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
 
-	IF @Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'IP'
+	IF @StationConnection IS NOT NULL
 	BEGIN
 		UPDATE [dbo].[LoggerLastStation]
-		SET WorkstationName = @Workstation, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId
+		SET WorkstationName = @Workstation, [Connection] = @StationConnection,
+		    UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId
 		WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
-		  AND WorkstationName <> @Workstation
+		  AND (WorkstationName <> @Workstation
+		       OR [Connection] <> @StationConnection)
 
 		/* serialised by the logger-row UPDATE above, which every save of this logger takes first */
-		INSERT [dbo].[LoggerLastStation]([LoggerMeasurementDeviceId],[WorkstationName],[UpdateUserID])
-		SELECT @LoggerMeasurementDeviceId, @Workstation, @LoggedInUserId
+		INSERT [dbo].[LoggerLastStation]([LoggerMeasurementDeviceId],[WorkstationName],[Connection],[UpdateUserID])
+		SELECT @LoggerMeasurementDeviceId, @Workstation, @StationConnection, @LoggedInUserId
 		WHERE NOT EXISTS (SELECT 1 FROM [dbo].[LoggerLastStation]
 		                  WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId)
 	END

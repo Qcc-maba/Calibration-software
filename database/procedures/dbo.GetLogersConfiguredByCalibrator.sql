@@ -38,6 +38,17 @@
     logger row's value as before (decision 1, Jira 39231). PortSavedOnStation says which one it is,
     so ComServer can prefer a logger that was actually set up on this PC. Without @WorkstationName
     nothing changes. Rows and their order are unchanged either way: the join is one row at most.
+
+    MBA-1126 (2026-12-24): with @WorkstationName, CommunicationProtocol is the connection chosen on THAT
+    station when it is the station the logger was last set up on (dbo.LoggerLastStation.Connection), else
+    the logger row's, as before. A logger that has both can be on USB on one computer and on the network on
+    another, so ComServer opens the serial port only where USB was chosen. The COM port then comes from
+    the station as above; for IP, CommunicationDetails is the logger's address. Columns, rows and order
+    are unchanged: that join is one row at most too.
+    Review of #168, two exceptions: this station's IP choice is ignored when the logger row's IP holds a
+    COM port (a legacy row: no COM save writes IP since MBA-1126; the station then opens that port); and a
+    logger last set up by USB on ANOTHER station is still COM here when this station saved a port for it.
+    dbo.GetLoggerStationConnections applies the same rules for the app.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetLogersConfiguredByCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -74,7 +85,7 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 		       ltc.ID as LoggerMeasurementDeviceId,
 		       ltc.FlowRate,
 			   ltc.Interval,
-			   ltc.Connection as CommunicationProtocol,
+			   cn.Connection as CommunicationProtocol,   -- MBA-1126: this station's choice, else the logger row's
 			   -- MBA-1122: a COM logger's port is this station's, when it saved one
 			   IIF(sp.COMAddress IS NOT NULL, sp.COMAddress, ltc.IP) AS CommunicationDetails,
 			   CAST(IIF(sp.COMAddress IS NOT NULL, 1, 0) AS BIT) AS PortSavedOnStation,
@@ -87,9 +98,20 @@ DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
 		FROM dbo.MeasurementDevices as ltc
 		JOIN dbo.MeasurementDevicesMainClasses as mc ON ltc.MainClassId = mc.Id
 		JOIN dbo.SensorToLoggerRelation as srl ON ltc.ID = srl.LoggerMeasurementDeviceId AND srl.IsDeleted = 0
+		LEFT JOIN dbo.LoggerLastStation as ls ON ls.LoggerMeasurementDeviceId = ltc.ID   -- one row per logger
+		CROSS APPLY (SELECT CASE
+		    -- this station's choice; but not IP on a legacy row with a COM port in IP: the
+		    -- station then opens that port, as before, instead of neither dialling nor opening (review of #168)
+		    WHEN ls.WorkstationName = @Workstation
+		         AND NOT (ls.[Connection] = N'IP' AND LTRIM(ltc.IP) LIKE N'COM[0-9]%') THEN ls.[Connection]
+		    -- USB here, then USB on another station: this station still opens the port it saved (review of #168)
+		    WHEN ls.WorkstationName <> @Workstation AND ls.[Connection] = N'COM'
+		         AND EXISTS (SELECT 1 FROM dbo.LoggerStationComPort AS p
+		                     WHERE p.LoggerMeasurementDeviceId = ltc.ID AND p.WorkstationName = @Workstation) THEN N'COM'
+		    ELSE ltc.Connection END AS Connection) AS cn
 		LEFT JOIN dbo.LoggerStationComPort as sp ON sp.LoggerMeasurementDeviceId = ltc.ID
 		                                        AND sp.WorkstationName = @Workstation
-		                                        AND UPPER(LTRIM(RTRIM(ltc.Connection))) = N'COM'
+		                                        AND UPPER(LTRIM(RTRIM(cn.Connection))) = N'COM'
 		WHERE mc.NameEnglish = 'Data logger' AND ltc.IsDeleted = 0
 		  -- MBA-902: this caller's own configurations, plus the ones that predate owner tracking
 		  AND (@OnlyMine = 0

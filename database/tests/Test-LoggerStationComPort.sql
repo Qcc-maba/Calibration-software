@@ -19,7 +19,8 @@
 
     Decisions under test (Jira MBA-1122 comment 39231):
         1. a station that never saved a port for a logger gets the logger row's value;
-        2. a save with no station name is exactly what it was before.
+        2. a save with no station name is exactly what it was before - except that, since MBA-1126, a COM
+           save never writes the logger row's IP (it holds the network address).
 */
 SET NOCOUNT ON;
 SET XACT_ABORT OFF;   /* the procedures set their own; the harness must survive their THROWs */
@@ -75,13 +76,15 @@ END
 DECLARE @IpBefore NVARCHAR(100) = (SELECT IP FROM dbo.MeasurementDevices WHERE ID = @L);
 
 /* ---------------------------------------------------------------------------------------------
-   Case 1: no station name - the save writes the logger row, as before (decision 2).
+   Case 1: no station name. MBA-1126 (replaces decision 2 for COM): a COM save never writes the logger
+   row's IP, which holds the logger's network address; a legacy port already there stays and is read.
    --------------------------------------------------------------------------------------------- */
 DECLARE @Err1 NVARCHAR(4000), @Ip1 NVARCHAR(100), @Rows1 INT, @Details1 NVARCHAR(100), @OnSt1 BIT;
 BEGIN TRY
     BEGIN TRAN;
+    UPDATE dbo.MeasurementDevices SET IP = N'COM2' WHERE ID = @L;   /* a legacy port on the logger row */
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
-         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM2',
+         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM9',
          @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0';
     SELECT @Ip1 = IP FROM dbo.MeasurementDevices WHERE ID = @L;
     SELECT @Rows1 = COUNT(*) FROM dbo.LoggerStationComPort WHERE LoggerMeasurementDeviceId = @L;
@@ -95,7 +98,7 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;
 END CATCH
 INSERT @Out (Test, Expected, Actual, Result) VALUES
- (N'1a no station: port written to the logger row', N'COM2', COALESCE(LEFT(@Err1, 60), @Ip1),
+ (N'1a no station: COM save leaves the logger row IP', N'COM2', COALESCE(LEFT(@Err1, 60), @Ip1),
   IIF(@Err1 IS NULL AND @Ip1 = N'COM2', N'PASS', N'FAIL')),
  (N'1b no station: no station row', N'0', CONCAT(@Rows1, N''), IIF(@Rows1 = 0, N'PASS', N'FAIL')),
  (N'1c station that never saved reads the logger row (decision 1)', N'COM2 / 0',
@@ -110,10 +113,9 @@ DECLARE @Err2 NVARCHAR(4000), @Ip2 NVARCHAR(100), @Rows2 INT,
         @CaseRows INT;
 BEGIN TRY
     BEGIN TRAN;
-    /* the legacy value: what the logger row held before stations kept their own */
-    EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
-         @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM2',
-         @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0';
+    /* the legacy value: what the logger row held before stations kept their own (no save writes it since
+       MBA-1126, so it is set directly) */
+    UPDATE dbo.MeasurementDevices SET IP = N'COM2' WHERE ID = @L;
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
          @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM7',
          @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',

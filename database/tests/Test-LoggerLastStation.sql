@@ -186,11 +186,13 @@ INSERT @Out (Test, Expected, Actual, Result) VALUES
  (N'3b blank station name leaves A', @StA, COALESCE(LEFT(@Err3, 60), @St3), IIF(@Err3 IS NULL AND @St3 = @StA, N'PASS', N'FAIL'));
 
 /* ---------------------------------------------------------------------------------------------
-   Case 4: what the station does NOT get: a logger switched to COM on a station (review of #166: the
-   save clears the row), then made a network logger again from a page off any station; a logger with no
-   address; a logger whose relations are all deleted; and a blank station name.
+   Case 4: what the station does NOT get: a logger switched to COM on a station (MBA-1126: the save
+   keeps the row as COM, where review of #166 cleared it), then made a network logger again from a page
+   off any station; a logger with no address; a logger whose relations are all deleted; and a blank
+   station name. Test-LoggerConnectionPerStation.sql covers the USB/network choice itself.
    --------------------------------------------------------------------------------------------- */
-DECLARE @Err4 NVARCHAR(4000), @St4 NVARCHAR(128), @Com4 INT, @OffStation4 INT, @NoAddr4 INT, @NoRel4 INT, @Blank4 INT;
+DECLARE @Err4 NVARCHAR(4000), @St4 NVARCHAR(128), @Conn4 NVARCHAR(10), @Com4 INT, @OffStation4 INT, @NoAddr4 INT,
+        @NoRel4 INT, @Blank4 INT;
 BEGIN TRY
     BEGIN TRAN;
     EXEC dbo.AssignMeasurmentDevicesToCalibrator @LoggedInUserEmail = @A, @LoggerMeasurementDeviceId = @L,
@@ -201,7 +203,7 @@ BEGIN TRY
          @FlowRate = N'Slow', @Interval = 1, @CommunicationProtocol = N'COM', @CommunicationDetails = N'COM3',
          @SensorMeasurementDeviceId = @S, @UnitId = NULL, @WorkRangeUnitId = NULL, @ChannelNumbers = N'0',
          @WorkstationName = @StA;
-    SELECT @St4 = WorkstationName FROM dbo.LoggerLastStation WHERE LoggerMeasurementDeviceId = @L;
+    SELECT @St4 = WorkstationName, @Conn4 = [Connection] FROM dbo.LoggerLastStation WHERE LoggerMeasurementDeviceId = @L;
     INSERT #Net EXEC dbo.GetStationNetworkLoggers @WorkstationName = @StA;
     SELECT @Com4 = COUNT(*) FROM #Net WHERE MabaID = @Maba;
     DELETE #Net;
@@ -241,7 +243,8 @@ BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK;
 END CATCH
 INSERT @Out (Test, Expected, Actual, Result) VALUES
- (N'4a a COM save on a station clears its row', N'(none)', COALESCE(LEFT(@Err4, 60), @St4, N'(none)'), IIF(@Err4 IS NULL AND @St4 IS NULL, N'PASS', N'FAIL')),
+ (N'4a a COM save on a station keeps its row as COM', @StA + N' / COM', COALESCE(LEFT(@Err4, 60), CONCAT(@St4, N' / ', @Conn4)),
+  IIF(@Err4 IS NULL AND @St4 = @StA AND @Conn4 = N'COM', N'PASS', N'FAIL')),
  (N'4b ...and the COM logger is not dialled', N'0', CONCAT(@Com4, N''), IIF(@Err4 IS NULL AND @Com4 = 0, N'PASS', N'FAIL')),
  (N'4f IP again from off any station: old station does not dial it', N'0', CONCAT(@OffStation4, N''), IIF(@Err4 IS NULL AND @OffStation4 = 0, N'PASS', N'FAIL')),
  (N'4c no address: not dialled', N'0', CONCAT(@NoAddr4, N''), IIF(@Err4 IS NULL AND @NoAddr4 = 0, N'PASS', N'FAIL')),
