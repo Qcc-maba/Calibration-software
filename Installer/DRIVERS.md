@@ -196,9 +196,11 @@ skill (`transport-faults.md`); STEP 9's log says whether its automatic repair ra
 **Licence.** `--accept-eulas` accepts NI's licence on MABA's behalf, without anyone reading it on the
 station. **Decided 2026-12-27: that is fine, no further follow-up with NI.** The station installer is
 internal: MABA installs every station itself, on its own machines, and does not distribute it. NI's
-terms on passing software on to third parties therefore do not apply. One clause still applies:
-copies of NI-VISA / NI-488.2 beyond backup need NI's written OK. If the installer is ever given to
-anyone outside MABA, look at this again.
+terms on passing software on to third parties therefore do not apply. One clause may still apply:
+NI's licence says copies of NI-VISA / NI-488.2 beyond backup need NI's written OK, and installing them
+on several stations could count as copies. That was weighed on 2026-12-27 and **accepted as a known
+risk, without asking NI**. If the installer is ever given to anyone outside MABA, or NI raises it,
+look at this again.
 
 ### Still open
 
