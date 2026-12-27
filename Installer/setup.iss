@@ -911,14 +911,20 @@ end;
 
 { Runs one NI online installer and records the outcome. Never fails the station install: whatever
   happens, the result is a log line, and the presence check afterwards - not NI's exit code, whose
-  meanings are not documented here - decides whether it worked. Returns whether the driver's DLL is
-  there afterwards; for GPIB, InstallNeededDrivers then checks the adapter is bound.
+  meanings are not documented here - decides whether it worked.
+  DllProves: the driver's DLL was missing before, so finding it afterwards proves the run worked; the
+  result is then whether it is there. Without DllProves (the DLL was there already) the result is only
+  whether the installer ran, and the caller must check the device itself.
+  A run that did not start is always a failure. For GPIB, InstallNeededDrivers then checks the
+  adapter is bound.
   Shown, not hidden: with --quiet NI shows nothing anyway, and if NI ever drops a switch, a hidden
   window waiting for a click would hang Setup with nobody able to see why. }
-function RunNiInstaller(const Kind, DisplayName, InstallerName, Reason, Minutes: String): Boolean;
+function RunNiInstaller(const Kind, DisplayName, InstallerName, Reason, Minutes: String;
+  DllProves: Boolean): Boolean;
 var
-  DriversDir, InstallerPath: String;
+  DriversDir, InstallerPath, Manual: String;
   ResultCode: Integer;
+  Started: Boolean;
 begin
   Result := False;
   DriversDir := ExpandConstant('{app}\drivers');
@@ -929,6 +935,11 @@ begin
     Exit;
   end;
   InstallerPath := AddBackslash(DriversDir) + InstallerName;
+  if Kind = 'USBTMC' then
+    Manual := 'Run ' + InstallerPath + ' by hand as administrator, with internet, keeping 32-bit ' +
+              'support - steps in ' + AddBackslash(DriversDir) + 'README-NI-VISA.txt'
+  else
+    Manual := 'Run ' + InstallerPath + ' by hand as administrator, with internet.';
 
   WriteLog('[DRIVERS] ' + DisplayName + ': installing (' + Reason + '). Downloads from NI while it runs.');
   WriteLog('[DRIVERS] Executing: ' + InstallerPath + ' {#NiInstallerArgs}');
@@ -936,13 +947,27 @@ begin
                    ' minutes. Setup has not stopped.', -1);
   WizardForm.ProgressGauge.Style := npbstMarquee;
   try
-    if not Exec(InstallerPath, '{#NiInstallerArgs}', DriversDir, SW_SHOWNORMAL,
-                ewWaitUntilTerminated, ResultCode) then
+    Started := Exec(InstallerPath, '{#NiInstallerArgs}', DriversDir, SW_SHOWNORMAL,
+                    ewWaitUntilTerminated, ResultCode);
+    if not Started then
       WriteLog('[DRIVERS] ' + DisplayName + ' - FAILED to start: ' + SysErrorMessage(ResultCode))
     else
       WriteLog('[DRIVERS] ' + DisplayName + ' - installer finished, exit code ' + IntToStr(ResultCode));
   finally
     WizardForm.ProgressGauge.Style := npbstNormal;
+  end;
+
+  if not Started then
+  begin
+    WriteLog('[DRIVERS] ' + DisplayName + ' - NOT INSTALLED. The station itself is installed. ' + Manual);
+    Exit;
+  end;
+
+  if not DllProves then
+  begin
+    { The DLL was there before the run, so it proves nothing. The caller checks the device. }
+    Result := True;
+    Exit;
   end;
 
   Result := NiDriverPresent(Kind);
@@ -954,11 +979,10 @@ begin
   end
   else if Kind = 'USBTMC' then
     WriteLog('[DRIVERS] ' + DisplayName + ' - NOT INSTALLED: the 32-bit visa32.dll is still missing. The ' +
-             'station itself is installed. Run ' + InstallerPath + ' by hand as administrator, with ' +
-             'internet, keeping 32-bit support - steps in ' + AddBackslash(DriversDir) + 'README-NI-VISA.txt')
+             'station itself is installed. ' + Manual)
   else
     WriteLog('[DRIVERS] ' + DisplayName + ' - NOT INSTALLED: gpib-32.dll is still missing. The station ' +
-             'itself is installed. Run ' + InstallerPath + ' by hand as administrator, with internet.');
+             'itself is installed. ' + Manual);
 end;
 
 { STEP 9. A driver is installed only when it is missing and the station needs it: its hardware is
@@ -987,16 +1011,18 @@ begin
     WriteLog('[DRIVERS] NI-488.2: present - not installed again')
   else if HasGpib then
     GpibInstalledNow := RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir),
-                                       'an NI GPIB adapter is connected', '15')
+                                       'an NI GPIB adapter is connected', '15', True)
   else if WizardIsTaskSelected('installgpib') then
-    GpibInstalledNow := RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir), 'chosen in Setup', '15')
+    GpibInstalledNow := RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir), 'chosen in Setup', '15', True)
   else
     WriteLog('[DRIVERS] NI-488.2: missing, not installed - no NI GPIB adapter connected and the option was not chosen');
 
   { NI-488.2 installed while the adapter is plugged in often never binds to it: Device Manager shows
     it healthy, yet GPIB is dead (transport-faults.md). So with an adapter connected, its binding is
-    checked - and repaired from NI's staged INF - whether NI-488.2 came now or with an earlier
-    install. The same run lists the USBTMC devices again, which NI-488.2 may have just bound. }
+    checked - and repaired from NI's staged INF. That covers NI-488.2 installed now, and an earlier
+    install only while the 32-bit VISA is still missing: with both DLLs present STEP 9 exits at the
+    top. By hand, from an elevated prompt: assets\Find-DriverHardware.ps1 -RepairGpib -OutFile <file>.
+    The same run lists the USBTMC devices again, which NI-488.2 may have just bound. }
   if (HasGpib and GpibDriverInstalled) or (GpibInstalledNow and HasUsbTmc) then
   begin
     SetInstallStatus('Checking the GPIB adapter has its driver...', -1);
@@ -1013,22 +1039,37 @@ begin
     WriteLog('[DRIVERS] NI-VISA: 32-bit VISA present - not installed again')
   else if HasUsbTmc and UsbTmcUnbound and VisaRuntime32Installed then
   begin
-    { visa32.dll can come from NI-488.2 or Keysight IO Libraries without the USBTMC kernel driver. }
+    { visa32.dll can come from NI-488.2 or Keysight IO Libraries without the USBTMC kernel driver.
+      It was there before, so it proves nothing here: the instrument itself is listed again. }
     if RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir),
-                      'a USBTMC instrument has no driver although visa32.dll is present', '30') then
-      WriteLog('[DRIVERS] NI-VISA: after the reboot, Device Manager must show the instrument as ' +
-               '"USB Test and Measurement Device (IVI)" with no yellow mark');
+                      'a USBTMC instrument has no driver although visa32.dll is present', '30', False) then
+    begin
+      SetInstallStatus('Checking the USB instrument has its driver...', -1);
+      DetectDriverHardware('', HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound);
+      { A run that started may still need the reboot to bind the driver. }
+      DriverRestartNeeded := True;
+      if HasUsbTmc and not UsbTmcUnbound then
+        WriteLog('[DRIVERS] NI-VISA: OK - the USBTMC instrument now has its driver bound')
+      else
+        WriteLog('[DRIVERS] NI-VISA: NOT CONFIRMED - the USBTMC instrument still has no driver. Reboot, ' +
+                 'then Device Manager must show it as "USB Test and Measurement Device (IVI)" with no ' +
+                 'yellow mark. If not: run ' + AddBackslash(DriversDir) + BundledVisaInstaller(DriversDir) +
+                 ' by hand as administrator, with internet - steps in ' + AddBackslash(DriversDir) +
+                 'README-NI-VISA.txt');
+    end;
   end
   else if HasUsbTmc then
-    RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'a USBTMC instrument is connected', '30')
+    RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'a USBTMC instrument is connected', '30', True)
   else if WizardIsTaskSelected('installvisa') then
-    RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'chosen in Setup', '30')
+    RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'chosen in Setup', '30', True)
   else
     WriteLog('[DRIVERS] NI-VISA: missing, not installed - no USBTMC instrument connected and the option was not chosen');
 
   { The final word, in the same form as the lines written before the step. }
   WriteLog(GpibStatusLine(DriversDir));
   WriteLog(VisaStatusLine(DriversDir));
+  if HasUsbTmc and UsbTmcUnbound then
+    WriteLog('USBTMC: but a USB instrument still has no driver - it will not work until it has one (see the [DRIVERS] lines above)');
   if DriverRestartNeeded and WizardSilent then
     WriteLog('[DRIVERS] Silent install: not rebooting. Reboot the station before the first measurement.');
 end;
@@ -1303,8 +1344,9 @@ begin
       and by then the station itself is complete. Best effort, like STEP 8. }
     InstallNeededDrivers;
     if DriverRestartNeeded and not WizardSilent then
-      SuppressibleMsgBox('An NI instrument driver was installed. Restart Windows before the first ' +
-        'measurement, or the instrument may not be found.', mbInformation, MB_OK, IDOK);
+      SuppressibleMsgBox('Setup installed an NI instrument driver. Restart Windows before the first ' +
+        'measurement, or the instrument may not be found. install.log says whether it worked.',
+        mbInformation, MB_OK, IDOK);
 
     SetInstallStatus('Installation complete.', 100);
 

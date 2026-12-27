@@ -123,8 +123,12 @@ nothing in this step can fail the install.
    - **The GPIB adapter's binding.** NI-488.2 installed while the adapter is plugged in often never
      binds to it. Device Manager shows it healthy (code 0), but it has no service, `ni488k` stays
      stopped and GPIB is dead (`transport-faults.md` in the `bringing-up-an-instrument` skill).
-     So whenever an adapter is connected and NI-488.2 is present (installed now or earlier), STEP 9
-     runs the script again with `-RepairGpib`. For an adapter with no service, it finds NI's staged
+     So whenever an adapter is connected and NI-488.2 is present, STEP 9 runs the script again with
+     `-RepairGpib`. That covers NI-488.2 installed in this run. An adapter left unbound by an earlier
+     install is covered only while the 32-bit VISA is still missing: NI-488.2 brings `visa32.dll`,
+     so on a later Setup run both DLLs are usually present and STEP 9 stops at step 1, before the
+     repair. Then run it by hand, from an elevated prompt:
+     `{app}\assets\Find-DriverHardware.ps1 -RepairGpib -OutFile <file>`, and read `<file>`. For an adapter with no service, it finds NI's staged
      `ni488.inf` in the driver store (the `oemNN.inf` under
      `HKLM\SYSTEM\DriverDatabase\DriverInfFiles`), runs `pnputil /add-driver <it> /install` and
      `pnputil /scan-devices`, then lists the devices again. `NI-488.2: OK` is logged only when the
@@ -132,15 +136,18 @@ nothing in this step can fail the install.
    - The same second run lists the USBTMC devices again, in case NI-488.2 just bound them.
    - **A USBTMC instrument with no driver, while `visa32.dll` is present** (it can come from
      NI-488.2 or Keysight IO Libraries without the USBTMC kernel driver): NI-VISA is installed
-     anyway. When both DLLs are present at the start, the hardware check does not run, so this case
-     is not seen then.
+     anyway. The DLL proves nothing here, because it was there before, so the instrument is listed
+     again afterwards: `NI-VISA: OK` only when it now has a driver, otherwise `NOT CONFIRMED` with
+     the reboot check and the manual steps. When both DLLs are present at the start, the hardware
+     check does not run, so this case is not seen then.
 4. The installer runs from `{app}\drivers` with `--quiet --accept-eulas --prevent-reboot`
    (`NiInstallerArgs` at the top of `setup.iss`).
    - The window is shown, not hidden. With `--quiet`, NI shows nothing anyway. If a switch ever
      stops working, a hidden window waiting for a click would hang Setup where nobody can see it.
    - The progress bar turns to marquee, and the status line says how long it can take.
 5. **The outcome is decided by checking the driver again, not by NI's exit code,** whose meanings
-   are not documented here. The exit code is logged either way.
+   are not documented here. The exit code is logged either way. An installer that did not start
+   is always reported as `NOT INSTALLED`, with the file to run by hand.
    - If the driver is now present, an interactive Setup shows a message: restart Windows before the
      first measurement. It does not offer the reboot itself: Inno asks `NeedRestart` before the
      post-install steps, so STEP 9 always comes too late for it. A silent install shows nothing; the
