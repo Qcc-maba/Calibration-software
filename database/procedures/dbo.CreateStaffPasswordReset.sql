@@ -3,7 +3,7 @@
     ---------------------------------------------------------------------------------------------
     Called by the internal app's users.requestPasswordReset (the "forgot password" page) with the
     e-mail the user typed and the SHA-256 of a fresh random token. When the e-mail belongs to
-    exactly one active user, stores the digest as that user's only live reset token and returns the
+    exactly one user, and that user is active, stores the digest as that user's only live reset token and returns the
     user, so the app can mail the link. Otherwise it records the request and returns no user.
 
     The app answers the page the same way whatever this returns, so the page cannot be used to find
@@ -26,7 +26,8 @@
 
     Returns one row:
         Outcome     NVARCHAR(10)  'Issued'    the token is live; mail it
-                                  'NoAccount' no active user has this e-mail (or more than one does)
+                                  'NoAccount' no user has this e-mail, more than one does (active
+                                              or not), or the one who does is switched off
                                   'Limited'   too many requests (or no lock within @LockTimeoutMs);
                                               nothing was written
         UserId, Email, FirstName, LastName, UserRoleId, ExpiresAt   only when 'Issued'
@@ -99,16 +100,19 @@ BEGIN
         RETURN;
     END
 
-    /* Exactly one active user. dbo.Users.Email has no unique constraint; GetLoginUser would sign in
-       whichever duplicate SQL Server returned last, so a duplicated e-mail gets no reset link at all
-       (0 duplicates on the local STAGE copy, 2026-12-27). */
-    DECLARE @Matches INT, @UserId INT;
+    /* Exactly one user with this e-mail, and that user active. dbo.Users.Email has no unique
+       constraint, and GetLoginUser looks the e-mail up with no IsActive filter, so with any duplicate,
+       active or switched off, it may compare against the other row's password: a reset there would
+       answer "password changed" and still not let the user in. A duplicated e-mail therefore gets no
+       link at all (PR #171 review; 0 duplicates on the local STAGE copy 2026-12-27, and the recorded
+       PROD ones are all customers, who get no link anyway). */
+    DECLARE @Matches INT, @UserId INT, @IsActive BIT;
 
-    SELECT @Matches = COUNT(*), @UserId = MAX(ID)
+    SELECT @Matches = COUNT(*), @UserId = MAX(ID), @IsActive = CAST(MAX(CAST(IsActive AS TINYINT)) AS BIT)
     FROM dbo.Users
-    WHERE Email = @EmailKey AND IsActive = 1;
+    WHERE Email = @EmailKey;
 
-    IF @Matches <> 1
+    IF @Matches <> 1 OR @IsActive = 0
         SET @UserId = NULL;
 
     DECLARE @ExpiresAt DATETIME2(3) = IIF(@UserId IS NULL, NULL, DATEADD(MINUTE, @ValidMinutes, @Now));
@@ -125,16 +129,23 @@ BEGIN
     COMMIT TRANSACTION;
 
     /* Prune up to 1000 rows older than 7 days by the clustered key (RequestId rises with RequestedAt),
-       so a table swollen by a flood is not scanned on every request. */
-    DECLARE @KeepFrom BIGINT =
-        (SELECT TOP (1) RequestId FROM dbo.StaffPasswordResets
-         WHERE RequestedAt >= DATEADD(DAY, -7, @Now)
-         ORDER BY RequestId);
+       so a table swollen by a flood is not scanned on every request. The request is already committed,
+       so a failed prune (deadlock, lock timeout) must not turn it into an error with no mail: it is
+       ignored, and the next request prunes again (PR #171 review). */
+    BEGIN TRY
+        DECLARE @KeepFrom BIGINT =
+            (SELECT TOP (1) RequestId FROM dbo.StaffPasswordResets
+             WHERE RequestedAt >= DATEADD(DAY, -7, @Now)
+             ORDER BY RequestId);
 
-    DELETE FROM dbo.StaffPasswordResets
-    WHERE RequestId IN (SELECT TOP (1000) RequestId FROM dbo.StaffPasswordResets
-                        WHERE RequestId < ISNULL(@KeepFrom, 9223372036854775807)
-                        ORDER BY RequestId);
+        DELETE FROM dbo.StaffPasswordResets
+        WHERE RequestId IN (SELECT TOP (1000) RequestId FROM dbo.StaffPasswordResets
+                            WHERE RequestId < ISNULL(@KeepFrom, 9223372036854775807)
+                            ORDER BY RequestId);
+    END TRY
+    BEGIN CATCH
+        IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+    END CATCH;
 
     IF @UserId IS NULL
         SELECT Outcome = N'NoAccount', UserId = CAST(NULL AS INT), Email = CAST(NULL AS NVARCHAR(100)),

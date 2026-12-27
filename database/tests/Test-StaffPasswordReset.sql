@@ -5,13 +5,16 @@
     Limits as the app passes them: 3 per e-mail and 10 per IP within 3600 seconds, links valid 30
     minutes.
 
-    Run against a database where the three objects are deployed. Anything other than 'PASS' in
-    Result is a failure. Every case runs in a transaction of its own and is rolled back; the users,
+    Run against a database where the three objects are deployed. Anything other than 'PASS' or
+    'SKIP' in Result is a failure. Every case runs in a transaction of its own and is rolled back; the users,
     e-mails and IPs are made up (*.mba1130.test, 192.0.2.x documentation range).
     One batch; the last result set is the report.
 
-    Not covered here, because it needs two sessions (run by hand when the procedure changes):
-      - the same token submitted twice at once: exactly one call answers 'Reset'.
+    Not covered here, because they need two sessions (run by hand when the procedure changes):
+      - the same token submitted twice at once: exactly one call answers 'Reset';
+      - the lock timeout: while another session holds the e-mail's app lock
+        (sp_getapplock N'StaffPasswordReset:email:<e-mail>' inside an open transaction), a call with
+        @LockTimeoutMs = 500 must answer 'Limited' and add no row.
 */
 SET NOCOUNT ON;
 
@@ -102,6 +105,65 @@ BEGIN TRAN;
     INSERT @Out SELECT N'an inactive user asks', N'NoAccount', @Outcome, IIF(@Outcome = N'NoAccount', N'PASS', N'FAIL');
 ROLLBACK;
 
+/* ---- the user's e-mail changed after the link was mailed (PR #171 review) ------------------- */
+BEGIN TRAN;
+    INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0);
+    SET @NewUser = SCOPE_IDENTITY();
+
+    INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T1;
+    DELETE @C;
+    UPDATE dbo.Users SET Email = N'moved@mba1130.test' WHERE ID = @NewUser;
+    INSERT @R EXEC dbo.ResetStaffPasswordWithToken @TokenHash = @T1, @NewPassword = N'New-pass1';
+    SELECT @Outcome = Outcome FROM @R; DELETE @R;
+    SELECT @Pw = [Password] FROM dbo.Users WHERE ID = @NewUser;
+    INSERT @Out SELECT N'e-mail changed after the mail', N'Invalid, password kept', CONCAT(@Outcome, N', ', IIF(@Pw = N'Old-pass1', N'kept', N'changed')),
+                       IIF(@Outcome = N'Invalid' AND @Pw = N'Old-pass1', N'PASS', N'FAIL');
+
+    /* A change of case only is the same address. */
+    UPDATE dbo.Users SET Email = UPPER(@A) WHERE ID = @NewUser;
+    INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T2;
+    DELETE @C;
+    INSERT @R EXEC dbo.ResetStaffPasswordWithToken @TokenHash = @T2, @NewPassword = N'New-pass2';
+    SELECT @Outcome = Outcome FROM @R; DELETE @R;
+    INSERT @Out SELECT N'stored e-mail in other case', N'Reset', @Outcome, IIF(@Outcome = N'Reset', N'PASS', N'FAIL');
+ROLLBACK;
+
+/* ---- a duplicated e-mail gets no link, whether the other row is active or not --------------- */
+BEGIN TRAN;
+    INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0),
+           (N'Test', N'MBA1130 old', @A, N'Old-pass2', 0, GETDATE(), 0);
+    INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T1;
+    SELECT @Outcome = Outcome FROM @C; DELETE @C;
+    INSERT @Out SELECT N'e-mail on an active and a switched-off user', N'NoAccount', @Outcome, IIF(@Outcome = N'NoAccount', N'PASS', N'FAIL');
+
+    UPDATE dbo.Users SET IsActive = 1 WHERE Email = @A;
+    INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T2;
+    SELECT @Outcome = Outcome FROM @C; DELETE @C;
+    INSERT @Out SELECT N'e-mail on two active users', N'NoAccount', @Outcome, IIF(@Outcome = N'NoAccount', N'PASS', N'FAIL');
+ROLLBACK;
+
+/* ---- rows older than 7 days are pruned (only on a quiet table, as Test-StaffSignInThrottle) -- */
+/* The prune goes by RequestId order, so the back-dated row is only below the first recent row when
+   there is no recent row yet: run only on a table with nothing from the last 7 days. */
+DECLARE @Busy INT = (SELECT COUNT(*) FROM dbo.StaffPasswordResets WHERE RequestedAt >= DATEADD(DAY, -7, SYSUTCDATETIME()));
+DECLARE @Total INT = (SELECT COUNT(*) FROM dbo.StaffPasswordResets);
+IF @Busy = 0 AND @Total < 1000
+BEGIN
+    BEGIN TRAN;
+        INSERT dbo.StaffPasswordResets (Email, ClientIp, RequestedAt)
+        VALUES (N'old@mba1130.test', NULL, DATEADD(DAY, -8, SYSUTCDATETIME()));
+        INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = N'prune@mba1130.test', @ClientIp = NULL, @TokenHash = @Ta;
+        DELETE @C;
+        SELECT @N = COUNT(*) FROM dbo.StaffPasswordResets WHERE Email = N'old@mba1130.test';
+        INSERT @Out SELECT N'a row older than 7 days is pruned', N'0', CONCAT(@N, N''), IIF(@N = 0, N'PASS', N'FAIL');
+    ROLLBACK;
+END
+ELSE
+    INSERT @Out SELECT N'a row older than 7 days is pruned', N'a quiet table',
+                       CONCAT(@Busy, N' rows from the last 7 days, ', @Total, N' in all'), N'SKIP';
+
 /* ---- limits: 3 per e-mail, 10 per IP; a refused request is not counted --------------------- */
 BEGIN TRAN;
     SET @I = 0;
@@ -156,5 +218,17 @@ END CATCH;
 DELETE @C;
 INSERT @Out SELECT N'a limit of 0 is refused', N'error 51130', CONCAT(N'error ', ISNULL(CONVERT(NVARCHAR(10), @Err), N'none')),
                    IIF(@Err = 51130, N'PASS', N'FAIL');
+
+SET @Err = NULL;
+BEGIN TRY
+    INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = 0x0000000000000000000000000000000000000000000000000000000000000000;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_NUMBER();
+    IF @@TRANCOUNT > 0 ROLLBACK;
+END CATCH;
+DELETE @C;
+INSERT @Out SELECT N'an all-zero token digest is refused', N'error 51131', CONCAT(N'error ', ISNULL(CONVERT(NVARCHAR(10), @Err), N'none')),
+                   IIF(@Err = 51131, N'PASS', N'FAIL');
 
 SELECT Seq, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

@@ -5,6 +5,8 @@
     SHA-256 of the token from the link and the new password. Spends the token and sets the
     password in one transaction, so a link works once even when it is submitted twice at the same
     moment: the token row is read under UPDLOCK, and the second caller waits and then sees UsedAt.
+    The link only works for the address it was mailed to: once the user's e-mail changes, it is
+    refused.
 
     On success it also:
       - revokes the user's other live reset tokens;
@@ -24,7 +26,8 @@
     Returns one row:
         Outcome  NVARCHAR(10)  'Reset'     the password was changed
                                'Invalid'   no live token has this digest: unknown, already used,
-                                           revoked by a newer request, or expired
+                                           revoked by a newer request, or expired; or the user's
+                                           e-mail changed after the link was mailed
                                'Inactive'  the token is live but the user was switched off since
         Email    the user's e-mail, only when 'Reset'
 */
@@ -44,18 +47,23 @@ BEGIN
         THROW 51133, 'ResetStaffPasswordWithToken: @NewPassword is longer than dbo.Users.Password (50 characters).', 1;
 
     DECLARE @Now DATETIME2(3) = SYSUTCDATETIME();
-    DECLARE @RequestId BIGINT, @UserId INT, @ExpiresAt DATETIME2(3), @UsedAt DATETIME2(3), @RevokedAt DATETIME2(3);
+    DECLARE @RequestId BIGINT, @UserId INT, @MailedTo NVARCHAR(100), @ExpiresAt DATETIME2(3),
+            @UsedAt DATETIME2(3), @RevokedAt DATETIME2(3);
 
     BEGIN TRANSACTION;
 
-    /* Only a row that carries a user can hold a token (CK_StaffPasswordResets_Token). */
+    /* Only a row that carries a user can hold a token (CK_StaffPasswordResets_Token).
+       UPDLOCK without HOLDLOCK (PR #171 review): the row lock alone is held to the end of the
+       transaction, which is all single use needs; HOLDLOCK would lock a key range of the TokenHash
+       index and could deadlock against a new request inserting a hash into that range. */
     SELECT TOP (1)
         @RequestId = RequestId,
         @UserId    = UserId,
+        @MailedTo  = Email,
         @ExpiresAt = ExpiresAt,
         @UsedAt    = UsedAt,
         @RevokedAt = RevokedAt
-    FROM dbo.StaffPasswordResets WITH (UPDLOCK, HOLDLOCK)
+    FROM dbo.StaffPasswordResets WITH (UPDLOCK)
     WHERE TokenHash = @TokenHash AND UserId IS NOT NULL
     ORDER BY RequestId DESC;
 
@@ -76,6 +84,17 @@ BEGIN
     BEGIN
         COMMIT TRANSACTION;
         SELECT Outcome = N'Inactive', Email = CAST(NULL AS NVARCHAR(100));
+        RETURN;
+    END
+
+    /* The link was mailed to the address the user had then. If an admin has since moved the user to
+       another address (the old mailbox compromised or handed over), whoever reads the old mailbox must
+       not be able to set the password (PR #171 review). */
+    IF @MailedTo IS NULL OR @MailedTo <> LOWER(LTRIM(RTRIM(ISNULL(@Email, N''))))
+    BEGIN
+        UPDATE dbo.StaffPasswordResets SET RevokedAt = @Now WHERE RequestId = @RequestId;
+        COMMIT TRANSACTION;
+        SELECT Outcome = N'Invalid', Email = CAST(NULL AS NVARCHAR(100));
         RETURN;
     END
 
