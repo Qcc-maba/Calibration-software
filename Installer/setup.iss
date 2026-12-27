@@ -1,5 +1,5 @@
 ﻿#define AppName "Calibration Software"
-#define AppVersion "1.6.18"
+#define AppVersion "1.6.19"
 #define AppPublisher "MBA"
 #define AppURL "http://localhost:3000"
 #define ServiceName "MabaCalibrationServer"
@@ -799,7 +799,7 @@ begin
       '"' + ExpandConstant('{app}\consolehost\Settings') + '" /grant Everyone:(OI)(CI)M /T');
 
     { MBA-1012: the session journal - every logger scan and calibration event - lives in
-      C:\ProgramData\MABA\Sessions, outside {app} so that upgrades (which delete {app}\logs) and
+      C:\ProgramData\MABA\Sessions, outside the app folder so that upgrades (which delete its logs) and
       uninstall leave it alone. Default ProgramData permissions let any user create folders there,
       so a user could plant a junction or a folder they own before the service (LocalSystem) writes.
       So: drop a link found in its place, take ownership, and give the folder its own permissions -
