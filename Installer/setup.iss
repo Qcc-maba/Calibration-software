@@ -1059,7 +1059,14 @@ begin
     end;
   end
   else if HasUsbTmc then
-    RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'a USBTMC instrument is connected', '30', True)
+  begin
+    { Listed again afterwards, so the final lines describe the instrument as it is now. }
+    if RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'a USBTMC instrument is connected', '30', True) then
+    begin
+      SetInstallStatus('Checking the USB instrument has its driver...', -1);
+      DetectDriverHardware('', HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound);
+    end;
+  end
   else if WizardIsTaskSelected('installvisa') then
     RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'chosen in Setup', '30', True)
   else
@@ -1068,8 +1075,15 @@ begin
   { The final word, in the same form as the lines written before the step. }
   WriteLog(GpibStatusLine(DriversDir));
   WriteLog(VisaStatusLine(DriversDir));
+  { Tagged [DRIVERS], not USBTMC:, so the last USBTMC: line stays one README-NI-VISA.txt explains. }
   if HasUsbTmc and UsbTmcUnbound then
-    WriteLog('USBTMC: but a USB instrument still has no driver - it will not work until it has one (see the [DRIVERS] lines above)');
+  begin
+    if DriverRestartNeeded then
+      WriteLog('[DRIVERS] A USB instrument has no driver yet - reboot, then check Device Manager shows it as ' +
+               '"USB Test and Measurement Device (IVI)" with no yellow mark')
+    else
+      WriteLog('[DRIVERS] A USB instrument still has no driver - it will not work until it has one (see the lines above)');
+  end;
   if DriverRestartNeeded and WizardSilent then
     WriteLog('[DRIVERS] Silent install: not rebooting. Reboot the station before the first measurement.');
 end;

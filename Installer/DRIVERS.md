@@ -154,7 +154,12 @@ nothing in this step can fail the install.
      log says to reboot before the first measurement.
    - If it is still missing, the log names the file to run by hand. The station is installed
      regardless.
-6. It repeats the `GPIB:` and `USBTMC:` lines with the final state.
+6. After an NI-VISA run for a connected instrument, it lists the hardware again, so the last lines
+   describe the instrument as it is now.
+7. It repeats the `GPIB:` and `USBTMC:` lines with the final state. If a USB instrument still has no
+   driver, one more line follows, tagged `[DRIVERS]` so that the last `USBTMC:` line stays one that
+   `README-NI-VISA.txt` explains: "no driver yet - reboot, then check Device Manager" after a run,
+   otherwise "still has no driver".
 
 What `install.log` shows:
 
@@ -168,8 +173,13 @@ USBTMC: VISA absent - serial instruments work, USB instruments (EDU-X, SDG6052X,
 [DRIVERS] NI-VISA: installing (a USBTMC instrument is connected). Downloads from NI while it runs.
 [DRIVERS] NI-VISA - installer finished, exit code 0
 [DRIVERS] NI-VISA - installed: driver files now present. NI asks for a reboot; reboot before the first measurement.
+[DRIVERS] USBTMC|USB Test and Measurement Device (IVI)|USB\VID_2184&PID_007F\...|0|<service>
 USBTMC: 32-bit VISA present - USB instruments (EDU-X, SDG6052X, DAQ-9600) can be used
 ```
+
+If the instrument only gets its driver at the reboot, its second line still ends `|28|`, and the log
+ends with `[DRIVERS] A USB instrument has no driver yet - reboot, then check Device Manager ...`.
+Which service NI-VISA binds is not recorded yet; note it here after the first real run.
 
 A hardware line ends with the Device Manager error code (**28** means no driver) and the bound
 driver service (empty means none).
