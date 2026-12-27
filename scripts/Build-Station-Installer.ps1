@@ -282,9 +282,8 @@ foreach ($ni in @(@('NI-VISA', $visaPacked, 'ni-visa'), @('NI-488.2', $gpibPacke
         Write-Warning "$($ni[0]) online installer not bundled - put $($ni[2])_<ver>_online.exe in Installer\drivers\ to ship it."
     }
 }
-if ($visaPacked -or $gpibPacked) {
-    Write-Host 'NI LICENCE: Setup runs these with --accept-eulas. NI''s terms for that are not confirmed (Installer\DRIVERS.md) - settle it before shipping.'
-}
+# Setup runs them with --accept-eulas. Decided 2026-12-27 that this is fine: the installer is internal
+# (MABA installs every station itself), not distributed - Installer\DRIVERS.md, "Licence".
 
 # Beside the exe: what Tag-StationRelease.ps1 tags from, and what to copy to the share with it.
 $buildInfo.installer = [ordered]@{

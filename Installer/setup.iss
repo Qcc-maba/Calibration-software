@@ -47,9 +47,9 @@
 #else
   #define GpibInstallerName ""
 #endif
-; How Setup runs them. --accept-eulas accepts NI's licence on MABA's behalf, and NI's terms for that
-; are NOT confirmed yet (Installer\DRIVERS.md, "Licence"). Settle that before shipping a build that
-; can run these.
+; How Setup runs them. --accept-eulas accepts NI's licence on MABA's behalf. Decided 2026-12-27: the
+; station installer is internal - MABA installs every station itself, it is not distributed - so no
+; further licence follow-up with NI (Installer\DRIVERS.md, "Licence").
 #define NiInstallerArgs "--quiet --accept-eulas --prevent-reboot"
 
 [Setup]
@@ -258,7 +258,8 @@ Filename: "{app}\CalibrationLauncher.exe"; Description: "Launch {#AppName} now";
 [Code]
 var
   InstallLogPath: String;
-  { Set by STEP 9 when an NI driver was installed; NeedRestart offers the reboot NI asks for. }
+  { Set by STEP 9 when an NI driver was installed. Setup then tells the operator to restart Windows.
+    Not through NeedRestart: Inno asks that before ssPostInstall, so STEP 9 is always too late for it. }
   DriverRestartNeeded: Boolean;
 
 // ===== Logging =====
@@ -368,17 +369,22 @@ end;
 function GpibDriverInstalled: Boolean;
 begin
   { gpib-32.dll is the 32-bit DLL the ComServer loads, so on x64 it lives in SysWOW64 - the sys
-    constant is System32 here and will not hold it. The Wow6432Node key is checked explicitly
-    because HKLM in a 64-bit install reads the 64-bit view, and NI-488.2 registers under the
-    32-bit one.
+    constant is System32 here and will not hold it. Only the DLL counts: this decides whether STEP 9
+    installs NI-488.2, and an uninstall can leave NI's registry keys behind (GpibRegistryLeftover).
     NOTE: never write a brace-delimited constant inside a Pascal comment - its closing brace ends
     the comment, which is what broke the v1.6.3 build. }
-  Result := FileExists(ExpandConstant('{sys}\gpib-32.dll')) or
-            FileExists(ExpandConstant('{win}\SysWOW64\gpib-32.dll')) or
-            FileExists(ExpandConstant('{win}\System32\gpib-32.dll')) or
-            RegKeyExists(HKLM, 'SOFTWARE\National Instruments\NI-488.2') or
-            RegKeyExists(HKLM64, 'SOFTWARE\National Instruments\NI-488.2') or
-            RegKeyExists(HKLM, 'SOFTWARE\Wow6432Node\National Instruments\NI-488.2');
+  Result := FileExists(ExpandConstant('{win}\SysWOW64\gpib-32.dll'));
+end;
+
+{ NI-488.2 registry keys without its DLL - what an uninstall leaves. Only mentioned in the log. The
+  Wow6432Node key is checked explicitly because HKLM in a 64-bit install reads the 64-bit view, and
+  NI-488.2 registers under the 32-bit one. }
+function GpibRegistryLeftover: Boolean;
+begin
+  Result := (not GpibDriverInstalled) and
+            (RegKeyExists(HKLM, 'SOFTWARE\National Instruments\NI-488.2') or
+             RegKeyExists(HKLM64, 'SOFTWARE\National Instruments\NI-488.2') or
+             RegKeyExists(HKLM, 'SOFTWARE\Wow6432Node\National Instruments\NI-488.2'));
 end;
 
 { VISA (USBTMC). Installed by STEP 9 only when needed - see Installer\DRIVERS.md. Without it a USBTMC instrument
@@ -459,6 +465,8 @@ begin
   else
   begin
     Result := 'GPIB: NI-488.2 absent - serial instruments work, GPIB masters will not until it is installed';
+    if GpibRegistryLeftover then
+      Result := Result + ' (NI-488.2 registry keys remain, but gpib-32.dll is missing)';
     if DriversDir = '' then
       Result := Result + ' (see the GPIB line after the files are copied)'
     else if BundledGpibInstaller(DriversDir) <> '' then
@@ -479,12 +487,6 @@ end;
 function OfferGpibTask: Boolean;
 begin
   Result := (not GpibDriverInstalled) and ('{#GpibInstallerName}' <> '');
-end;
-
-function NeedRestart: Boolean;
-begin
-  { A silent install would reboot on its own if this returned True; there the log says to reboot. }
-  Result := DriverRestartNeeded and not WizardSilent;
 end;
 
 function ServiceExists: Boolean;
@@ -823,24 +825,54 @@ end;
 
 // ===== Instrument drivers (MBA-1131) =====
 
+{ Field Index (1-based) of a pipe-separated line from Find-DriverHardware.ps1, or '' if it has fewer. }
+function LineField(Line: String; Index: Integer): String;
+var
+  I, P: Integer;
+begin
+  Result := '';
+  for I := 1 to Index - 1 do
+  begin
+    P := Pos('|', Line);
+    if P = 0 then
+      Exit;
+    Line := Copy(Line, P + 1, Length(Line));
+  end;
+  P := Pos('|', Line);
+  if P = 0 then
+    Result := Line
+  else
+    Result := Copy(Line, 1, P - 1);
+end;
+
 { Runs assets\Find-DriverHardware.ps1 and reports what it found. Every line is copied into
   install.log, tagged [DRIVERS]. A failure to run it, or an ERROR line, counts as "nothing found":
-  the driver then goes in only if the operator ticked it, and the log says why. }
-procedure DetectDriverHardware(var HasUsbTmc, HasGpib: Boolean);
+  the driver then goes in only if the operator ticked it, and the log says why.
+  Params '-RepairGpib' also binds NI-488.2 to an adapter left without a driver, then lists again.
+  "Unbound" means a device of that kind has no driver service: a USBTMC instrument with code 28, or
+  an NI GPIB adapter that NI-488.2 never bound to. }
+procedure DetectDriverHardware(const Params: String;
+  var HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound: Boolean);
 var
-  OutFile, Kind: String;
+  OutFile, Kind, Step: String;
   Lines: TArrayOfString;
   I: Integer;
 begin
   HasUsbTmc := False;
+  UsbTmcUnbound := False;
   HasGpib := False;
+  GpibUnbound := False;
   OutFile := ExpandConstant('{tmp}\driver-hardware.txt');
   DeleteFile(OutFile);
 
-  RunAndLog('Look for USBTMC instruments and NI GPIB adapters',
+  if Params = '' then
+    Step := 'Look for USBTMC instruments and NI GPIB adapters'
+  else
+    Step := 'Check the NI GPIB adapter has its driver bound, and bind it if not';
+  RunAndLog(Step,
     ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-    ExpandConstant('{app}\assets\Find-DriverHardware.ps1') + '" -OutFile "' + OutFile + '"');
+    ExpandConstant('{app}\assets\Find-DriverHardware.ps1') + '" -OutFile "' + OutFile + '" ' + Params);
 
   if not LoadStringsFromFile(OutFile, Lines) then
   begin
@@ -853,11 +885,19 @@ begin
   for I := 0 to GetArrayLength(Lines) - 1 do
   begin
     WriteLog('[DRIVERS] ' + Lines[I]);
-    Kind := Copy(Lines[I], 1, Pos('|', Lines[I]) - 1);
+    Kind := LineField(Lines[I], 1);
     if Kind = 'USBTMC' then
-      HasUsbTmc := True
+    begin
+      HasUsbTmc := True;
+      if LineField(Lines[I], 5) = '' then
+        UsbTmcUnbound := True;
+    end
     else if Kind = 'GPIB' then
+    begin
       HasGpib := True;
+      if LineField(Lines[I], 5) = '' then
+        GpibUnbound := True;
+    end;
   end;
 end;
 
@@ -871,14 +911,16 @@ end;
 
 { Runs one NI online installer and records the outcome. Never fails the station install: whatever
   happens, the result is a log line, and the presence check afterwards - not NI's exit code, whose
-  meanings are not documented here - decides whether it worked.
+  meanings are not documented here - decides whether it worked. Returns whether the driver's DLL is
+  there afterwards; for GPIB, InstallNeededDrivers then checks the adapter is bound.
   Shown, not hidden: with --quiet NI shows nothing anyway, and if NI ever drops a switch, a hidden
   window waiting for a click would hang Setup with nobody able to see why. }
-procedure RunNiInstaller(const Kind, DisplayName, InstallerName, Reason, Minutes: String);
+function RunNiInstaller(const Kind, DisplayName, InstallerName, Reason, Minutes: String): Boolean;
 var
   DriversDir, InstallerPath: String;
   ResultCode: Integer;
 begin
+  Result := False;
   DriversDir := ExpandConstant('{app}\drivers');
   if InstallerName = '' then
   begin
@@ -903,9 +945,10 @@ begin
     WizardForm.ProgressGauge.Style := npbstNormal;
   end;
 
-  if NiDriverPresent(Kind) then
+  Result := NiDriverPresent(Kind);
+  if Result then
   begin
-    WriteLog('[DRIVERS] ' + DisplayName + ' - OK: driver now present. NI asks for a reboot; ' +
+    WriteLog('[DRIVERS] ' + DisplayName + ' - installed: driver files now present. NI asks for a reboot; ' +
              'reboot before the first measurement.');
     DriverRestartNeeded := True;
   end
@@ -914,18 +957,18 @@ begin
              'station itself is installed. Run ' + InstallerPath + ' by hand as administrator, with ' +
              'internet, keeping 32-bit support - steps in ' + AddBackslash(DriversDir) + 'README-NI-VISA.txt')
   else
-    WriteLog('[DRIVERS] ' + DisplayName + ' - NOT INSTALLED: the driver is still missing. The station ' +
+    WriteLog('[DRIVERS] ' + DisplayName + ' - NOT INSTALLED: gpib-32.dll is still missing. The station ' +
              'itself is installed. Run ' + InstallerPath + ' by hand as administrator, with internet.');
 end;
 
 { STEP 9. A driver is installed only when it is missing and the station needs it: its hardware is
   connected, or the operator ticked the option. A station that has both drivers skips even the
   hardware check, so a reinstall stays fast. NI-488.2 goes first because it brings the 32-bit VISA
-  with it, which can make the NI-VISA run unnecessary. }
+  with it, which can make the NI-VISA run unnecessary - so the hardware is listed again after it. }
 procedure InstallNeededDrivers;
 var
   DriversDir: String;
-  HasUsbTmc, HasGpib: Boolean;
+  HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound, GpibInstalledNow: Boolean;
 begin
   WriteLogSection('STEP 9 - Instrument drivers (NI-488.2, NI-VISA)');
   DriversDir := ExpandConstant('{app}\drivers');
@@ -937,19 +980,45 @@ begin
   end;
 
   SetInstallStatus('Looking for connected instruments...', -1);
-  DetectDriverHardware(HasUsbTmc, HasGpib);
+  DetectDriverHardware('', HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound);
 
+  GpibInstalledNow := False;
   if GpibDriverInstalled then
     WriteLog('[DRIVERS] NI-488.2: present - not installed again')
   else if HasGpib then
-    RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir), 'an NI GPIB adapter is connected', '15')
+    GpibInstalledNow := RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir),
+                                       'an NI GPIB adapter is connected', '15')
   else if WizardIsTaskSelected('installgpib') then
-    RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir), 'chosen in Setup', '15')
+    GpibInstalledNow := RunNiInstaller('GPIB', 'NI-488.2', BundledGpibInstaller(DriversDir), 'chosen in Setup', '15')
   else
     WriteLog('[DRIVERS] NI-488.2: missing, not installed - no NI GPIB adapter connected and the option was not chosen');
 
-  if VisaRuntime32Installed then
+  { NI-488.2 installed while the adapter is plugged in often never binds to it: Device Manager shows
+    it healthy, yet GPIB is dead (transport-faults.md). So with an adapter connected, its binding is
+    checked - and repaired from NI's staged INF - whether NI-488.2 came now or with an earlier
+    install. The same run lists the USBTMC devices again, which NI-488.2 may have just bound. }
+  if (HasGpib and GpibDriverInstalled) or (GpibInstalledNow and HasUsbTmc) then
+  begin
+    SetInstallStatus('Checking the GPIB adapter has its driver...', -1);
+    DetectDriverHardware('-RepairGpib', HasUsbTmc, UsbTmcUnbound, HasGpib, GpibUnbound);
+    if HasGpib and GpibUnbound then
+      WriteLog('[DRIVERS] NI-488.2: NOT WORKING - the GPIB adapter still has no driver bound. From an ' +
+               'elevated prompt: pnputil /add-driver <the oem inf whose original name is ni488.inf> /install, ' +
+               'then pnputil /scan-devices. It worked when the adapter shows as "NI GPIB-USB-HS+" and NI MAX lists GPIB0.')
+    else if HasGpib then
+      WriteLog('[DRIVERS] NI-488.2: OK - NI-488.2 present and the GPIB adapter has its driver bound');
+  end;
+
+  if VisaRuntime32Installed and not (HasUsbTmc and UsbTmcUnbound) then
     WriteLog('[DRIVERS] NI-VISA: 32-bit VISA present - not installed again')
+  else if HasUsbTmc and UsbTmcUnbound and VisaRuntime32Installed then
+  begin
+    { visa32.dll can come from NI-488.2 or Keysight IO Libraries without the USBTMC kernel driver. }
+    if RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir),
+                      'a USBTMC instrument has no driver although visa32.dll is present', '30') then
+      WriteLog('[DRIVERS] NI-VISA: after the reboot, Device Manager must show the instrument as ' +
+               '"USB Test and Measurement Device (IVI)" with no yellow mark');
+  end
   else if HasUsbTmc then
     RunNiInstaller('USBTMC', 'NI-VISA', BundledVisaInstaller(DriversDir), 'a USBTMC instrument is connected', '30')
   else if WizardIsTaskSelected('installvisa') then
@@ -1233,6 +1302,9 @@ begin
     { Step 9 (MBA-1131): last, because NI's installers are the only step that can take half an hour,
       and by then the station itself is complete. Best effort, like STEP 8. }
     InstallNeededDrivers;
+    if DriverRestartNeeded and not WizardSilent then
+      SuppressibleMsgBox('An NI instrument driver was installed. Restart Windows before the first ' +
+        'measurement, or the instrument may not be found.', mbInformation, MB_OK, IDOK);
 
     SetInstallStatus('Installation complete.', 100);
 

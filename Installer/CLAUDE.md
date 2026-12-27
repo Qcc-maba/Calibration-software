@@ -78,8 +78,10 @@ Things that cost a day each and will not be obvious:
     may carry neither. The build script warns, and `.build-info.json` records `niVisaInstaller` /
     `niGpibInstaller`. Two versions of one there fail the build; `[InstallDelete]` removes the
     previous version's.
-  - **Licence.** `--accept-eulas` is unconfirmed with NI. Details and open questions:
-    `Installer/DRIVERS.md`.
+  - **GPIB binding.** NI-488.2 installed with the adapter plugged in often never binds to it, so
+    STEP 9 checks the adapter and re-binds it from NI's staged `ni488.inf` (`-RepairGpib`).
+  - **Licence.** `--accept-eulas` is fine as decided 2026-12-27: the installer is internal (MABA
+    installs every station itself), not distributed. Details: `Installer/DRIVERS.md`.
 - **A new BL core never reaches an upgraded station through `assets\Settings\ComServerSettings.json`**
   — Setup copies it `onlyifdoesntexist`. Also add the module to
   `ComServerSettings.ModulesAddedOnUpgrade`, which adds it to a station's file on load (and saves it,
