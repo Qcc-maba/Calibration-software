@@ -1,15 +1,21 @@
 NI-VISA - install it ONLY on a station that gets a USB instrument
 =================================================================
 
+Setup installs it by itself when a USB instrument is connected during the install, or when
+"Install NI-VISA for USB instruments" was ticked. These steps are for the other cases: the
+instrument came later, or Setup's attempt failed (install.log, lines starting "[DRIVERS]").
+The same goes for ni-488.2_<version>_online.exe in this folder and a GPIB adapter.
+
 Which instruments need it
   Keysight EDU-X 1002A (scope), Siglent SDG6052X (generator), GW Instek DAQ-9600.
   Serial instruments and the loggers do NOT need it. GPIB stations that already have NI-488.2
   usually have it too (check install.log, below).
 
-Do I need it?  Open install.log in the station folder and find the line starting "USBTMC:".
+Do I need it?  Open install.log in the station folder and find the LAST line starting "USBTMC:".
   "32-bit VISA present"  -> nothing to do.
   "VISA absent"          -> install it (steps below).
   "only 64-bit VISA"     -> install it, and keep 32-bit support selected.
+  Running Setup again with the instrument plugged in also installs it.
 
 What you need
   - Administrator rights.
@@ -30,4 +36,4 @@ Steps
      The installer asks for a reboot. On the first laptop VISA already worked before rebooting,
      but reboot when convenient: files are replaced only at restart.
 
-More detail: Installer\DRIVERS.md in the Calibration-software repository (MBA-1058).
+More detail: Installer\DRIVERS.md in the Calibration-software repository (MBA-1058, MBA-1131).

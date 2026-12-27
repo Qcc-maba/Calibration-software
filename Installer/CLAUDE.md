@@ -68,12 +68,20 @@ Things that cost a day each and will not be obvious:
 - **A silent install does not start the web app.** The `[Run]` entry is `postinstall skipifsilent`,
   so `/VERYSILENT` leaves only the Windows service running. Interactive installs offer a "Launch
   now" checkbox; from v1.6.7 a Startup shortcut also brings the station up after a reboot.
-- **NI-488.2 is deliberately not bundled** — see `Installer/DRIVERS.md` and `docs/session1-decisions.md`.
-- **The NI-VISA online installer is bundled but never run** (MBA-1058). It is copied from the
-  gitignored `Installer\drivers\` to `{app}\drivers`, and `install.log` carries a `USBTMC:` line
-  saying whether the 32-bit VISA that USB instruments need is present. A build without the file is
-  legal: the build script warns, and `.build-info.json` records `niVisaInstaller: null`. More than
-  one `ni-visa_*_online.exe` there fails the build; `[InstallDelete]` removes the previous version's.
+- **NI-488.2 and NI-VISA are installed only when missing and needed** (MBA-1131; MBA-1058 before
+  it). Never run NI's installers on every station: that is what made 1.6.3–1.6.6 take 15 minutes
+  instead of 3.
+  - **When.** STEP 9 runs one only when its 32-bit driver is missing **and** either its hardware is
+    connected (`assets\Find-DriverHardware.ps1`) or the operator ticked the unticked `[Tasks]` option.
+  - **Failure.** A failure is a `[DRIVERS]` line in `install.log`, never a failed install.
+  - **The files.** NI's online installers come from the gitignored `Installer\drivers\`, so a build
+    may carry neither. The build script warns, and `.build-info.json` records `niVisaInstaller` /
+    `niGpibInstaller`. Two versions of one there fail the build; `[InstallDelete]` removes the
+    previous version's.
+  - **GPIB binding.** NI-488.2 installed with the adapter plugged in often never binds to it, so
+    STEP 9 checks the adapter and re-binds it from NI's staged `ni488.inf` (`-RepairGpib`).
+  - **Licence.** `--accept-eulas` is fine as decided 2026-12-27: the installer is internal (MABA
+    installs every station itself), not distributed. Details: `Installer/DRIVERS.md`.
 - **A new BL core never reaches an upgraded station through `assets\Settings\ComServerSettings.json`**
   — Setup copies it `onlyifdoesntexist`. Also add the module to
   `ComServerSettings.ModulesAddedOnUpgrade`, which adds it to a station's file on load (and saves it,

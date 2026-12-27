@@ -7,8 +7,11 @@ system needs on the target machine.
 
 | Driver | For | Why | Status |
 |--------|-----|-----|--------|
-| **NI-488.2** (National Instruments GPIB) | GPIB-USB-HS+ adapter → **Datron 9100** master | Without it the adapter is dead (Device-Manager **Code 28**); no GPIB device works | ⚙️ **installed separately** — deliberately not in the installer |
-| **NI-VISA, 32-bit** (USBTMC) | USB instruments: **Keysight EDU-X 1002A**, **Siglent SDG6052X**, **GW Instek DAQ-9600** | Without it the instrument sits at Device-Manager **Code 28** and the ComServer never finds it — no error, an empty graph | 📦 **shipped, not run** — copied to `{app}\drivers`, installed by hand (MBA-1058) |
+| **NI-488.2** (National Instruments GPIB) | GPIB-USB-HS+ adapter → **Datron 9100** master | Without it the adapter is dead (Device-Manager **Code 28**); no GPIB device works | 🔀 **installed only when needed** (MBA-1131) — when the build carries NI's installer |
+| **NI-VISA, 32-bit** (USBTMC) | USB instruments: **Keysight EDU-X 1002A**, **Siglent SDG6052X**, **GW Instek DAQ-9600** | Without it the instrument sits at Device-Manager **Code 28** and the ComServer never finds it — no error, an empty graph | 🔀 **installed only when needed** (MBA-1131); shipped in `{app}\drivers` since MBA-1058 |
+
+"Only when needed" is explained in [Installing NI drivers only when needed](#installing-ni-drivers-only-when-needed-mba-1131).
+Setup accepts NI's licence silently (`--accept-eulas`); why that was judged fine is under **Licence** in that section.
 
 Serial instruments (e.g. Agilent 34401A) use the in-box Windows serial stack and need no extra driver
 (a USB-serial adapter brings its own driver, e.g. Prolific).
@@ -58,108 +61,176 @@ always exits 0, so a refusal from Windows cannot stop a station from installing.
 Without elevation, `Set-StationUsbPower.ps1 -ReportOnly -LogPath <file>` prints the same values and
 changes nothing.
 
-## Why NI-488.2 is not in the installer
+## Installing NI drivers only when needed (MBA-1131)
 
-It was bundled in v1.6.3–v1.6.6 and taken out again in **v1.6.7**. NI ships a ~9 MB *online*
-installer that downloads several hundred MB while it runs, which turned a **3-minute** station
-installation into **15 minutes** — on every machine, for hardware most stations do not have. A
-serial-only bench (the Fluke loggers, the PRODIGIT load, the Agilent meters) never needs it.
+**History.**
+- NI-488.2 was installed on every station in v1.6.3–v1.6.6 and taken out in **v1.6.7**. NI ships a
+  ~9 MB *online* installer that downloads several hundred MB while it runs. On every machine, for
+  hardware most stations do not have, it turned a **3-minute** installation into **15 minutes**.
+- NI-VISA was then shipped but never run (MBA-1058). On the first laptop (2026-11-26) it took 30+
+  minutes and installed 274 NI packages, two LabVIEW runtimes among them.
 
-Install NI-488.2 by hand on the stations that actually get a GPIB master.
+Since MBA-1131, Setup runs NI's installer only for a driver that is missing **and** needed.
 
-Setup still *detects* it and records the outcome in `install.log`:
+| Driver state | Matching hardware connected | Operator ticked the option | Setup |
+|---|---|---|---|
+| present (32-bit) | – | – | nothing; not even the hardware check runs when both drivers are present, so a reinstall stays fast |
+| missing | yes | – | installs it, without asking |
+| missing | no | yes | installs it |
+| missing | no | no (default) | nothing; `install.log` says how to install it by hand |
+
+**What counts as present.** The checks the ComServer depends on, because it is x86:
+- **NI-488.2:** `GpibDriverInstalled`, which looks for `gpib-32.dll` in **SysWOW64**. `{sys}` is
+  System32 on x64 and does not hold it. NI's registry keys do not count, because an uninstall can
+  leave them behind; the log only mentions them (`GpibRegistryLeftover`).
+- **NI-VISA:** `VisaRuntime32Installed`, which looks for `SysWOW64\visa32.dll`. A 64-bit-only VISA
+  counts as missing.
+
+**What counts as the hardware.** `assets\Find-DriverHardware.ps1`, run in STEP 9:
+- **USBTMC:** any present USB device whose compatible IDs carry class `FE` subclass `03`. That covers
+  the EDU-X, the SDG6052X, the DAQ-9600, and any USBTMC instrument added later, with or without a
+  driver.
+- **NI GPIB adapter:** USB `VID_3923` with a known GPIB product ID (`702A` GPIB-USB-B, `702B`
+  GPIB-USB-B before its firmware loads, `709B` GPIB-USB-HS, `7618` GPIB-USB-HS+), or an NI USB
+  device whose name says GPIB. NI's vendor ID alone is not enough: it also covers NI's DAQ hardware.
+  PCI GPIB cards are not detected: without a driver Windows gives them a generic name, and no
+  station has one. Tick the option for one.
+- **Bound or not.** Each line also carries the device's driver service; empty means no driver is
+  bound. A USBTMC instrument with no driver also shows code 28. An NI GPIB adapter can show code 0
+  with no driver bound (below).
+- **Speed.** The script asks WMI for three columns and reads the IDs from the registry. Asking WMI
+  for `CompatibleID` took 13–15 s on a dev laptop; this way it takes about 7 s. That is why the
+  check runs in STEP 9, under its own status line, and not before the wizard opens.
+- **Failure.** If the script fails, its `ERROR|` line goes into the log and nothing counts as
+  connected.
+
+**The option.** Two `[Tasks]` entries, both **unticked**:
+- "Install NI-VISA for USB instruments - 30+ minutes, needs internet";
+- "Install NI-488.2 for a GPIB adapter - 15+ minutes, needs internet".
+
+Each is shown only when its driver is missing and the build carries its installer. ISPP looks for
+the file in `Installer\drivers\` at compile time. Inno remembers a ticked task for the next install
+on that machine, which matters only if the driver is still missing then. A silent install can
+choose them with `/MERGETASKS="installvisa"`. Not `/TASKS`: that replaces the whole selection and
+would also turn off the desktop icon and the autostart.
+
+**How STEP 9 runs.** It is the last post-install step. By then the station itself is complete, and
+nothing in this step can fail the install.
+1. If both drivers are present, it logs that and stops.
+2. Otherwise it runs the hardware check, and each device found becomes a `[DRIVERS]` line.
+3. NI-488.2 goes first: it brings the 32-bit VISA with it, so NI-VISA is checked again afterwards
+   and often has nothing left to do.
+   - **The GPIB adapter's binding.** NI-488.2 installed while the adapter is plugged in often never
+     binds to it. Device Manager shows it healthy (code 0), but it has no service, `ni488k` stays
+     stopped and GPIB is dead (`transport-faults.md` in the `bringing-up-an-instrument` skill).
+     So whenever an adapter is connected and NI-488.2 is present, STEP 9 runs the script again with
+     `-RepairGpib`. That covers NI-488.2 installed in this run. An adapter left unbound by an earlier
+     install is covered only while the 32-bit VISA is still missing: NI-488.2 brings `visa32.dll`,
+     so on a later Setup run both DLLs are usually present and STEP 9 stops at step 1, before the
+     repair. Then run it by hand, from an elevated prompt:
+     `{app}\assets\Find-DriverHardware.ps1 -RepairGpib -OutFile <file>`, and read `<file>`. For an adapter with no service, it finds NI's staged
+     `ni488.inf` in the driver store (the `oemNN.inf` under
+     `HKLM\SYSTEM\DriverDatabase\DriverInfFiles`), runs `pnputil /add-driver <it> /install` and
+     `pnputil /scan-devices`, then lists the devices again. `NI-488.2: OK` is logged only when the
+     adapter has a service; otherwise `NOT WORKING` with the manual commands.
+   - The same second run lists the USBTMC devices again, in case NI-488.2 just bound them.
+   - **A USBTMC instrument with no driver, while `visa32.dll` is present** (it can come from
+     NI-488.2 or Keysight IO Libraries without the USBTMC kernel driver): NI-VISA is installed
+     anyway. The DLL proves nothing here, because it was there before, so the instrument is listed
+     again afterwards: `NI-VISA: OK` only when it now has a driver, otherwise `NOT CONFIRMED` with
+     the reboot check and the manual steps. When both DLLs are present at the start, the hardware
+     check does not run, so this case is not seen then.
+4. The installer runs from `{app}\drivers` with `--quiet --accept-eulas --prevent-reboot`
+   (`NiInstallerArgs` at the top of `setup.iss`).
+   - The window is shown, not hidden. With `--quiet`, NI shows nothing anyway. If a switch ever
+     stops working, a hidden window waiting for a click would hang Setup where nobody can see it.
+   - The progress bar turns to marquee, and the status line says how long it can take.
+5. **The outcome is decided by checking the driver again, not by NI's exit code,** whose meanings
+   are not documented here. The exit code is logged either way. An installer that did not start
+   is always reported as `NOT INSTALLED`, with the file to run by hand.
+   - If the driver is now present, an interactive Setup shows a message: restart Windows before the
+     first measurement. It does not offer the reboot itself: Inno asks `NeedRestart` before the
+     post-install steps, so STEP 9 always comes too late for it. A silent install shows nothing; the
+     log says to reboot before the first measurement.
+   - If it is still missing, the log names the file to run by hand. The station is installed
+     regardless.
+6. After an NI-VISA run for a connected instrument, it lists the hardware again, so the last lines
+   describe the instrument as it is now.
+7. It repeats the `GPIB:` and `USBTMC:` lines with the final state. If a USB instrument still has no
+   driver, one more line follows, tagged `[DRIVERS]` so that the last `USBTMC:` line stays one that
+   `README-NI-VISA.txt` explains: "no driver yet - reboot, then check Device Manager" after a run,
+   otherwise "still has no driver".
+
+What `install.log` shows:
 
 ```
-GPIB: NI-488.2 present - GPIB masters (e.g. Datron 9100) can be used
-GPIB: NI-488.2 absent  - serial instruments work, GPIB masters will not until the driver is installed separately
-```
-
-That line is the whole point of keeping the check: the symptom of a missing driver is an empty
-graph, which is expensive to diagnose remotely and cheap to answer from a log.
-
-`GpibDriverInstalled` looks for `gpib-32.dll` in **SysWOW64** (it is the 32-bit DLL the ComServer
-loads; `{sys}` is System32 on x64 and will not hold it) and for the NI key under both the 64-bit and
-`Wow6432Node` views. The `Wow6432Node` check was missing and made Setup report the driver absent on a
-machine that had it.
-
-## NI-VISA: shipped with the installer, never run by it (MBA-1058)
-
-USBTMC instruments need a **32-bit** VISA runtime (`visa32.dll` in `SysWOW64`), because the ComServer
-is x86. A 64-bit-only VISA leaves it as blind as no VISA at all. NI-488.2 happens to install the
-32-bit VISA too, which is why GPIB stations could run the scope and the generator. A station without
-NI-488.2 has no USBTMC.
-
-Running NI's installer from Setup would bring back the 15-minute install described above, so the
-installer only **carries** it:
-
-- **The file.** NI's online installer, `ni-visa_<ver>_online.exe` (26.8 is ~9 MB, signed by
-  National Instruments). It is an NI Package Manager bootstrapper: it downloads NI-VISA when it runs
-  and shows NI's licence there. It goes in `Installer\drivers\`, which is gitignored, like NI-488.2.
-- **The `[Files]` entry** copies `drivers\ni-visa_*_online.exe` to `{app}\drivers`. It carries
-  `skipifsourcedoesntexist`, so a fresh clone without the file still builds.
-  `Build-Station-Installer.ps1` warns when the file was not bundled and records
-  `installer.niVisaInstaller` (file name or `null`) in `.build-info.json`.
-- **Detection.** `VisaRuntime32Installed` checks `SysWOW64\visa32.dll`. Setup writes one line to
-  `install.log` in the prerequisite check and again after the files are copied:
-
-```
+GPIB: NI-488.2 absent - serial instruments work, GPIB masters will not until it is installed. Run C:\...\drivers\ni-488.2_26.5_online.exe as administrator (needs internet)
+USBTMC: VISA absent - serial instruments work, USB instruments (EDU-X, SDG6052X, DAQ-9600) will not. ...
+...
+======== STEP 9 - Instrument drivers (NI-488.2, NI-VISA) ========
+[DRIVERS] USBTMC|USB Test and Measurement Device|USB\VID_2184&PID_007F\...|28|
+[DRIVERS] NI-488.2: missing, not installed - no NI GPIB adapter connected and the option was not chosen
+[DRIVERS] NI-VISA: installing (a USBTMC instrument is connected). Downloads from NI while it runs.
+[DRIVERS] NI-VISA - installer finished, exit code 0
+[DRIVERS] NI-VISA - installed: driver files now present. NI asks for a reboot; reboot before the first measurement.
+[DRIVERS] USBTMC|USB Test and Measurement Device (IVI)|USB\VID_2184&PID_007F\...|0|<service>
 USBTMC: 32-bit VISA present - USB instruments (EDU-X, SDG6052X, DAQ-9600) can be used
-USBTMC: VISA absent - serial instruments work, USB instruments (...) will not. Install NI-VISA with
-        32-bit support (needs internet, admin and a reboot): run C:\...\drivers\ni-visa_26.8_online.exe
-USBTMC: only 64-bit VISA found - the x86 ComServer cannot use it; USB instruments will not work. ...
 ```
 
-  When the build carried no installer, the line says to download it from ni.com/visa instead.
+If the instrument only gets its driver at the reboot, its second line still ends `|28|`, and the log
+ends with `[DRIVERS] A USB instrument has no driver yet - reboot, then check Device Manager ...`.
+Which service NI-VISA binds is not recorded yet; note it here after the first real run.
 
-**Installing it on a station that gets a USB instrument:** the steps ship beside the file as
-`{app}\drivers\README-NI-VISA.txt` (source: `Installer\assets\README-NI-VISA.txt`). In short: run
-the file from `{app}\drivers` as administrator, with internet, and allow 30+ minutes. On the first
-laptop (2026-11-26) it installed 274 NI packages, two LabVIEW runtimes among them. Keep the 32-bit (x86) VISA runtime support selected. Reboot, and
-confirm that Device Manager lists the instrument under *USB Test and Measurement Devices (IVI)*
-instead of with code 28.
+A hardware line ends with the Device Manager error code (**28** means no driver) and the bound
+driver service (empty means none).
 
-**Licence: not confirmed.** NI's terms for passing on NI-VISA were not checked against an official
-NI document. The only sources found were NI forum posts, which lean towards "each machine needs a
-valid licence". The stations are MABA's own machines, and the bootstrapper shows NI's licence itself
-when it runs, but **confirm with NI before relying on this for a release**.
+**The files.** NI's online installers go in `Installer\drivers\`, which is gitignored:
+`ni-visa_<ver>_online.exe` (26.8 is ~9 MB, signed by National Instruments) and
+`ni-488.2_<ver>_online.exe` (26.5 was used in 1.6.3–1.6.6).
+- `[Files]` copies both to `{app}\drivers` with `skipifsourcedoesntexist`, so a fresh clone still
+  builds. A build without a file cannot install that driver: the option is not offered, and the log
+  sends whoever needs it to ni.com.
+- `Build-Station-Installer.ps1` fails when either pattern matches two files. It warns when one is
+  not bundled, and it records `installer.niVisaInstaller` and `installer.niGpibInstaller` (file name
+  or `null`) in `.build-info.json`.
+- `[InstallDelete]` removes the previous version's files on upgrade.
 
-## If you ever want it back in the installer
+**Installing by hand** (an instrument added after the install, or a run that failed): run the file
+in `{app}\drivers` as administrator, with internet. For NI-VISA, keep 32-bit (x86) support selected.
+Steps: `{app}\drivers\README-NI-VISA.txt` (source: `Installer\assets\README-NI-VISA.txt`). Afterwards,
+Device Manager should list a USBTMC instrument under *USB Test and Measurement Devices (IVI)*, and
+the GPIB adapter as `NI GPIB-USB-HS+`, without code 28. If the adapter is still listed as plain
+`GPIB-USB-HS+` after NI-488.2 was installed with it plugged in, see the `bringing-up-an-instrument`
+skill (`transport-faults.md`); STEP 9's log says whether its automatic repair ran.
 
-`Installer\drivers\ni-488.2_26.5_online.exe` — National Instruments' **online** installer, ~9 MB.
-It is gitignored (`Installer/drivers/`): NI's redistributable, not ours. A fresh clone must drop the
-file back in before building, or ISCC fails on the missing source.
+**Licence.** `--accept-eulas` accepts NI's licence on MABA's behalf, without anyone reading it on the
+station. **Decided 2026-12-27: that is fine, no further follow-up with NI.** The station installer is
+internal: MABA installs every station itself, on its own machines, and does not distribute it. NI's
+terms on passing software on to third parties therefore do not apply. One clause may still apply:
+NI's licence says copies of NI-VISA / NI-488.2 beyond backup need NI's written OK, and installing them
+on several stations could count as copies. That was weighed on 2026-12-27 and **accepted as a known
+risk, without asking NI**. If the installer is ever given to anyone outside MABA, or NI raises it,
+look at this again.
 
-- `[Files]` ships it to `{tmp}` with `Check: GpibDriverMissing`, so a station that already has the
-  driver carries no extra weight and re-installs stay fast.
-- `[Run]` executes it with `--quiet --accept-eulas --prevent-reboot`, `waituntilterminated`.
-- `ssPostInstall` re-checks and records the outcome in `install.log` — the symptom of a missing
-  driver is otherwise silent (an empty graph), which is expensive to diagnose remotely.
+### Still open
 
-**It downloads several hundred MB while it runs**, so the station needs internet for that step and it
-can take minutes. Failure is deliberately non-fatal: a serial-only bench must still finish.
-
-`GpibDriverInstalled` looks for `gpib-32.dll` in **SysWOW64** (it is the 32-bit DLL the ComServer
-loads; `{sys}` is System32 on x64 and will not hold it) and for the NI key under both the 64-bit and
-`Wow6432Node` views.
+- **Switches not tried on the online installers.** `--quiet --accept-eulas --prevent-reboot` is
+  what 1.6.3–1.6.6 used for NI-488.2. Whether the NI-VISA 26.8 online installer accepts the same
+  switches, and whether its silent default includes the 32-bit runtime, has not been tried. The
+  re-check after the run catches a missing `visa32.dll` either way.
+- **Exit codes.** NI's codes for "done, reboot needed" are not recorded here. Setup does not depend
+  on them, but note them in this file after the first real run.
 
 ## Alternative: bundle the offline package
 
-The full offline installer is ~GB, so **do not commit it** either. If you prefer it over the online
-one — a station with no internet, say:
+The online installers need internet while they run. For a station without it, NI's full offline
+packages would do, but they are ~GB each, so **do not commit them** either, and they would make
+every installer that large. Not done. If it is ever needed:
+- the offline file would replace the online one in `Installer\drivers\`;
+- the `[Files]` patterns, the `Bundled*Installer` lookups and the ISPP `FindFirst` in `setup.iss`
+  would need its name;
+- STEP 9 would stay as it is.
 
-1. **Bundle the offline installer** — place NI's `ni-488.2_*.exe` next to the build (gitignored),
-   ship it via `[Files]`, and run it silently from `[Run]`:
-   ```
-   [Files]
-   Source: "drivers\ni-488.2.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
-   [Run]
-   Filename: "{tmp}\ni-488.2.exe"; Parameters: "--quiet --accept-eulas"; \
-     StatusMsg: "Installing GPIB driver (NI-488.2)..."; Check: GpibDriverMissing
-   ```
-2. **Download at install time** — smaller installer, needs internet during setup.
-
-Prefer a `Check:` that skips the install when NI-488.2 is already present (detect `gpib-32.dll` in
-System32 or the NI registry key), so re-installs are fast. Verify NI's redistribution terms and the
-current silent-install switches against their documentation before shipping.
+Check NI's silent-install switches for the offline package before relying on them.
 
 > Tracked as a requirement in the Datron 9100 work — see `docs/devices/electronics/Datron-9100/README.md`.

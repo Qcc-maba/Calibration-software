@@ -219,11 +219,13 @@ if (Test-Path $standaloneEnv) { Remove-Item $standaloneEnv -Force; Write-Host " 
 # 4. Installer
 # ---------------------------------------------------------------------------
 Write-Host "[4/5] ISCC"
-# setup.iss ships Installer\drivers\ni-visa_*_online.exe by wildcard (MBA-1058). Two versions there would both be
-# shipped, and install.log would name whichever FindFirst returns.
-$visaFiles = @(Get-ChildItem -Path (Join-Path $root 'Installer\drivers') -Filter 'ni-visa_*_online.exe' -ErrorAction SilentlyContinue)
-if ($visaFiles.Count -gt 1) {
-    throw "More than one NI-VISA installer in Installer\drivers ($(($visaFiles | ForEach-Object Name) -join ', ')) - keep only the one to ship."
+# setup.iss ships Installer\drivers\ni-visa_*_online.exe and ni-488.2_*_online.exe by wildcard (MBA-1058,
+# MBA-1131). Two versions of one would both be shipped, and Setup would run whichever FindFirst returns.
+foreach ($pattern in @('ni-visa_*_online.exe', 'ni-488.2_*_online.exe')) {
+    $niFiles = @(Get-ChildItem -Path (Join-Path $root 'Installer\drivers') -Filter $pattern -ErrorAction SilentlyContinue)
+    if ($niFiles.Count -gt 1) {
+        throw "More than one $pattern in Installer\drivers ($(($niFiles | ForEach-Object Name) -join ', ')) - keep only the one to ship."
+    }
 }
 # Packed as {app}\build-info.json, so an installed station can say which commits it runs.
 $packedInfo = Join-Path $root 'Installer\assets\build-info.json'
@@ -263,16 +265,25 @@ if ($compressed -lt 2000) {
     throw "Only $compressed files in the payload - the webapp did not make it in. Do not ship this."
 }
 
-# The NI-VISA online installer rides along unrun (MBA-1058, Installer\DRIVERS.md). It is NI's file
-# and gitignored, so a fresh clone builds without it - legal, but say so, because the station's
-# install.log will then send whoever sets up a USB instrument to ni.com instead of {app}\drivers.
-$visaPacked = $isccOut | Select-String -Pattern 'Compressing:.*\\drivers\\(ni-visa_[^\\]*_online\.exe)' |
-    ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1
-if ($visaPacked) {
-    Write-Host "NI-VISA: $visaPacked bundled (copied to {app}\drivers, not run)"
-} else {
-    Write-Warning 'NI-VISA online installer not bundled - put ni-visa_<ver>_online.exe in Installer\drivers\ to ship it.'
+# The NI online installers (MBA-1058, MBA-1131, Installer\DRIVERS.md). Setup runs one only when its
+# driver is missing and the hardware is connected or the operator ticks it. They are NI's files and
+# gitignored, so a fresh clone builds without them - legal, but say so: such a build cannot install
+# that driver, and install.log sends whoever needs it to ni.com.
+function Get-PackedNiInstaller([string]$Pattern) {
+    $isccOut | Select-String -Pattern ('Compressing:.*\\drivers\\(' + $Pattern + ')') |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1
 }
+$visaPacked = Get-PackedNiInstaller 'ni-visa_[^\\]*_online\.exe'
+$gpibPacked = Get-PackedNiInstaller 'ni-488\.2_[^\\]*_online\.exe'
+foreach ($ni in @(@('NI-VISA', $visaPacked, 'ni-visa'), @('NI-488.2', $gpibPacked, 'ni-488.2'))) {
+    if ($ni[1]) {
+        Write-Host "$($ni[0]): $($ni[1]) bundled (run by Setup only when needed)"
+    } else {
+        Write-Warning "$($ni[0]) online installer not bundled - put $($ni[2])_<ver>_online.exe in Installer\drivers\ to ship it."
+    }
+}
+# Setup runs them with --accept-eulas. Decided 2026-12-27 that this is fine: the installer is internal
+# (MABA installs every station itself), not distributed - Installer\DRIVERS.md, "Licence".
 
 # Beside the exe: what Tag-StationRelease.ps1 tags from, and what to copy to the share with it.
 $buildInfo.installer = [ordered]@{
@@ -281,6 +292,7 @@ $buildInfo.installer = [ordered]@{
     sizeBytes    = (Get-Item $exe).Length
     payloadFiles = $compressed
     niVisaInstaller = $visaPacked
+    niGpibInstaller = $gpibPacked
 }
 $infoFile = [IO.Path]::ChangeExtension($exe, '.build-info.json')
 Write-Json $infoFile $buildInfo
