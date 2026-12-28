@@ -41,19 +41,29 @@
 -- This is the singular proc's query, unchanged, with three differences:
 --   1. it takes a LIST of OrderDetailsItemIds instead of one (comma separated, the convention used
 --      by @OrderWorkPlanIds / @EquipmentIds / @AssignedCalibratorsIds elsewhere in this database);
---   2. OrderDetailsItemId is RETURNED as the first column, so the caller can group the flat result
---      back per item — a batch endpoint is useless without it;
---   3. @OrderDetailIds is optional. The singular proc also filters on OrderDetailId, but that
---      column is not unique (OrderDetailId 58 exists on two different work plans), so the item id
---      is the only safe key. Pass the list only if you specifically want that extra restriction.
+--   2. OrderDetailsItemId and OrderDetailId are RETURNED as the first two columns, so the caller can
+--      group the flat result back per (line, item) - a batch endpoint is useless without them;
+--   3. @OrderDetailIds is optional. The singular proc also filters on OrderDetailId. Neither id is
+--      unique alone (OrderDetailId 58 exists on two different work plans; see MBA-1133 below for an
+--      item id on two lines), so a caller filters the result on the returned
+--      (OrderDetailId, OrderDetailsItemId) pair. The list filters each id separately and cannot do that.
 --
 -- The per-item pairing of measurement points to environmental conditions is unchanged: both sides
 -- are numbered with ROW_NUMBER() PARTITION BY OrderDetailsItemId and FULL OUTER JOINed on
 -- (OrderDetailsItemId, rn), so batching cannot mix rows between items.
 --
--- CONTRACT NOT CONFIRMED WITH THE FE. The parameter name and shape are inferred from this
--- database's conventions. If the router sends something else (a JSON array, a different name),
--- this still will not bind — tell me the exact signature and it is a one-line change.
+-- MBA-1133: OrderDetailId is returned because OrderDetailsItemId is not unique either (item 112 is
+-- on lines 54 and 163 on STAGE). Asked for item 112 alone, this procedure returns one row per line
+-- (2) where the singular procedure, called with (54, 112), returns 1 - the "52 rows vs 51" in the
+-- ticket. @OrderDetailIds cannot fix it in general: it filters each list separately, so asking for
+-- (54, 112) and (163, 200) together still returns (163, 112). The app's batch endpoint therefore
+-- keeps only the (OrderDetailId, OrderDetailsItemId) pairs it asked for, which needs this column.
+-- The points themselves are joined by item id only, in both procedures, so both lines of a
+-- duplicated item show the same points; that is unchanged.
+--
+-- Called by the app's sensors.getCalibrationValuesForManyOrderDetailItems since MBA-1133, with
+-- @OrderDetailsItemIds only, once for the items and once for their previous items (drift).
+-- Its output must stay row for row identical to the singular procedure's, per (line, item).
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCalibrationValuesForManyOrderDetailItems]
     @OrderDetailsItemIds NVARCHAR(MAX),
@@ -78,6 +88,7 @@ BEGIN
 
     SELECT
          itm.[OrderDetailsItemId]
+        ,itm.[OrderDetailId]
         ,COALESCE(combined.[MbaReportNumber], itm.[MbaReportNumber]) as [MbaReportNumber]
         ,COALESCE(combined.[SerialNumber], itm.[SerialNumber]) as [SerialNumber]
         ,itm.[UnitUnderTestValue]
@@ -237,7 +248,7 @@ BEGIN
 
         MBA-802: kept identical to the singular procedure - with no MasterValueUnitId, the row's own
         MeasuredValueUnitId says the quantity, so the RH row of a sensors-table pair is not given a
-        temperature curve. Nothing in the app calls this procedure today (2026-11-04).  */
+        temperature curve.  */
     /*  the row's quantity, from its master unit or else its measured unit, resolved BY NAME */
     OUTER APPLY (SELECT QuantityId = qm.ID,
                         IsHumidity = CASE WHEN LTRIM(RTRIM(qm.NameEn)) = N'%RH' THEN 1 ELSE 0 END
@@ -326,5 +337,5 @@ BEGIN
        apply parameter defaults the way a stored procedure does, and omitting it fails the
        whole call with "an insufficient number of arguments". */
     WHERE (NOT EXISTS (SELECT 1 FROM @details) OR itm.OrderDetailId IN (SELECT OrderDetailId FROM @details))
-    ORDER BY itm.[OrderDetailsItemId], combined.[MeasurmentPointsToOrderDetailsItemId], combined.NominalValue;
+    ORDER BY itm.[OrderDetailsItemId], itm.[OrderDetailId], combined.[MeasurmentPointsToOrderDetailsItemId], combined.NominalValue;
 END
