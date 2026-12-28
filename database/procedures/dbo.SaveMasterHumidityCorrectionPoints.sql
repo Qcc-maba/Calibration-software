@@ -49,7 +49,8 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
 
-    DECLARE @UserId INT = (SELECT ID FROM dbo.Users WHERE Email = @LoggedInUserEmail);
+    -- MBA-1025: Users.Email is not unique - take one row, the active one first
+    DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY IsActive DESC, ID);
     /* a certificate saved under no one cannot be traced back to who entered it */
     IF @UserId IS NULL
         THROW 51000, 'No user has that e-mail address.', 1;

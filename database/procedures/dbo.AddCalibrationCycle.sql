@@ -46,7 +46,8 @@ BEGIN
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
-DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail)
+-- MBA-1025: Users.Email is not unique - take one row, the active one first
+DECLARE @UserId INT = (SELECT TOP (1) ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID);
 DECLARE @AtKeyIsDeleted BIT, @AtKeyUid UNIQUEIDENTIFIER;
 
 BEGIN TRANSACTION;

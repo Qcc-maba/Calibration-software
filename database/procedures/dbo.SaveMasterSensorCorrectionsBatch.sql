@@ -82,7 +82,8 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
 
-    DECLARE @UserId INT = (SELECT ID FROM dbo.Users WHERE Email = @LoggedInUserEmail);
+    -- MBA-1025: Users.Email is not unique - take one row, the active one first
+    DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY IsActive DESC, ID);
     DECLARE @MainCategoryId INT;
 
     /* only the order item: the master is whatever its serial number names */

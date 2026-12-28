@@ -304,7 +304,8 @@ BEGIN
 	END
 
 	DECLARE @OrderDetailItemIdInserted INT
-	DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail) 
+	-- MBA-1025: Users.Email is not unique - take one row, the active one first
+	DECLARE @UserId INT = (SELECT TOP (1) ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID);
 
 	/*In some cases there are no information in order details and we need to insert it*/
 	IF NOT EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems] WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId =@OrderDetailsItemId )
