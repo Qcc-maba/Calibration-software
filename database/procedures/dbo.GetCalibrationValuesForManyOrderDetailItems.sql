@@ -43,9 +43,10 @@
 --      by @OrderWorkPlanIds / @EquipmentIds / @AssignedCalibratorsIds elsewhere in this database);
 --   2. OrderDetailsItemId and OrderDetailId are RETURNED as the first two columns, so the caller can
 --      group the flat result back per (line, item) - a batch endpoint is useless without them;
---   3. @OrderDetailIds is optional. The singular proc also filters on OrderDetailId, but that
---      column is not unique (OrderDetailId 58 exists on two different work plans), so the item id
---      is the only safe key. Pass the list only if you specifically want that extra restriction.
+--   3. @OrderDetailIds is optional. The singular proc also filters on OrderDetailId. Neither id is
+--      unique alone (OrderDetailId 58 exists on two different work plans; see MBA-1133 below for an
+--      item id on two lines), so a caller filters the result on the returned
+--      (OrderDetailId, OrderDetailsItemId) pair. The list filters each id separately and cannot do that.
 --
 -- The per-item pairing of measurement points to environmental conditions is unchanged: both sides
 -- are numbered with ROW_NUMBER() PARTITION BY OrderDetailsItemId and FULL OUTER JOINed on
