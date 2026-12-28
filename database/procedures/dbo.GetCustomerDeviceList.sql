@@ -53,7 +53,7 @@ GO
 -- 2026-12-28 - MBA-1074: calibrationConclusion, the last calibration's result as Priority's
 --              conclusion code (dbo.fnCalibrationConclusion). deviceStatus follows the device
 --              through the process (MBA-918) and stops being the result once it is packed or sent.
---              Issued results only: an unsigned draft verdict is not shown (review of PR #175).
+--              Issued results only - the one the approver signed, never a draft (review of PR #175).
 --
 -- Output (17 columns):
 --   id, deviceStatus, lastCalibration, nextCalibration, serialNumber, calibrationLocation,

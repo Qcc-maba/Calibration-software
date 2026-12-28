@@ -62,8 +62,10 @@
                         the steps one Send produces (GR, CD, H1, H2). The app gives every Send its own
                         key, so a double Send would otherwise reach Priority as two reports. A
                         rejection, hold or update-report step in between makes it a real second action.
-                        So does a GR / UG whose conclusion differs from the earlier one's: the report
-                        was sent again with a corrected verdict (MBA-1074).
+                        So does a GR / UG whose conclusion differs from the Doc's latest accepted
+                        GR / UG: the report was sent again with a corrected verdict - and the H1 / H2
+                        that sign it, since a report was accepted after the earlier signature
+                        (MBA-1074, review of PR #175).
                         AC and CD are once-only anyway.
 
     Concurrency: calls are serialised per Doc with an application lock, so two signatures arriving
@@ -254,9 +256,20 @@ BEGIN
                              WHERE r.Doc = @Doc AND r.StatusCode = @Code AND r.State <> 'Refused'
                                AND ISNULL(r.UserId, -1) = ISNULL(@UserId, -1)
                                AND r.RecordedAt > DATEADD(SECOND, -120, SYSUTCDATETIME())
-                               /* a report sent again with another verdict is a real correction */
+                               /* a report sent again with another verdict than the LATEST report's is a
+                                  real correction (99, 37, 99 again is three reports) */
                                AND (@Code NOT IN ('GR', 'UG')
-                                    OR ISNULL(r.Conclusion, '') = ISNULL(@GenConclusion, ''))
+                                    OR (ISNULL(r.Conclusion, '') = ISNULL(@GenConclusion, '')
+                                        AND r.OutboxId = (SELECT MAX(l.OutboxId) FROM dbo.PriorityStatusOutbox AS l
+                                                          WHERE l.Doc = @Doc AND l.State <> 'Refused'
+                                                            AND l.StatusCode IN ('GR', 'UG'))))
+                               /* and the signature of that corrected report is a new signature: an H1 / H2
+                                  repeats an earlier one only when no report was accepted since it (a double
+                                  Send's GR is refused, so a double click is still caught) */
+                               AND (@Code NOT IN ('H1', 'H2')
+                                    OR NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS g
+                                                   WHERE g.Doc = @Doc AND g.OutboxId > r.OutboxId
+                                                     AND g.State <> 'Refused' AND g.StatusCode IN ('GR', 'UG')))
                                AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS b
                                                WHERE b.Doc = @Doc AND b.OutboxId > r.OutboxId
                                                  AND b.State <> 'Refused'

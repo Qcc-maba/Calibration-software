@@ -88,10 +88,12 @@
 
     MBA-1074: @CalibrationConclusion is the verdict of the report being generated, as Priority's
     conclusion code (99, 37, 38, 39, 40, 45; see schema/dbo.OrderDetailsItems.CalibrationConclusion.sql).
-    NULL leaves it; any other value is refused (51000) before anything is written. Once the report is
-    signed (RemarksLockedDate) the stored verdict is kept: it is the one the signed report carries,
-    and re-opening a signed report must not fail. A reissue (MBA-1030) clears RemarksLockedDate, so
-    the updated report's verdict is saved and its UG carries it.
+    NULL leaves it; any other value is refused (51000) before anything is written. The column is the
+    latest GENERATED report's verdict, also after the calibrator's Send: a report the approver sends
+    back is fixed and generated again, and its GR must carry the new verdict (review of PR #175,
+    round 2). What was issued is not kept here but on the approver's H2 in dbo.PriorityStatusOutbox
+    (see dbo.fnCalibrationConclusion); a cancelled correction puts the issued verdict back here
+    (dbo.ResolveCustomerPortalRequest).
 
     MBA-1038: @ThermocoupleType is the customer's thermocouple type (T, S, R, K, J, E;
     database/schema/dbo.OrderDetailsItems.ThermocoupleType.sql). With one, the sensors table converts
@@ -461,10 +463,8 @@ BEGIN
 			,[ShouldShowGraphV] = COALESCE(@ShouldShowGraphV,[ShouldShowGraphV])
 			,[ShouldShowCertificateIcon] = COALESCE(@ShouldShowCertificateIcon,[ShouldShowCertificateIcon])
 			,[ReportPageSettings] = COALESCE(@ReportPageSettings,[ReportPageSettings])
-			/* MBA-1074: a signed report keeps the verdict it was signed with (see the header) */
-			,[CalibrationConclusion] = IIF([RemarksLockedDate] IS NULL,
-			                               COALESCE(@CalibrationConclusion,[CalibrationConclusion]),
-			                               [CalibrationConclusion])
+			/* MBA-1074: the latest generated report's verdict (see the header) */
+			,[CalibrationConclusion] = COALESCE(@CalibrationConclusion,[CalibrationConclusion])
 			,[RequiredProbability] = COALESCE(@RequiredProbability,[RequiredProbability])
 			,[ReportLanguage] = COALESCE(@ReportLanguage,[ReportLanguage])
 			,[SiteAddress] = COALESCE(@SiteAddress,[SiteAddress])

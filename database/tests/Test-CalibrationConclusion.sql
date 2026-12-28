@@ -3,7 +3,7 @@
     ---------------------------------------------------------------------------------------------
     dbo.OrderDetailsItems.CalibrationConclusion (the type and its check constraint), the procedure
     that writes it - dbo.AssignProductIdentificationData (@CalibrationConclusion: saved, NULL leaves
-    it, an unknown code is refused, a signed report keeps its verdict) - and the one that reads it,
+    it, an unknown code is refused, a report generated again replaces it) - and the one that reads it,
     dbo.RecordPriorityStatusEvent (GR takes the column before the device status; H1 repeats it; a
     line with no saved verdict falls back to the status).
 
@@ -112,7 +112,7 @@ BEGIN
     BEGIN TRANSACTION;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @CalibrationConclusion = '99';
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSDATETIME()   /* signed */
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSDATETIME()   /* the calibrator's Send */
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @CalibrationConclusion = '37';
@@ -123,8 +123,9 @@ BEGIN
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK;
     END CATCH;
-    INSERT @Out SELECT N'a signed report keeps its verdict, without an error', N'99',
-           ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'99', N'PASS', N'FAIL');
+    /* review of PR #175, round 2: the approver sent it back, the calibrator fixed and generated it again */
+    INSERT @Out SELECT N'a report generated again after the calibrator''s Send saves its new verdict', N'37',
+           ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'37', N'PASS', N'FAIL');
 END;
 
 /* ---- the reader: dbo.RecordPriorityStatusEvent ------------------------------------------------ */
@@ -182,17 +183,24 @@ BEGIN
         INSERT @Out SELECT N'no saved verdict: GR falls back to the device status', N'Pending 39', @V,
                IIF(@V = N'Pending 39', N'PASS', N'FAIL');
 
-        /* review of PR #175: sent again at once - the same verdict is a repeat, another one a correction */
-        INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'GR', @EventKey = N'c:gr:3', @UserId = @U1;
-        SELECT TOP (1) @V = CONCAT(o.State, ' ', ISNULL(o.Reason, '-'))
-        FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
+        /* review of PR #175 (rounds 1 and 2), all within two minutes by the same user: signed 39; sent
+           again as 37 - the GR and its H1 go through; 37 once more - a repeat; back to 39 - compared
+           with the latest report (37), not with the earlier 39, so it goes through */
+        DECLARE @Mark INT = (SELECT MAX(Seq) FROM #R);
+        INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'H1', @EventKey = N'c:h1:2', @UserId = @U1;
         UPDATE dbo.OrderDetailsItems SET CalibrationConclusion = '37' WHERE OrderDetailsItemId = @PItem;
+        INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'GR', @EventKey = N'c:gr:3', @UserId = @U1;
+        INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'H1', @EventKey = N'c:h1:3', @UserId = @U1;
         INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'GR', @EventKey = N'c:gr:4', @UserId = @U1;
-        SELECT TOP (1) @V = CONCAT(@V, ' / ', o.State, ' ', ISNULL(o.Conclusion, '(none)'))
-        FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId ORDER BY r.Seq DESC;
-        INSERT @Out SELECT N'within 2 minutes: same verdict refused as a repeat, a corrected one is sent',
-               N'Refused RepeatedWithinWindow / Pending 37', @V,
-               IIF(@V = N'Refused RepeatedWithinWindow / Pending 37', N'PASS', N'FAIL');
+        UPDATE dbo.OrderDetailsItems SET CalibrationConclusion = '39' WHERE OrderDetailsItemId = @PItem;
+        INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @PItem, @StatusCode = 'GR', @EventKey = N'c:gr:5', @UserId = @U1;
+        SELECT @V = STRING_AGG(CONCAT(o.StatusCode, ':', o.State, ':', ISNULL(o.Reason, ISNULL(o.Conclusion, '-'))), ' ')
+                    WITHIN GROUP (ORDER BY r.Seq)
+        FROM #R AS r JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = r.OutboxId WHERE r.Seq > @Mark;
+        INSERT @Out SELECT N'within 2 minutes: a corrected report and its H1 are sent, a repeat is not; 39/37/39',
+               N'H1:Pending:39 GR:Pending:37 H1:Pending:37 GR:Refused:RepeatedWithinWindow GR:Pending:39', @V,
+               IIF(@V = N'H1:Pending:39 GR:Pending:37 H1:Pending:37 GR:Refused:RepeatedWithinWindow GR:Pending:39',
+                   N'PASS', N'FAIL');
     ROLLBACK;
     END TRY
     BEGIN CATCH
@@ -223,24 +231,30 @@ BEGIN
         DECLARE @Met INT = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard'),
                 @Signed DATETIME2(0) = '2026-12-01 10:00:00', @FU INT = (SELECT TOP (1) ID FROM dbo.Users ORDER BY ID);
         DELETE FROM dbo.PriorityCalibrationStatusLog WHERE Doc = @FDoc;   /* rolled back */
-        /* 1. an unsigned draft verdict is not shown: the status mapping is */
+        /* No outbox history (write mode Off): */
+        /* a. a verdict generated but not sent is not shown: the status mapping is */
         SET @V = (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '37', NULL, @Met));
-        /* 2. Priority's log */
-        INSERT dbo.PriorityCalibrationStatusLog (Doc, Kline, StatusCode, Conclusion) VALUES (@FDoc, 1, 'GR', '40'),
-                                                                                         (@FDoc, 2, 'H1', NULL);
-        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, NULL, NULL, @Met)));
-        /* 3. no app AC (MABA 2000 owns it): Priority's log wins over a signed verdict saved in the app */
+        /* b. sent (locked): shown */
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
-        /* 4. the app owns it: its signed verdict wins */
-        INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt)
-        VALUES (@FDoc, 'AC', N'mba1074t:ac', 'ReportOnly', @FItem, SYSDATETIME());
-        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
-        /* 5. a correction is open: the issued verdict, not the draft one */
+        /* c. a correction is open and its update was sent (locked): still the issued verdict (round 2) */
         INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, Status,
                                               OpenedByUserId, BeforeCalibrationConclusion)
         VALUES (@FOd, @FItem, 1, @FU, N'Open', @FU, '99');
-        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '37', NULL, @Met)));
-        /* 6. nothing at all */
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '37', @Signed, @Met)));
+        /* d. Priority's log (MABA 2000 owns it) wins over anything saved in the app */
+        INSERT dbo.PriorityCalibrationStatusLog (Doc, Kline, StatusCode, Conclusion) VALUES (@FDoc, 1, 'GR', '40'),
+                                                                                         (@FDoc, 2, 'H1', NULL);
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
+        /* The app owns it (an AC): */
+        /* e. nothing approved yet - not the saved verdict, not the log's GR */
+        INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt)
+        VALUES (@FDoc, 'AC', N'mba1074t:ac', 'ReportOnly', @FItem, SYSDATETIME());
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
+        /* f. the approver signed (H2) with 37: that, whatever was generated since */
+        INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt, Conclusion)
+        VALUES (@FDoc, 'H2', N'mba1074t:h2', 'ReportOnly', @FItem, SYSDATETIME(), '37');
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '99', @Signed, @Met)));
+        /* g. nothing at all */
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(NULL, NULL, NULL, NULL, NULL, NULL)));
     ROLLBACK;
     END TRY
@@ -248,8 +262,8 @@ BEGIN
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK;
     END CATCH;
-    INSERT @Out SELECT N'result: draft hidden, log, MABA 2000 log first, app signed, open correction, none',
-           N'99/40/40/45/99/-', ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'99/40/40/45/99/-', N'PASS', N'FAIL');
+    INSERT @Out SELECT N'result: unsent hidden, sent, open correction, log, app unapproved, app H2, none',
+           N'99/45/99/40/-/37/-', ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'99/45/99/40/-/37/-', N'PASS', N'FAIL');
 END;
 
 /* The procedures above return result sets of their own; this table is the last one. */

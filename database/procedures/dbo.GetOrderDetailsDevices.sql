@@ -259,7 +259,7 @@ odi.BillingCycles,
 odi.ShouldShowCertificateIcon,
 odi.ReportPageSettings,          -- MBA-1005: the Report screen's choices (JSON), for the approver
 -- MBA-1074: the calibration's result as Priority's conclusion code (99/37/38/39/40/45), for calibration
--- history: the issued result only (signed, or the issued one while a correction is open); see dbo.fnCalibrationConclusion. NULL = none.
+-- history: the issued result only (the one the approver signed); see dbo.fnCalibrationConclusion. NULL = none.
 cc.CalibrationConclusion,
 odi.RequiredProbability,
 odi.ReportLanguage,

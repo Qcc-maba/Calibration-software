@@ -59,7 +59,7 @@ GO
 --   latestOrderDetailsItemId, isRegistered, visitCount        -- MBA-996
 --   calibrationConclusion  -- MBA-1074: the latest calibration's result as Priority's conclusion
 --                             code (99/37/38/39/40/45, NULL: none), dbo.fnCalibrationConclusion -
---                             the issued result only, never an unsigned draft (review of PR #175)
+--                             the issued result only (the approver signed it), never a draft (review of PR #175)
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCustomerDeviceDetail]
     @LoggedInUserEmail NVARCHAR(100),
