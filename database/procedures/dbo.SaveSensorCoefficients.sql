@@ -49,6 +49,9 @@
     One result row: Outcome (WouldSave | Saved | NoChange), the set, and ConversionParameterId -
     the new row's when Saved, the unchanged newest row's when NoChange, NULL when WouldSave.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE dbo.SaveSensorCoefficients
     @LoggedInUserEmail    NVARCHAR(255),
     @MabaID               NVARCHAR(50)    = NULL,
@@ -67,7 +70,8 @@ BEGIN
     SET NOCOUNT ON;
     SET XACT_ABORT ON;
 
-    DECLARE @UserId INT = (SELECT ID FROM dbo.Users WHERE Email = @LoggedInUserEmail);
+    -- MBA-1025: Users.Email is not unique - take one row, the active one first
+    DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY IsActive DESC, ID);
     DECLARE @Maba NVARCHAR(50) = NULLIF(LTRIM(RTRIM(@MabaID)), N'');
 
     /* ---- which sensor ---- */

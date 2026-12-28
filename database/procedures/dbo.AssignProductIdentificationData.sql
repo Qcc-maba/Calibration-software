@@ -105,6 +105,9 @@
 -- Description:	Procedure enrich data for calibrated device in orders
 -- JiraLink: 
 -- =============================================
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @UserEmail NVARCHAR(50),
 @OrderDetailId INT,
@@ -258,7 +261,7 @@ BEGIN
 	BEGIN
 		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
 		        @PageApproverId INT, @PageLockedDate DATETIME2(0);
-		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC;
+		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID;
 		SELECT @StoredPageSettings = ReportPageSettings, @PageMainId = MainCalibratorId,
 		       @PageApproverId = ReportApproverId, @PageLockedDate = RemarksLockedDate
 		FROM [dbo].[OrderDetailsItems]
@@ -304,7 +307,8 @@ BEGIN
 	END
 
 	DECLARE @OrderDetailItemIdInserted INT
-	DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail) 
+	-- MBA-1025: Users.Email is not unique - take one row, the active one first
+	DECLARE @UserId INT = (SELECT TOP (1) ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID);
 
 	/*In some cases there are no information in order details and we need to insert it*/
 	IF NOT EXISTS (SELECT 1 FROM [dbo].[OrderDetailsItems] WHERE OrderDetailId = @OrderDetailId AND OrderDetailsItemId =@OrderDetailsItemId )

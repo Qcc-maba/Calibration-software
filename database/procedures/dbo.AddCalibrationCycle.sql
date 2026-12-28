@@ -29,6 +29,9 @@
     or changed cycle is refused (55001, dbo.ThrowIfReportResultsLocked); the autosave's unchanged
     re-save of a live cycle still passes.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AddCalibrationCycle]
 @UserEmail NVARCHAR(50),
 @OrderDetailsItemId INT,
@@ -46,7 +49,8 @@ BEGIN
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 
-DECLARE @UserId INT = (SELECT ID FROM [dbo].[Users] WHERE Email = @UserEmail)
+-- MBA-1025: Users.Email is not unique - take one row, the active one first
+DECLARE @UserId INT = (SELECT TOP (1) ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID);
 DECLARE @AtKeyIsDeleted BIT, @AtKeyUid UNIQUEIDENTIFIER;
 
 BEGIN TRANSACTION;
