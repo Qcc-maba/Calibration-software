@@ -268,5 +268,5 @@ ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleMarkers                     |
 
 # ---- MBA-1133 batch calibration values return OrderDetailId (CS PR #173), STAGE at merge ----
 # ORDER ON PROD: this procedure BEFORE app PR #337 reaches main. The app keeps rows by (OrderDetailId, OrderDetailsItemId);
-# against the old procedure no row matches and the wizard sensors table is empty, with no error. Delete with the PROD deploy.
+# against the old procedure that column is missing and the wizard sensors table fails with an error. Delete with the PROD deploy.
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-1133 returns OrderDetailId; deploy to PROD BEFORE app #337 reaches main
