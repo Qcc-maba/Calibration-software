@@ -245,14 +245,21 @@ BEGIN
         INSERT dbo.PriorityCalibrationStatusLog (Doc, Kline, StatusCode, Conclusion) VALUES (@FDoc, 1, 'GR', '40'),
                                                                                          (@FDoc, 2, 'H1', NULL);
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
-        /* The app owns it (an AC): */
-        /* e. nothing approved yet - not the saved verdict, not the log's GR */
+        /* e1. an AC recorded as ReportOnly (the dry run, never sent): Priority's log is still the official result */
         INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt)
         VALUES (@FDoc, 'AC', N'mba1074t:ac', 'ReportOnly', @FItem, SYSDATETIME());
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
+        /* The app reports it to Priority (its AC is being sent): */
+        UPDATE dbo.PriorityStatusOutbox SET State = 'Pending' WHERE Doc = @FDoc AND EventKey = N'mba1074t:ac';
+        /* e. nothing approved yet - not the saved verdict, not the log's GR */
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
         /* f. the approver signed (H2) with 37: that, whatever was generated since */
         INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt, Conclusion)
-        VALUES (@FDoc, 'H2', N'mba1074t:h2', 'ReportOnly', @FItem, SYSDATETIME(), '37');
+        VALUES (@FDoc, 'H2', N'mba1074t:h2', 'Pending', @FItem, SYSDATETIME(), '37');
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '99', @Signed, @Met)));
+        /* f2. a ReportOnly AC whose Doc Priority's log has no conclusion for: the app's H2, not the saved draft */
+        UPDATE dbo.PriorityStatusOutbox SET State = 'ReportOnly' WHERE Doc = @FDoc;
+        DELETE FROM dbo.PriorityCalibrationStatusLog WHERE Doc = @FDoc;
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '99', @Signed, @Met)));
         /* g. nothing at all */
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(NULL, NULL, NULL, NULL, NULL, NULL)));
@@ -262,8 +269,9 @@ BEGIN
         SET @Err = ERROR_MESSAGE();
         IF @@TRANCOUNT > 0 ROLLBACK;
     END CATCH;
-    INSERT @Out SELECT N'result: unsent hidden, sent, open correction, log, app unapproved, app H2, none',
-           N'99/45/99/40/-/37/-', ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'99/45/99/40/-/37/-', N'PASS', N'FAIL');
+    INSERT @Out SELECT N'result: unsent, sent, open correction, log, dry-run AC, unapproved, H2, dry-run H2, none',
+           N'99/45/99/40/40/-/37/37/-', ISNULL(@Err, @V),
+           IIF(@Err IS NULL AND @V = N'99/45/99/40/40/-/37/37/-', N'PASS', N'FAIL');
 END;
 
 /* The procedures above return result sets of their own; this table is the last one. */

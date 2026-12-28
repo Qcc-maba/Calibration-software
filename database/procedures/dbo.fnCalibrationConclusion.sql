@@ -15,9 +15,13 @@
     signed.
 
     Taken from, in order:
-      1. When the app owns the calibration (an accepted AC in dbo.PriorityStatusOutbox): the conclusion
-         of its latest accepted H2, and nothing else - Priority's log holds only what the app sent,
-         including the GR of a report nobody has approved yet. NULL until the approver signs.
+      1. When the app reports the calibration to Priority (its AC is being sent: Pending, Sent, Loaded or
+         Rejected - the list dbo.RecordPriorityStatusEvent uses): the conclusion of its latest accepted
+         H2, and nothing else - Priority's log holds only what the app sent, including the GR of a report
+         nobody has approved yet. NULL until the approver signs.
+         An AC recorded as ReportOnly (the dry run, dbo.PriorityStatusWriteMode) was never sent, so the
+         official result is still MABA 2000's: Priority's log first, then the app's H2 - never the saved
+         draft, since the approver's signature is recorded (review of PR #175, round 3).
       2. Otherwise Priority's calibration log (dbo.PriorityCalibrationStatusLog.Conclusion, mirrored
          hourly): the latest step of the Doc that carries a conclusion. This is where a MABA 2000
          calibration's result lives: on PROD, 6,935 of 6,949 lines created in the six months to
@@ -51,17 +55,12 @@ RETURNS TABLE
 AS
 RETURN
     SELECT CalibrationConclusion = CAST(
-               CASE WHEN a.IsAppOwned = 1
-                    THEN (SELECT TOP (1) CASE WHEN o.Conclusion IN ('99', '37', '38', '39', '40', '45')
-                                              THEN o.Conclusion END
-                          FROM dbo.PriorityStatusOutbox AS o
-                          WHERE o.Doc = @Doc AND o.StatusCode = 'H2' AND o.State <> 'Refused'
-                          ORDER BY o.OutboxId DESC)
+               CASE WHEN a.AcState IN ('Pending', 'Sent', 'Loaded', 'Rejected')
+                    THEN a.AppH2
+                    WHEN a.AcState IS NOT NULL   /* ReportOnly: a dry run, never sent */
+                    THEN COALESCE(a.LogConclusion, a.AppH2)
                     ELSE COALESCE(
-                             (SELECT TOP (1) g.Conclusion
-                              FROM dbo.PriorityCalibrationStatusLog AS g
-                              WHERE g.Doc = @Doc AND g.Conclusion IN ('99', '37', '38', '39', '40', '45')
-                              ORDER BY g.Kline DESC),
+                             a.LogConclusion,
                              CASE WHEN a.OpenRevisionId IS NOT NULL THEN a.BeforeConclusion
                                   WHEN @RemarksLockedDate IS NOT NULL THEN @CalibrationConclusion END,
                              (SELECT CASE s.StatusDescriptionENG
@@ -73,9 +72,19 @@ RETURN
                               WHERE s.StatusId = @CalibrationStatusId))
                END AS VARCHAR(2))
     FROM (SELECT
-              IsAppOwned = CASE WHEN EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS o
-                                             WHERE o.Doc = @Doc AND o.StatusCode = 'AC' AND o.State <> 'Refused')
-                                THEN 1 ELSE 0 END,
+              /* the state of the app's own AC, as dbo.RecordPriorityStatusEvent reads it */
+              AcState = (SELECT TOP (1) o.State FROM dbo.PriorityStatusOutbox AS o
+                         WHERE o.Doc = @Doc AND o.StatusCode = 'AC' AND o.State <> 'Refused'
+                         ORDER BY o.OutboxId),
+              AppH2 = (SELECT TOP (1) CASE WHEN o.Conclusion IN ('99', '37', '38', '39', '40', '45')
+                                           THEN o.Conclusion END
+                       FROM dbo.PriorityStatusOutbox AS o
+                       WHERE o.Doc = @Doc AND o.StatusCode = 'H2' AND o.State <> 'Refused'
+                       ORDER BY o.OutboxId DESC),
+              LogConclusion = (SELECT TOP (1) g.Conclusion
+                               FROM dbo.PriorityCalibrationStatusLog AS g
+                               WHERE g.Doc = @Doc AND g.Conclusion IN ('99', '37', '38', '39', '40', '45')
+                               ORDER BY g.Kline DESC),
               rv.OpenRevisionId,
               rv.BeforeConclusion
           FROM (SELECT 1 AS One) AS x
