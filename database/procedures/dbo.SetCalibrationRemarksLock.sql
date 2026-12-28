@@ -13,6 +13,9 @@
     Idempotent. One row: OrderDetailsItemId, IsLocked, RemarksLockedDate, Outcome (Locked |
     Unlocked | NoChange).
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE dbo.SetCalibrationRemarksLock
     @LoggedInUserEmail  NVARCHAR(255),
     @OrderDetailsItemId INT,

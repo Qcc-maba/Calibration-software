@@ -6,10 +6,17 @@
     more than 1 value" for a shared address. They now take one row: the active one first, then the
     lowest id.
 
+    Run with sqlcmd (sqlcmd -I -f 65001 -i ...): the file updates dbo.OrderDetailsItems directly,
+    and that table has a filtered index, so QUOTED_IDENTIFIER must be ON. Several procedures under
+    test return result sets of their own (AddCalibrationCycle its CycleUid, SetCalibrationRemarksLock
+    its outcome); the PASS/FAIL table is the LAST result set, so a client that keeps only the first
+    one does not show it.
+
     Run against a database where the nine procedures from this ticket are deployed. Anything other
     than 'PASS' in Result is a failure. Every case runs in a transaction of its own that is rolled
     back (most of these procedures run with XACT_ABORT ON, so an error dooms the transaction it
-    happens in), and the file leaves the database as it found it. Only the last batch returns rows.
+    happens in), and the file leaves the database as it found it. The lines used by cases 1-3 skip
+    reports under correction (an Open dbo.CalibrationReportRevision), whose results are locked.
 
     The setup, inside each case's transaction: @Ghost, the user with the lowest id, gets @Live's
     address and is made inactive. @Live is an active user with a higher id. So a lookup by ID alone
@@ -28,6 +35,8 @@
     9   SaveMasterHumidityCorrectionPoints                  DeviceCorrectionSets.UpdateUserID
     10  SaveMasterSensorCorrectionsBatch                    DeviceCorrectionSets.UpdateUserID
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
 SET NOCOUNT ON;
 
 DROP TABLE IF EXISTS #Out;
@@ -57,7 +66,10 @@ WHERE m.definition LIKE N'%(SELECT ID FROM [[]dbo].[[]Users] WHERE Email%'
 /* ---- 1 and 2: AddCalibrationCycle ---- */
 DECLARE @Line INT = (SELECT TOP (1) cc.OrderDetailsItemId FROM dbo.CalibrationCycles AS cc
                      JOIN dbo.OrderDetailsItems AS oi ON oi.OrderDetailsItemId = cc.OrderDetailsItemId
-                     WHERE cc.IsDeleted = 0 ORDER BY cc.OrderDetailsItemId DESC);
+                     WHERE cc.IsDeleted = 0
+                       AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationReportRevision AS r
+                                       WHERE r.OrderDetailsItemId = cc.OrderDetailsItemId AND r.Status = N'Open')
+                     ORDER BY cc.OrderDetailsItemId DESC);
 DECLARE @T1 DATETIME2(0) = '2099-02-01T10:00:00';
 
 SELECT @Err = NULL, @Got = NULL;
@@ -99,8 +111,11 @@ INSERT #Out SELECT N'2 AddCalibrationCycle: a saved-again cycle keeps "updated b
        COALESCE(@Err, CONCAT(N'user ', @Got)), CASE WHEN @Err IS NULL AND @Got = @Live THEN N'PASS' ELSE N'FAIL' END;
 
 /* ---- 3: AssignProductIdentificationData ---- */
-DECLARE @Item INT = (SELECT TOP (1) OrderDetailsItemId FROM dbo.OrderDetailsItems
-                     WHERE IsDeleted = 0 AND MbaReportNumber LIKE N'%/%' ORDER BY OrderDetailsItemId DESC);
+DECLARE @Item INT = (SELECT TOP (1) i.OrderDetailsItemId FROM dbo.OrderDetailsItems AS i
+                     WHERE i.IsDeleted = 0 AND i.MbaReportNumber LIKE N'%/%'
+                       AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationReportRevision AS r
+                                       WHERE r.OrderDetailsItemId = i.OrderDetailsItemId AND r.Status = N'Open')
+                     ORDER BY i.OrderDetailsItemId DESC);
 DECLARE @OrderDetailId INT = (SELECT OrderDetailId FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @Item);
 
 SELECT @Err = NULL, @Got = NULL;

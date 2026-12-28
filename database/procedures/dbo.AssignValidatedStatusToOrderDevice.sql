@@ -13,6 +13,9 @@
     The active row has to come first here: the id is checked for IsActive = 1 below, so picking
     an inactive duplicate would refuse an active user. Otherwise this is the STAGE body as it was.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AssignValidatedStatusToOrderDevice]
 @UserEmail NVARCHAR(50),
 @OrderDetailsItemId INT,

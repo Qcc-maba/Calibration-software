@@ -12,6 +12,9 @@
     subquery failed with error 512 "Subquery returned more than 1 value" for a shared address.
     The id is only written to UpdateUserID. Otherwise this is the STAGE body as it was.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AssignAdditionalEquipmentForOrderDetailsItems]
 @UserEmail NVARCHAR(50),
 @json NVARCHAR(MAX) = NULL,

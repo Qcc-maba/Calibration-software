@@ -49,6 +49,9 @@
     One result row: Outcome (WouldSave | Saved | NoChange), the set, and ConversionParameterId -
     the new row's when Saved, the unchanged newest row's when NoChange, NULL when WouldSave.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE dbo.SaveSensorCoefficients
     @LoggedInUserEmail    NVARCHAR(255),
     @MabaID               NVARCHAR(50)    = NULL,

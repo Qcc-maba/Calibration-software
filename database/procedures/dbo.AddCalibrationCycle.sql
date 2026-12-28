@@ -29,6 +29,9 @@
     or changed cycle is refused (55001, dbo.ThrowIfReportResultsLocked); the autosave's unchanged
     re-save of a live cycle still passes.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AddCalibrationCycle]
 @UserEmail NVARCHAR(50),
 @OrderDetailsItemId INT,

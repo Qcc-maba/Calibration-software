@@ -105,6 +105,9 @@
 -- Description:	Procedure enrich data for calibrated device in orders
 -- JiraLink: 
 -- =============================================
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @UserEmail NVARCHAR(50),
 @OrderDetailId INT,
@@ -258,7 +261,7 @@ BEGIN
 	BEGIN
 		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
 		        @PageApproverId INT, @PageLockedDate DATETIME2(0);
-		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC;
+		SELECT TOP (1) @PageSettingsUserId = ID FROM [dbo].[Users] WHERE Email = @UserEmail ORDER BY IsActive DESC, ID;
 		SELECT @StoredPageSettings = ReportPageSettings, @PageMainId = MainCalibratorId,
 		       @PageApproverId = ReportApproverId, @PageLockedDate = RemarksLockedDate
 		FROM [dbo].[OrderDetailsItems]

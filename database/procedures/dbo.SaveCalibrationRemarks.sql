@@ -36,6 +36,9 @@
     One result set: one row per remark - Outcome (WouldSave | Saved | NoChange), DisplayOrder,
     PredefinedRemarkId, ValuesJson, IsCustomized, TextHEB, TextENG. An empty section returns no rows.
 */
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
 CREATE OR ALTER PROCEDURE dbo.SaveCalibrationRemarks
     @LoggedInUserEmail         NVARCHAR(255),
     @OrderDetailsItemId        INT,
