@@ -86,6 +86,13 @@
     or a first value on a line that has none, is never refused; the app's approver session does not
     send it at all.
 
+    MBA-1074: @CalibrationConclusion is the verdict of the report being generated, as Priority's
+    conclusion code (99, 37, 38, 39, 40, 45; see schema/dbo.OrderDetailsItems.CalibrationConclusion.sql).
+    NULL leaves it; any other value is refused (51000) before anything is written. Once the report is
+    signed (RemarksLockedDate) the stored verdict is kept: it is the one the signed report carries,
+    and re-opening a signed report must not fail. A reissue (MBA-1030) clears RemarksLockedDate, so
+    the updated report's verdict is saved and its UG carries it.
+
     MBA-1038: @ThermocoupleType is the customer's thermocouple type (T, S, R, K, J, E;
     database/schema/dbo.OrderDetailsItems.ThermocoupleType.sql). With one, the sensors table converts
     the sensor's mV reading to temperature with the type's ASTM E230 table. NULL leaves it, ''
@@ -140,6 +147,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @ShouldShowGraphV BIT = NULL, 
 @ShouldShowCertificateIcon BIT = NULL,
 @ReportPageSettings NVARCHAR(1000) = NULL,	/* MBA-1005: JSON, NULL leaves it (see the header) */
+@CalibrationConclusion VARCHAR(2) = NULL,	/* MBA-1074: Priority conclusion code, NULL leaves it (see the header) */
 @RequiredProbability TINYINT = NULL,
 @ReportLanguage NVARCHAR(50) = NULL,
 @SiteAddress NVARCHAR(100) = NULL,
@@ -257,6 +265,10 @@ BEGIN
 	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings, OBJECT) <> 1
 		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
 
+	SET @CalibrationConclusion = NULLIF(LTRIM(RTRIM(@CalibrationConclusion)), '');
+	IF @CalibrationConclusion IS NOT NULL AND @CalibrationConclusion NOT IN ('99', '37', '38', '39', '40', '45')
+		THROW 51000, 'CalibrationConclusion must be one of 99, 37, 38, 39, 40, 45.', 1;
+
 	IF @ReportPageSettings IS NOT NULL
 	BEGIN
 		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
@@ -341,6 +353,7 @@ BEGIN
 					   ,[ShouldShowGraphV]
 					   ,[ShouldShowCertificateIcon]
 					   ,[ReportPageSettings]
+					   ,[CalibrationConclusion]
 					   ,[RequiredProbability]
 					   ,[ReportLanguage]
 					   ,[SiteAddress]
@@ -385,6 +398,7 @@ BEGIN
 					@ShouldShowGraphV,
 					@ShouldShowCertificateIcon,
 					@ReportPageSettings,
+					@CalibrationConclusion,
 					@RequiredProbability,
 					@ReportLanguage,
 					@SiteAddress,
@@ -447,6 +461,10 @@ BEGIN
 			,[ShouldShowGraphV] = COALESCE(@ShouldShowGraphV,[ShouldShowGraphV])
 			,[ShouldShowCertificateIcon] = COALESCE(@ShouldShowCertificateIcon,[ShouldShowCertificateIcon])
 			,[ReportPageSettings] = COALESCE(@ReportPageSettings,[ReportPageSettings])
+			/* MBA-1074: a signed report keeps the verdict it was signed with (see the header) */
+			,[CalibrationConclusion] = IIF([RemarksLockedDate] IS NULL,
+			                               COALESCE(@CalibrationConclusion,[CalibrationConclusion]),
+			                               [CalibrationConclusion])
 			,[RequiredProbability] = COALESCE(@RequiredProbability,[RequiredProbability])
 			,[ReportLanguage] = COALESCE(@ReportLanguage,[ReportLanguage])
 			,[SiteAddress] = COALESCE(@SiteAddress,[SiteAddress])

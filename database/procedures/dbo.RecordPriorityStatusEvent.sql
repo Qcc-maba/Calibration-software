@@ -239,21 +239,25 @@ BEGIN
                 THEN 'RepeatedWithinWindow'
         END;
 
-    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it
-       from the device's status as the summary screen set it, now: the validator moves the device on
-       later, and the sender may run minutes after. H1 / H2 repeat the conclusion of the report they
-       sign, as the workstations do. By status name: the ids differ between STAGE and PROD. */
+    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it,
+       now, from the verdict the app saved when it generated the report (MBA-1074,
+       OrderDetailsItems.CalibrationConclusion): the device status moves on through the process
+       (MBA-918), and the sender may run minutes after. A line with no saved verdict (generated
+       before MBA-1074) falls back to the device's status as the summary screen set it, by status
+       name: the ids differ between STAGE and PROD. H1 / H2 repeat the conclusion of the report
+       they sign, as the workstations do. */
     DECLARE @Conclusion VARCHAR(16) = NULL;
     IF @Reason IS NULL AND @Code IN ('GR', 'UG')
-        SELECT @Conclusion = CASE s.StatusDescriptionENG
-                                 WHEN 'TestedMetTheStandard'         THEN '99'
-                                 WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
-                                 WHEN 'CannotBeDetermined'           THEN '39'
-                             END
-        FROM (SELECT TOP (1) d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
+        SELECT @Conclusion = COALESCE(i.CalibrationConclusion,
+                                      CASE s.StatusDescriptionENG
+                                          WHEN 'TestedMetTheStandard'         THEN '99'
+                                          WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
+                                          WHEN 'CannotBeDetermined'           THEN '39'
+                                      END)
+        FROM (SELECT TOP (1) d.CalibrationConclusion, d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
               WHERE d.OrderDetailsItemId = @OrderDetailsItemId AND d.Doc = @Doc AND d.IsDeleted = 0
               ORDER BY d.OrderDetailId) AS i   /* the id alone is not unique (database/CLAUDE.md) */
-        JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
+        LEFT JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
     ELSE IF @Reason IS NULL AND @Code IN ('H1', 'H2')
         SET @Conclusion = (SELECT TOP (1) Conclusion FROM dbo.PriorityStatusOutbox
                            WHERE Doc = @Doc AND State <> 'Refused' AND StatusCode IN ('GR', 'UG')
