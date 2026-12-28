@@ -69,6 +69,7 @@ BEGIN
         BeforeHumidityTolerance      DECIMAL(18,6) NULL,
         BeforeCalibrationStatusId    INT           NULL,
         BeforeRemarksLockedDate      DATETIME2(0)  NULL,
+        /* BeforeCalibrationConclusion VARCHAR(2) NULL is added below (MBA-1074) */
         /* [{cycleUid, toleranceValue, toleranceStart, toleranceEnd, secondaryToleranceValue, ...}] */
         BeforeCycleTolerances        NVARCHAR(MAX) NULL,
         /* [{pointId, tolerance, serialNumber, mbaReportNumber}] - the sensor table's rows */
@@ -98,6 +99,13 @@ IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforeCycleTolerances') IS NULL
 GO
 IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforePointValues') IS NULL
     ALTER TABLE dbo.CalibrationReportRevision ADD BeforePointValues NVARCHAR(MAX) NULL;
+GO
+
+/* MBA-1074: the report's verdict (OrderDetailsItems.CalibrationConclusion) as issued, so a cancelled
+   correction puts it back like the status and the lock, and the portal shows it while a correction is
+   open (dbo.fnCalibrationConclusion) */
+IF COL_LENGTH('dbo.CalibrationReportRevision', 'BeforeCalibrationConclusion') IS NULL
+    ALTER TABLE dbo.CalibrationReportRevision ADD BeforeCalibrationConclusion VARCHAR(2) NULL;
 GO
 
 /* MBA-1030 part 3: the calibrator's Send of the update - a report with a separate approver is issued by

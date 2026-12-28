@@ -259,7 +259,7 @@ odi.BillingCycles,
 odi.ShouldShowCertificateIcon,
 odi.ReportPageSettings,          -- MBA-1005: the Report screen's choices (JSON), for the approver
 -- MBA-1074: the calibration's result as Priority's conclusion code (99/37/38/39/40/45), for calibration
--- history: the app's saved verdict, else Priority's (MABA 2000), else the device status. NULL = none.
+-- history: the issued result only (signed, or the issued one while a correction is open); see dbo.fnCalibrationConclusion. NULL = none.
 cc.CalibrationConclusion,
 odi.RequiredProbability,
 odi.ReportLanguage,
@@ -321,7 +321,7 @@ LEFT JOIN [dbo].[Customers] as custp ON custp.CustomerId = wpp.CustomerId
 LEFT JOIN [dbo].[CrmPartInfo]    as cpi ON cpi.PartName = odp.PartName
 LEFT JOIN [dbo].[CrmCatalogText] as cct ON cct.PART     = cpi.PART
 LEFT JOIN [dbo].[CrmDeviceText]  as cdt ON cdt.SERN = odi.SERN
-OUTER APPLY dbo.fnCalibrationConclusion(odi.Doc, odi.CalibrationConclusion, odi.CalibrationStatusId) as cc -- MBA-1074
+OUTER APPLY dbo.fnCalibrationConclusion(odi.OrderDetailId, odi.OrderDetailsItemId, odi.Doc, odi.CalibrationConclusion, odi.RemarksLockedDate, odi.CalibrationStatusId) as cc -- MBA-1074
 OUTER APPLY
 (
 SELECT 

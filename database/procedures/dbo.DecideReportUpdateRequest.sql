@@ -310,7 +310,7 @@ BEGIN
          Reason, UpdateCause, CalibratorId, Status,
          BaseMbaReportNumber, BeforeSerialNumber, BeforeNextCalibrationDate, BeforeActualCalibrationDate,
          BeforeTolerance, BeforeHumidityTolerance, BeforeCalibrationStatusId, BeforeRemarksLockedDate,
-         BeforeCycleTolerances, BeforePointValues, OpenedByUserId)
+         BeforeCycleTolerances, BeforePointValues, OpenedByUserId, BeforeCalibrationConclusion)
     SELECT x.OrderDetailId, x.OrderDetailsItemId,
            1 + (SELECT ISNULL(MAX(lv), 0)
                 FROM (SELECT MAX(CAST(rv.UpdateLevel AS INT)) AS lv
@@ -342,7 +342,8 @@ BEGIN
             FROM dbo.MeasurmentPointsToOrderDetailsItems AS p
             WHERE p.OrderDetailsItemId = x.OrderDetailsItemId AND p.IsDeleted = 0
             FOR JSON PATH, INCLUDE_NULL_VALUES),
-           @UserId
+           @UserId,
+           x.CalibrationConclusion   /* MBA-1074: the issued verdict, put back by a cancelled correction */
     FROM @Items AS i
     INNER JOIN dbo.OrderDetailsItems AS x
         ON x.OrderDetailId = i.OrderDetailId AND x.OrderDetailsItemId = i.OrderDetailsItemId;

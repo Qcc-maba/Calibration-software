@@ -62,6 +62,8 @@
                         the steps one Send produces (GR, CD, H1, H2). The app gives every Send its own
                         key, so a double Send would otherwise reach Priority as two reports. A
                         rejection, hold or update-report step in between makes it a real second action.
+                        So does a GR / UG whose conclusion differs from the earlier one's: the report
+                        was sent again with a corrected verdict (MBA-1074).
                         AC and CD are once-only anyway.
 
     Concurrency: calls are serialised per Doc with an application lock, so two signatures arriving
@@ -181,6 +183,26 @@ BEGIN
                                      AND StatusCode IN ('UD', 'UM', 'UF')
                                    ORDER BY OutboxId DESC);
 
+    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it,
+       now, from the verdict the app saved when it generated the report (MBA-1074,
+       OrderDetailsItems.CalibrationConclusion): the device status moves on through the process
+       (MBA-918), and the sender may run minutes after. A line with no saved verdict (generated
+       before MBA-1074) falls back to the device's status as the summary screen set it, by status
+       name: the ids differ between STAGE and PROD. Worked out before the rules: a report sent again
+       with another verdict is a correction, not a repeat (review of PR #175). */
+    DECLARE @GenConclusion VARCHAR(16) = NULL;
+    IF @Code IN ('GR', 'UG')
+        SELECT @GenConclusion = COALESCE(i.CalibrationConclusion,
+                                         CASE s.StatusDescriptionENG
+                                             WHEN 'TestedMetTheStandard'         THEN '99'
+                                             WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
+                                             WHEN 'CannotBeDetermined'           THEN '39'
+                                         END)
+        FROM (SELECT TOP (1) d.CalibrationConclusion, d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
+              WHERE d.OrderDetailsItemId = @OrderDetailsItemId AND d.Doc = @Doc AND d.IsDeleted = 0
+              ORDER BY d.OrderDetailId) AS i   /* the id alone is not unique (database/CLAUDE.md) */
+        LEFT JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
+
     SET @Reason =
         CASE
             WHEN NOT EXISTS (SELECT 1 FROM dbo.PriorityCalibrationStatusCodes
@@ -232,6 +254,9 @@ BEGIN
                              WHERE r.Doc = @Doc AND r.StatusCode = @Code AND r.State <> 'Refused'
                                AND ISNULL(r.UserId, -1) = ISNULL(@UserId, -1)
                                AND r.RecordedAt > DATEADD(SECOND, -120, SYSUTCDATETIME())
+                               /* a report sent again with another verdict is a real correction */
+                               AND (@Code NOT IN ('GR', 'UG')
+                                    OR ISNULL(r.Conclusion, '') = ISNULL(@GenConclusion, ''))
                                AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS b
                                                WHERE b.Doc = @Doc AND b.OutboxId > r.OutboxId
                                                  AND b.State <> 'Refused'
@@ -239,25 +264,11 @@ BEGIN
                 THEN 'RepeatedWithinWindow'
         END;
 
-    /* The calibration conclusion Priority keeps with the report (MBA_STATUSNAME). GR / UG take it,
-       now, from the verdict the app saved when it generated the report (MBA-1074,
-       OrderDetailsItems.CalibrationConclusion): the device status moves on through the process
-       (MBA-918), and the sender may run minutes after. A line with no saved verdict (generated
-       before MBA-1074) falls back to the device's status as the summary screen set it, by status
-       name: the ids differ between STAGE and PROD. H1 / H2 repeat the conclusion of the report
+    /* GR / UG carry the conclusion worked out above; H1 / H2 repeat the conclusion of the report
        they sign, as the workstations do. */
     DECLARE @Conclusion VARCHAR(16) = NULL;
     IF @Reason IS NULL AND @Code IN ('GR', 'UG')
-        SELECT @Conclusion = COALESCE(i.CalibrationConclusion,
-                                      CASE s.StatusDescriptionENG
-                                          WHEN 'TestedMetTheStandard'         THEN '99'
-                                          WHEN 'TestedDidn''tMeetTheStandards' THEN '37'
-                                          WHEN 'CannotBeDetermined'           THEN '39'
-                                      END)
-        FROM (SELECT TOP (1) d.CalibrationConclusion, d.CalibrationStatusId FROM dbo.OrderDetailsItems AS d
-              WHERE d.OrderDetailsItemId = @OrderDetailsItemId AND d.Doc = @Doc AND d.IsDeleted = 0
-              ORDER BY d.OrderDetailId) AS i   /* the id alone is not unique (database/CLAUDE.md) */
-        LEFT JOIN dbo.Statuses AS s ON s.StatusId = i.CalibrationStatusId;
+        SET @Conclusion = @GenConclusion;
     ELSE IF @Reason IS NULL AND @Code IN ('H1', 'H2')
         SET @Conclusion = (SELECT TOP (1) Conclusion FROM dbo.PriorityStatusOutbox
                            WHERE Doc = @Doc AND State <> 'Refused' AND StatusCode IN ('GR', 'UG')

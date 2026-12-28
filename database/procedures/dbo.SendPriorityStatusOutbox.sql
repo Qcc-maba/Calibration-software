@@ -50,7 +50,7 @@
         AUTHNAME       user names are spelled that way on the workstations); '' / ' ' without a user
         CDATE / UDATE  EventAt, in Priority's minutes since 1988-01-01 (local time, like the lab's)
         FDATE 0, LSTATCODE ''                      as the workstations leave them
-        MBA_STATUSNAME the calibration conclusion (outbox Conclusion: 99 / 37 / 39) on GR, UG and the
+        MBA_STATUSNAME the calibration conclusion (outbox Conclusion: 99 / 37 / 38 / 39 / 40 / 45, MBA-1074) on GR, UG and the
                        H1 / H2 after them, '' otherwise. Priority checks it is a customer number;
                        '' passes (an empty customer exists).
         NEXTCALIBDATE  AC: CDATE + 732 days, the lab's placeholder; GR, CD: the device row's

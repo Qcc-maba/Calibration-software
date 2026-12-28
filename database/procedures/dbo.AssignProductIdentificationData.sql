@@ -147,7 +147,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @ShouldShowGraphV BIT = NULL, 
 @ShouldShowCertificateIcon BIT = NULL,
 @ReportPageSettings NVARCHAR(1000) = NULL,	/* MBA-1005: JSON, NULL leaves it (see the header) */
-@CalibrationConclusion VARCHAR(2) = NULL,	/* MBA-1074: Priority conclusion code, NULL leaves it (see the header) */
+@CalibrationConclusion VARCHAR(10) = NULL,	/* MBA-1074: Priority conclusion code, NULL leaves it (see the header). Wider than a code on purpose: '999' must fail, not become '99' */
 @RequiredProbability TINYINT = NULL,
 @ReportLanguage NVARCHAR(50) = NULL,
 @SiteAddress NVARCHAR(100) = NULL,

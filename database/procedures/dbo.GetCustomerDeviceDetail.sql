@@ -58,7 +58,8 @@ GO
 --   measurementUnitLong,
 --   latestOrderDetailsItemId, isRegistered, visitCount        -- MBA-996
 --   calibrationConclusion  -- MBA-1074: the latest calibration's result as Priority's conclusion
---                             code (99/37/38/39/40/45, NULL: none), dbo.fnCalibrationConclusion
+--                             code (99/37/38/39/40/45, NULL: none), dbo.fnCalibrationConclusion -
+--                             the issued result only, never an unsigned draft (review of PR #175)
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCustomerDeviceDetail]
     @LoggedInUserEmail NVARCHAR(100),
@@ -145,7 +146,7 @@ BEGIN
     LEFT JOIN [dbo].[SpecificationReference]     AS dsr ON dsr.ID                      = v.SpecificationReferenceId
     LEFT JOIN [dbo].[CustomerSites]              AS dcs ON dcs.CustomerSiteId          = v.CustomerSiteId
                                                        AND dcs.CustomerId              = v.CustomerId
-    OUTER APPLY dbo.fnCalibrationConclusion(li.Doc, li.CalibrationConclusion, li.CalibrationStatusId) AS cc
+    OUTER APPLY dbo.fnCalibrationConclusion(li.OrderDetailId, li.OrderDetailsItemId, li.Doc, li.CalibrationConclusion, li.RemarksLockedDate, li.CalibrationStatusId) AS cc
     WHERE v.CustomerDeviceID = @CustomerDeviceId
     OPTION (RECOMPILE);
 END

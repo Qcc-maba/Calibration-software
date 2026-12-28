@@ -136,7 +136,8 @@ BEGIN TRY
     /* ---- setup: A gets a full first report; B, C, D, E an opening -------------------------------- */
     /* A met the standard (the summary screen's verdict, by status name): its GR carries 99. */
     UPDATE dbo.OrderDetailsItems
-    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard')
+    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard'),
+        CalibrationConclusion = NULL   /* MBA-1074: a saved verdict would win over the status */
     WHERE OrderDetailsItemId = @A;
     INSERT @R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @A, @StatusCode = 'AC', @EventKey = N'ts:ac', @UserId = @U1;
     INSERT @R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @A, @StatusCode = 'GR', @EventKey = N'ts:r1', @UserId = @U1;

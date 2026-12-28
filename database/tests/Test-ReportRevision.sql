@@ -168,10 +168,11 @@ BEGIN CATCH
     INSERT @Out SELECT N'2 open', N'2c level after the archive', N'no error', LEFT(ERROR_MESSAGE(), 200), N'FAIL';
 END CATCH;
 
-/* 2d rejecting the decided request cancels the revision and puts the lock back */
+/* 2d rejecting the decided request cancels the revision and puts the lock back - and the issued
+   verdict (MBA-1074: a PDF generated during the correction saved 37 over the issued 99) */
 BEGIN TRY
     BEGIN TRAN;
-    UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = '2026-12-01 10:00:00'
+    UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = '2026-12-01 10:00:00', CalibrationConclusion = '99'
     WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
     INSERT dbo.CustomerPortalRequest (RequestType, CustomerId, SubmittedByEmail, OrderDetailsItemId, Reason)
     VALUES (N'ReportUpdate', @Cust, N'mba1030t@example.invalid', @Item, N'MBA1030T wrong expiry date');
@@ -179,16 +180,18 @@ BEGIN TRY
     INSERT dbo.CustomerPortalRequestItem (CustomerPortalRequestId, OrderDetailsItemId, MbaReportNumber) VALUES (@Req, @Item, @Base);
     TRUNCATE TABLE #D;
     INSERT #D EXEC dbo.DecideReportUpdateRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req, @UpdateCause = N'Lab';
+    UPDATE dbo.OrderDetailsItems SET CalibrationConclusion = '37'
+    WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
     TRUNCATE TABLE #Res;
     INSERT #Res EXEC dbo.ResolveCustomerPortalRequest @LoggedInUserEmail = @Decider, @CustomerPortalRequestId = @Req,
         @Status = N'Rejected', @ResolutionNotes = N'MBA1030T not our mistake after all';
     SELECT @S = CONCAT(rv.Status, N'/', IIF(x.RemarksLockedDate = '2026-12-01 10:00:00', N'relocked', N'?'), N'/',
-                       IIF(rv.ClosedDate IS NOT NULL, N'closed', N'?'))
+                       IIF(rv.ClosedDate IS NOT NULL, N'closed', N'?'), N'/', x.CalibrationConclusion)
     FROM dbo.CalibrationReportRevision AS rv
     INNER JOIN dbo.OrderDetailsItems AS x ON x.OrderDetailId = rv.OrderDetailId AND x.OrderDetailsItemId = rv.OrderDetailsItemId
     WHERE rv.CustomerPortalRequestId = @Req;
-    INSERT @Out SELECT N'2 open', N'2d reject: revision Cancelled, lock restored', N'Cancelled/relocked/closed', @S,
-           IIF(@S = N'Cancelled/relocked/closed', N'PASS', N'FAIL');
+    INSERT @Out SELECT N'2 open', N'2d reject: revision Cancelled, lock and verdict restored', N'Cancelled/relocked/closed/99', @S,
+           IIF(@S = N'Cancelled/relocked/closed/99', N'PASS', N'FAIL');
     ROLLBACK;
 END TRY
 BEGIN CATCH

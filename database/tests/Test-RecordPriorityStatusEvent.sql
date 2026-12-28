@@ -237,7 +237,8 @@ BEGIN
 
     /* The summary screen's verdict, as the device status (by name: the ids differ between servers). */
     UPDATE dbo.OrderDetailsItems
-    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard')
+    SET CalibrationStatusId = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard'),
+        CalibrationConclusion = NULL   /* MBA-1074: a saved verdict would win over the status */
     WHERE OrderDetailsItemId = @Item3;
 
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item3, @StatusCode = 'AC', @EventKey = N's:ac', @UserId = @U1;

@@ -53,6 +53,7 @@ GO
 -- 2026-12-28 - MBA-1074: calibrationConclusion, the last calibration's result as Priority's
 --              conclusion code (dbo.fnCalibrationConclusion). deviceStatus follows the device
 --              through the process (MBA-918) and stops being the result once it is packed or sent.
+--              Issued results only: an unsigned draft verdict is not shown (review of PR #175).
 --
 -- Output (17 columns):
 --   id, deviceStatus, lastCalibration, nextCalibration, serialNumber, calibrationLocation,
@@ -105,7 +106,7 @@ BEGIN
     LEFT JOIN [dbo].[Statuses]           AS st  ON st.StatusId           = li.CalibrationStatusId
     LEFT JOIN [dbo].[OrdersProductTypes] AS pt  ON pt.OrdersProductTypeId  = od.OrdersProductTypeId
     LEFT JOIN [dbo].[OrdersProductTypes] AS dpt ON dpt.OrdersProductTypeId = v.OrdersProductTypeId
-    OUTER APPLY dbo.fnCalibrationConclusion(li.Doc, li.CalibrationConclusion, li.CalibrationStatusId) AS cc
+    OUTER APPLY dbo.fnCalibrationConclusion(li.OrderDetailId, li.OrderDetailsItemId, li.Doc, li.CalibrationConclusion, li.RemarksLockedDate, li.CalibrationStatusId) AS cc
     ORDER BY v.LastCalibrationDate DESC, v.CustomerDeviceID DESC
     OPTION (RECOMPILE);
 END
