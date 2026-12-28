@@ -36,6 +36,10 @@
 
     Never deletes. A row we hold that Priority no longer has is reported by a full refresh, not
     removed: Priority owns this data (session1 decision 17).
+
+    MBA-1074: each step also carries its conclusion (MBA_STATUSNAME -> Conclusion), so the portal and
+    calibration history can show the result of a MABA 2000 calibration (dbo.fnCalibrationConclusion).
+    Rows fetched before that change get it on the next full refresh.
 */
 /*
     QUOTED_IDENTIFIER / ANSI_NULLS must be ON: set explicitly so the object does not depend on the client that deploys it (sqlcmd defaults
@@ -108,13 +112,14 @@ BEGIN
         CDATE              INT           NULL,
         UDATE              INT           NULL,
         StatusByUserName   NVARCHAR(40)  COLLATE DATABASE_DEFAULT NULL,
-        UpdateReportNumber NVARCHAR(16)  COLLATE DATABASE_DEFAULT NULL
+        UpdateReportNumber NVARCHAR(16)  COLLATE DATABASE_DEFAULT NULL,
+        Conclusion         VARCHAR(16)   COLLATE DATABASE_DEFAULT NULL   /* MBA-1074: MBA_STATUSNAME */
     );
 
     /* The remote SELECT, without its WHERE. No string literals inside, so the only quoting
        below is the one level OPENQUERY needs. */
     DECLARE @RemoteSelect NVARCHAR(1000) = N'SELECT l.DOC, l.KLINE, s.STATCODE, l.CDATE, l.UDATE, '
-        + N'system.dbo.tabula_hebconvert(l.CALIB_USERNAME) AS CALIB_USERNAME, l.MBA_UPDTRPORTNUM '
+        + N'system.dbo.tabula_hebconvert(l.CALIB_USERNAME) AS CALIB_USERNAME, l.MBA_UPDTRPORTNUM, l.MBA_STATUSNAME '
         + N'FROM amaba.dbo.MBA_CALIBSTATSLOG AS l '
         + N'JOIN amaba.dbo.MBA_CALIBSTATUSES AS s ON s.CALIBSTATUSES = l.CALIBSTATUSES ';
 
@@ -133,8 +138,8 @@ BEGIN
         SET @Where = N'WHERE l.UDATE >= ' + CAST(@Watermark AS NVARCHAR(12))
                    + N' AND l.DOC BETWEEN ' + CAST(@MinDoc AS NVARCHAR(12))
                    + N' AND ' + CAST(@MaxDoc AS NVARCHAR(12));
-        SET @Sql = N'INSERT INTO #Src (Doc, Kline, StatusCode, CDATE, UDATE, StatusByUserName, UpdateReportNumber) '
-                 + N'SELECT DOC, KLINE, STATCODE, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM '
+        SET @Sql = N'INSERT INTO #Src (Doc, Kline, StatusCode, CDATE, UDATE, StatusByUserName, UpdateReportNumber, Conclusion) '
+                 + N'SELECT DOC, KLINE, STATCODE, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM, MBA_STATUSNAME '
                  + N'FROM OPENQUERY(' + @PriorityLink + N', ''' + REPLACE(@RemoteSelect + @Where, N'''', N'''''') + N''')';
         EXEC sys.sp_executesql @Sql;
         SET @RoundTrips += 1;
@@ -172,8 +177,8 @@ BEGIN
         FROM @Batch;
 
         SET @Where = N'WHERE l.DOC IN (' + @List + N')';
-        SET @Sql = N'INSERT INTO #Src (Doc, Kline, StatusCode, CDATE, UDATE, StatusByUserName, UpdateReportNumber) '
-                 + N'SELECT DOC, KLINE, STATCODE, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM '
+        SET @Sql = N'INSERT INTO #Src (Doc, Kline, StatusCode, CDATE, UDATE, StatusByUserName, UpdateReportNumber, Conclusion) '
+                 + N'SELECT DOC, KLINE, STATCODE, CDATE, UDATE, CALIB_USERNAME, MBA_UPDTRPORTNUM, MBA_STATUSNAME '
                  + N'FROM OPENQUERY(' + @PriorityLink + N', ''' + REPLACE(@RemoteSelect + @Where, N'''', N'''''') + N''')';
         EXEC sys.sp_executesql @Sql;
         SET @RoundTrips += 1;
@@ -193,15 +198,17 @@ BEGIN
         LoadedAt           DATETIME2(0)  NULL,
         StatusByUserName   NVARCHAR(40)  COLLATE DATABASE_DEFAULT NULL,
         UpdateReportNumber NVARCHAR(16)  COLLATE DATABASE_DEFAULT NULL,
+        Conclusion         VARCHAR(16)   COLLATE DATABASE_DEFAULT NULL,
         PRIMARY KEY (Doc, Kline)
     );
 
-    INSERT INTO #Shaped (Doc, Kline, StatusCode, StatusDate, LoadedAt, StatusByUserName, UpdateReportNumber)
+    INSERT INTO #Shaped (Doc, Kline, StatusCode, StatusDate, LoadedAt, StatusByUserName, UpdateReportNumber, Conclusion)
     SELECT d.Doc, d.Kline, d.StatusCode,
            CASE WHEN d.CDATE > 0 THEN DATEADD(MINUTE, d.CDATE, @Epoch) END,
            CASE WHEN d.UDATE > 0 THEN DATEADD(MINUTE, d.UDATE, @Epoch) END,
            NULLIF(LTRIM(RTRIM(d.StatusByUserName)), N''),
-           NULLIF(LTRIM(RTRIM(d.UpdateReportNumber)), N'')
+           NULLIF(LTRIM(RTRIM(d.UpdateReportNumber)), N''),
+           NULLIF(LTRIM(RTRIM(d.Conclusion)), '')
     FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY s.Doc, s.Kline ORDER BY s.UDATE DESC) AS rn
           FROM #Src AS s
           JOIN #Wanted AS w ON w.Doc = s.Doc) AS d
@@ -220,7 +227,8 @@ BEGIN
        OR ISNULL(g.StatusDate, '1900-01-01')       <> ISNULL(s.StatusDate, '1900-01-01')
        OR ISNULL(g.LoadedAt, '1900-01-01')         <> ISNULL(s.LoadedAt, '1900-01-01')
        OR ISNULL(g.StatusByUserName, N'')          <> ISNULL(s.StatusByUserName, N'')
-       OR ISNULL(g.UpdateReportNumber, N'')        <> ISNULL(s.UpdateReportNumber, N'');
+       OR ISNULL(g.UpdateReportNumber, N'')        <> ISNULL(s.UpdateReportNumber, N'')
+       OR ISNULL(g.Conclusion, '')                 <> ISNULL(s.Conclusion, '');
 
     /* Codes: Hebrew text and Priority id for the codes we know; any code Priority has that the
        seed does not is added as 'Unknown' so it shows up instead of vanishing. */
@@ -302,11 +310,12 @@ BEGIN
              dest.LoadedAt           = src.LoadedAt,
              dest.StatusByUserName   = src.StatusByUserName,
              dest.UpdateReportNumber = src.UpdateReportNumber,
+             dest.Conclusion         = src.Conclusion,
              dest.FetchedAt          = SYSUTCDATETIME()
         WHEN NOT MATCHED BY TARGET THEN
-             INSERT (Doc, Kline, StatusCode, StatusDate, LoadedAt, StatusByUserName, UpdateReportNumber)
+             INSERT (Doc, Kline, StatusCode, StatusDate, LoadedAt, StatusByUserName, UpdateReportNumber, Conclusion)
              VALUES (src.Doc, src.Kline, src.StatusCode, src.StatusDate, src.LoadedAt,
-                     src.StatusByUserName, src.UpdateReportNumber);
+                     src.StatusByUserName, src.UpdateReportNumber, src.Conclusion);
 
         /* Mark every Doc whose whole log was just fetched, including those that came back empty. */
         MERGE dbo.PriorityCalibrationStatusFetch WITH (HOLDLOCK) AS dest

@@ -50,12 +50,16 @@ GO
 --              of 22 ישקר entities; the old single-customer rule showed him an empty portal.
 --              customerName says which company each device belongs to (front end: MBA-942).
 --
--- Output (16 columns):
+-- 2026-12-28 - MBA-1074: calibrationConclusion, the last calibration's result as Priority's
+--              conclusion code (dbo.fnCalibrationConclusion). deviceStatus follows the device
+--              through the process (MBA-918) and stops being the result once it is packed or sent.
+--
+-- Output (17 columns):
 --   id, deviceStatus, lastCalibration, nextCalibration, serialNumber, calibrationLocation,
 --   deviceDescription, deviceManufacturer, deviceModel, sku, shippingMethod, lastReport,
 --   customerName,
 --   latestOrderDetailsItemId (NULL: never calibrated), isRegistered (1: exists in Priority),
---   visitCount
+--   visitCount, calibrationConclusion (99/37/38/39/40/45, NULL: none recorded)
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCustomerDeviceList]
     @LoggedInUserEmail NVARCHAR(100)
@@ -91,6 +95,7 @@ BEGIN
         ,v.LatestOrderDetailsItemId                                               AS latestOrderDetailsItemId
         ,v.IsRegistered                                                           AS isRegistered
         ,v.VisitCount                                                             AS visitCount
+        ,cc.CalibrationConclusion                                                 AS calibrationConclusion
     /* MBA-1086: the function, not the view - see the header */
     FROM dbo.GetPortalCustomerIds(@LoggedInUserEmail) AS mine
     CROSS APPLY dbo.fnCustomerDevices(mine.CustomerId) AS v
@@ -100,6 +105,7 @@ BEGIN
     LEFT JOIN [dbo].[Statuses]           AS st  ON st.StatusId           = li.CalibrationStatusId
     LEFT JOIN [dbo].[OrdersProductTypes] AS pt  ON pt.OrdersProductTypeId  = od.OrdersProductTypeId
     LEFT JOIN [dbo].[OrdersProductTypes] AS dpt ON dpt.OrdersProductTypeId = v.OrdersProductTypeId
+    OUTER APPLY dbo.fnCalibrationConclusion(li.Doc, li.CalibrationConclusion, li.CalibrationStatusId) AS cc
     ORDER BY v.LastCalibrationDate DESC, v.CustomerDeviceID DESC
     OPTION (RECOMPILE);
 END

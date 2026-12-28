@@ -174,5 +174,37 @@ BEGIN
     END CATCH;
 END;
 
+/* ---- the result the screens show: dbo.fnCalibrationConclusion -------------------------------- */
+DECLARE @FItem INT, @FDoc INT, @FOd INT;
+SELECT TOP (1) @FItem = i.OrderDetailsItemId, @FDoc = i.Doc, @FOd = i.OrderDetailId
+FROM dbo.OrderDetailsItems AS i
+WHERE i.IsDeleted = 0 AND i.Doc IS NOT NULL
+ORDER BY i.OrderDetailsItemId DESC;
+
+IF @FItem IS NULL
+    INSERT @Out VALUES (N'fnCalibrationConclusion', N'a line with a Doc', N'none found', N'SKIP');
+ELSE
+BEGIN
+    SET @Err = NULL; SET @V = NULL;
+    BEGIN TRY
+    BEGIN TRANSACTION;
+        DECLARE @Met INT = (SELECT StatusId FROM dbo.Statuses WHERE StatusDescriptionENG = 'TestedMetTheStandard');
+        DELETE FROM dbo.PriorityCalibrationStatusLog WHERE Doc = @FDoc;   /* rolled back */
+        SET @V = (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FDoc, NULL, @Met));
+        INSERT dbo.PriorityCalibrationStatusLog (Doc, Kline, StatusCode, Conclusion) VALUES (@FDoc, 1, 'GR', '40'),
+                                                                                         (@FDoc, 2, 'H1', NULL);
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FDoc, NULL, @Met)));
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FDoc, '45', @Met)));
+        SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(NULL, NULL, NULL)));
+    ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE();
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END CATCH;
+    INSERT @Out SELECT N'result: status only, then Priority''s log, then the saved verdict; none at all',
+           N'99/40/45/-', ISNULL(@Err, @V), IIF(@Err IS NULL AND @V = N'99/40/45/-', N'PASS', N'FAIL');
+END;
+
 /* The procedures above return result sets of their own; this table is the last one. */
 SELECT Seq, Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

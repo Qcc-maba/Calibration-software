@@ -57,6 +57,8 @@ GO
 --   resolution, requiredProbability, visualCheck, reportLanguage, calibrationComment,
 --   measurementUnitLong,
 --   latestOrderDetailsItemId, isRegistered, visitCount        -- MBA-996
+--   calibrationConclusion  -- MBA-1074: the latest calibration's result as Priority's conclusion
+--                             code (99/37/38/39/40/45, NULL: none), dbo.fnCalibrationConclusion
 -- =============================================
 CREATE OR ALTER PROCEDURE [dbo].[GetCustomerDeviceDetail]
     @LoggedInUserEmail NVARCHAR(100),
@@ -117,6 +119,7 @@ BEGIN
         ,v.LatestOrderDetailsItemId                                               AS latestOrderDetailsItemId
         ,v.IsRegistered                                                           AS isRegistered
         ,v.VisitCount                                                             AS visitCount
+        ,cc.CalibrationConclusion                                                 AS calibrationConclusion
     /* Ownership guard: the device must belong to one of the caller's own customers. */
     FROM dbo.GetPortalCustomerIds(@LoggedInUserEmail) AS mine
     JOIN dbo.vwCustomerDevices                   AS v   ON v.CustomerId = mine.CustomerId
@@ -142,6 +145,7 @@ BEGIN
     LEFT JOIN [dbo].[SpecificationReference]     AS dsr ON dsr.ID                      = v.SpecificationReferenceId
     LEFT JOIN [dbo].[CustomerSites]              AS dcs ON dcs.CustomerSiteId          = v.CustomerSiteId
                                                        AND dcs.CustomerId              = v.CustomerId
+    OUTER APPLY dbo.fnCalibrationConclusion(li.Doc, li.CalibrationConclusion, li.CalibrationStatusId) AS cc
     WHERE v.CustomerDeviceID = @CustomerDeviceId
     OPTION (RECOMPILE);
 END
