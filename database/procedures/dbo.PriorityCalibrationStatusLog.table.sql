@@ -50,7 +50,9 @@ BEGIN
                                                          refresh watermark                              */
         StatusByUserName    NVARCHAR(40)   NULL,      /* CALIB_USERNAME, via tabula_hebconvert          */
         UpdateReportNumber  NVARCHAR(16)   NULL,      /* MBA_UPDTRPORTNUM, empty for a normal report    */
-        FetchedAt           DATETIME2(3)   NOT NULL
+        Conclusion          VARCHAR(16)    NULL,      /* MBA_STATUSNAME, the calibration conclusion
+                                                         (99/37/38/39/40/45), mostly on GR; MBA-1074     */
+        FetchedAt          DATETIME2(3)   NOT NULL
             CONSTRAINT DF_PriorityCalibrationStatusLog_FetchedAt DEFAULT (SYSUTCDATETIME()),
         CONSTRAINT PK_PriorityCalibrationStatusLog PRIMARY KEY CLUSTERED (Doc, Kline)
     );

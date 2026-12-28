@@ -86,6 +86,15 @@
     or a first value on a line that has none, is never refused; the app's approver session does not
     send it at all.
 
+    MBA-1074: @CalibrationConclusion is the verdict of the report being generated, as Priority's
+    conclusion code (99, 37, 38, 39, 40, 45; see schema/dbo.OrderDetailsItems.CalibrationConclusion.sql).
+    NULL leaves it; any other value is refused (51000) before anything is written. The column is the
+    latest GENERATED report's verdict, also after the calibrator's Send: a report the approver sends
+    back is fixed and generated again, and its GR must carry the new verdict (review of PR #175,
+    round 2). What was issued is not kept here but on the approver's H2 in dbo.PriorityStatusOutbox
+    (see dbo.fnCalibrationConclusion); a cancelled correction puts the issued verdict back here
+    (dbo.ResolveCustomerPortalRequest).
+
     MBA-1038: @ThermocoupleType is the customer's thermocouple type (T, S, R, K, J, E;
     database/schema/dbo.OrderDetailsItems.ThermocoupleType.sql). With one, the sensors table converts
     the sensor's mV reading to temperature with the type's ASTM E230 table. NULL leaves it, ''
@@ -140,6 +149,7 @@ CREATE OR ALTER PROCEDURE [dbo].[AssignProductIdentificationData]
 @ShouldShowGraphV BIT = NULL, 
 @ShouldShowCertificateIcon BIT = NULL,
 @ReportPageSettings NVARCHAR(1000) = NULL,	/* MBA-1005: JSON, NULL leaves it (see the header) */
+@CalibrationConclusion VARCHAR(10) = NULL,	/* MBA-1074: Priority conclusion code, NULL leaves it (see the header). Wider than a code on purpose: '999' must fail, not become '99' */
 @RequiredProbability TINYINT = NULL,
 @ReportLanguage NVARCHAR(50) = NULL,
 @SiteAddress NVARCHAR(100) = NULL,
@@ -257,6 +267,10 @@ BEGIN
 	IF @ReportPageSettings IS NOT NULL AND ISJSON(@ReportPageSettings, OBJECT) <> 1
 		THROW 51000, 'ReportPageSettings must be a JSON object.', 1;
 
+	SET @CalibrationConclusion = NULLIF(LTRIM(RTRIM(@CalibrationConclusion)), '');
+	IF @CalibrationConclusion IS NOT NULL AND @CalibrationConclusion NOT IN ('99', '37', '38', '39', '40', '45')
+		THROW 51000, 'CalibrationConclusion must be one of 99, 37, 38, 39, 40, 45.', 1;
+
 	IF @ReportPageSettings IS NOT NULL
 	BEGIN
 		DECLARE @PageSettingsUserId INT, @StoredPageSettings NVARCHAR(1000), @PageMainId INT,
@@ -341,6 +355,7 @@ BEGIN
 					   ,[ShouldShowGraphV]
 					   ,[ShouldShowCertificateIcon]
 					   ,[ReportPageSettings]
+					   ,[CalibrationConclusion]
 					   ,[RequiredProbability]
 					   ,[ReportLanguage]
 					   ,[SiteAddress]
@@ -385,6 +400,7 @@ BEGIN
 					@ShouldShowGraphV,
 					@ShouldShowCertificateIcon,
 					@ReportPageSettings,
+					@CalibrationConclusion,
 					@RequiredProbability,
 					@ReportLanguage,
 					@SiteAddress,
@@ -447,6 +463,8 @@ BEGIN
 			,[ShouldShowGraphV] = COALESCE(@ShouldShowGraphV,[ShouldShowGraphV])
 			,[ShouldShowCertificateIcon] = COALESCE(@ShouldShowCertificateIcon,[ShouldShowCertificateIcon])
 			,[ReportPageSettings] = COALESCE(@ReportPageSettings,[ReportPageSettings])
+			/* MBA-1074: the latest generated report's verdict (see the header) */
+			,[CalibrationConclusion] = COALESCE(@CalibrationConclusion,[CalibrationConclusion])
 			,[RequiredProbability] = COALESCE(@RequiredProbability,[RequiredProbability])
 			,[ReportLanguage] = COALESCE(@ReportLanguage,[ReportLanguage])
 			,[SiteAddress] = COALESCE(@SiteAddress,[SiteAddress])

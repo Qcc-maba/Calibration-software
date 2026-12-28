@@ -156,7 +156,9 @@ BEGIN
             Tolerance             = rv.BeforeTolerance,
             HumidityTolerance     = rv.BeforeHumidityTolerance,
             CalibrationStatusId   = rv.BeforeCalibrationStatusId,
-            RemarksLockedDate     = rv.BeforeRemarksLockedDate
+            RemarksLockedDate     = rv.BeforeRemarksLockedDate,
+            /* MBA-1074: and the issued verdict - a PDF generated during the correction saved its own */
+            CalibrationConclusion = rv.BeforeCalibrationConclusion
         FROM dbo.OrderDetailsItems AS x
         INNER JOIN dbo.CalibrationReportRevision AS rv
             ON rv.OrderDetailId = x.OrderDetailId AND rv.OrderDetailsItemId = x.OrderDetailsItemId
