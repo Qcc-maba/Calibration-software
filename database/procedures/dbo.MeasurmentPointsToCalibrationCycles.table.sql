@@ -46,6 +46,10 @@ BEGIN
         PairId                               UNIQUEIDENTIFIER  NULL,
         ValueRole                            TINYINT           NULL
             CONSTRAINT CK_MeasurmentPointsToCalibrationCycles_ValueRole CHECK (ValueRole IN (1, 2)),
+        /* MBA-1132: added on an existing table by
+           database/schema/dbo.MeasurmentPointsToCalibrationCycles.MinMaxValue.sql */
+        MinValue                             DECIMAL(18,6)     NULL,
+        MaxValue                             DECIMAL(18,6)     NULL,
 
         CONSTRAINT PK_MeasurmentPointsToCalibrationCycles PRIMARY KEY CLUSTERED
             (OrderDetailsItemId, CalibrationCycleStartDate, SensorMeasurementDeviceId, ChannelNumber,
