@@ -40,6 +40,9 @@
     MBA-1074: each step also carries its conclusion (MBA_STATUSNAME -> Conclusion), so the portal and
     calibration history can show the result of a MABA 2000 calibration (dbo.fnCalibrationConclusion).
     Rows fetched before that change get it on the next full refresh.
+
+    MBA-918: an applied run ends with dbo.ApplyReceivedDeviceStatus @Apply = 1, which sets received
+    devices to AwaitingCalibration. Deploy that procedure first.
 */
 /*
     QUOTED_IDENTIFIER / ANSI_NULLS must be ON: set explicitly so the object does not depend on the client that deploys it (sqlcmd defaults
@@ -333,6 +336,11 @@ BEGIN
 
     SELECT LoggedDocs = COUNT(DISTINCT Doc), LoggedRows = COUNT(*), NewestLoadedAt = MAX(LoadedAt)
     FROM dbo.PriorityCalibrationStatusLog;
+
+    /* MBA-918: received devices -> AwaitingCalibration, and back to no status once MABA 2000 takes
+       them. Here rather than as a job step so the hourly job needs no change; it reads the steps
+       just written above. */
+    EXEC dbo.ApplyReceivedDeviceStatus @Apply = 1;
 END
 GO
 
