@@ -65,11 +65,12 @@ namespace Maba.VCT.CommServer.Core
             var loads = _networkLoads = CalibratorLoggerSettingsFromDb.CreateNetworkLoads();
 
             this.Settings4VCTServer = VCT.Core.Settings.VCTSettings.Read();
-            CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, loads);
+            // MBA-1071: this station's network loggers; MBA-1129: serial tunnels stay as VCT.json has them
+            CalibratorLoggerSettingsFromDb.LoadNetworkLoggersAtStartup(this.Settings4VCTServer, loads);
 
             /*  At this point nobody has signed in yet - the ComServer starts before the browser
-                does - so the two loads above fall back to App.config and usually find nothing.
-                When the web app announces the signed-in calibrator they are run again for that
+                does - so the measurement config load below falls back to App.config and usually finds nothing.
+                When the web app announces the signed-in calibrator it is run again for that
                 user. HardwareBL_Settings.Read() is a process-wide singleton, so a later load is
                 seen by everything that reads it from then on, and a live logger whose family the
                 reload changed is re-initialised with it (MBA-1113, see ReloadForSignIn). */
@@ -252,11 +253,9 @@ namespace Maba.VCT.CommServer.Core
                 try
                 {
                     VCT.Libs.Trace.Tracer.Info("[DB->HW] Reloading station configuration for {0}.", email);
-                    // MBA-1071 (review of #166): serial settings only - the network loggers are this station's, not the
-                    // calibrator's, so a sign-in does not reload them (startup and the refresh timer do)
-                    CalibratorLoggerSettingsFromDb.TryApplyToVctSettings(this.Settings4VCTServer, null);
-                    // review of CS #150: Stop() may have run while the serial settings were read
-                    if (loads.IsClosed) return;
+                    /*  MBA-1129: a sign-in used to apply the calibrator's saved COM port here, after the serial ports
+                        were already open, so it changed nothing but the port rediscovery skipped. Gone with the saved
+                        port. The network loggers are this station's (MBA-1071), so a sign-in does not reload them. */
                     /*  MBA-1113 (review of CS #150): a logger may already be programmed or scanning - a Start can come
                         while this reload waits on SQL - and its readings are mapped by index into the live channel
                         list, so changing that list under it reports readings on the wrong channels. A family this

@@ -75,10 +75,10 @@ namespace Maba.VCT.Core
                     RecordBrowserEvent(client, message);
                     return;
                 }
-                /*  MBA-1122: which station PC this is. A serial logger's COM port is kept per station
-                    (dbo.LoggerStationComPort), and the browser has no other way to learn the PC's name.
-                    Read-only, nothing journaled. An older VCT answers "unknown op", and the app then
-                    saves and reads the port on the logger row, as before. */
+                /*  MBA-1122: which station PC this is. The browser has no other way to learn the PC's name,
+                    and saves send it so the USB/network choice is kept per station (MBA-1071 / MBA-1126;
+                    MBA-1129 dropped the per-station COM port it was first added for). Read-only, nothing
+                    journaled. An older VCT answers "unknown op", and the app then saves with no station. */
                 if (string.Equals(op, "GetStation", StringComparison.OrdinalIgnoreCase))
                 {
                     Reply(client, new JObject { ["op"] = "Station", ["name"] = Environment.MachineName });

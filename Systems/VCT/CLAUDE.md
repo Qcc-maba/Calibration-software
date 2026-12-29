@@ -457,30 +457,29 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   were set to `IP` on 2026-12-14, on STAGE and PROD, by `database/data/Set-NetworkLoggerConnection.sql`
   (PR #128). Until MBA-1126 a COM save with no station name wrote its port over the address, and only
   re-running `Set-NetworkLoggerIPs.sql` brought it back; since MBA-1126 **no COM save writes `IP`**.
-- **`IP` also holds COM ports** (`COM1`, `COM7`) on some legacy rows, written before MBA-1126, although a
-  `Connection` column exists. Do not assume an `IP` value is an address.
-- **A serial logger's COM port is kept per station PC (MBA-1122).** The browser asks VCT
-  `{"op":"GetStation"}` and gets `{"op":"Station","name":<Environment.MachineName>}`; a save that names the
-  station writes `dbo.LoggerStationComPort` and leaves `IP` alone. `GetLogersConfiguredByCalibrator
-  @WorkstationName` returns that station's port (`PortSavedOnStation` = 1) when the connection it resolves
-  for the station is `COM` (MBA-1126), else the old `IP` value, and
-  `CalibratorLoggerSettingsFromDb` passes its own machine name and prefers a port saved on it. With no
-  station name (older VCT or a page off the station) reads fall back to `IP` as before; since MBA-1126 a
-  COM save there no longer writes its port anywhere (`IP` keeps the network address).
+- **No COM port is kept anywhere (MBA-1129).** MBA-1122 saved one per station PC
+  (`dbo.LoggerStationComPort`) and ComServer wrote it into the serial tunnel. No station ever used it (Jira
+  39336): it was read only with a calibrator e-mail, which a station lacks at startup, and a sign-in
+  applied it after the serial ports were open, so it only claimed the port and rediscovery skipped it.
+  The table and `GetLoggerStationComPorts` are dropped, the app's dialog has no port, and
+  `CalibratorLoggerSettingsFromDb` loads only network loggers. Serial loggers are found by discovery; one
+  that does not answer `*IDN?` is pinned by hand in the station's `VCT.json`.
+  `database/data/Clean-LoggerConnectionData.sql` cleared the legacy COM ports from `IP` (written before
+  MBA-1126), so **`IP` holds only network addresses**, and turned the imported `Connection` text
+  (`RS-232`, `USB`, `… + LAN`) into `COM` / `IP`.
+- **The station name.** The browser asks VCT `{"op":"GetStation"}` and gets
+  `{"op":"Station","name":<Environment.MachineName>}` (MBA-1122); saves send it as `@WorkstationName`,
+  for the per-station connection below.
 - **USB or network is chosen per station PC (MBA-1126)** for a logger that has both (Nofar, Jira 39310
   point 2): `dbo.LoggerLastStation.Connection`, written by every COM or IP save made on a station. A
   station save no longer writes a `COM` or `IP` `MeasurementDevices.Connection`; it is the default for every
-  other station and for a page off the station. Any other value there (`RS-232`, `USB + LAN`, NULL) is
-  replaced by the station's choice, because ComServer takes the baud rate from the digits in `Connection`
-  (`RS-232` would open at 232 baud). `IP` keeps the logger's network address: only an IP save writes
-  it; no COM save does, on a station or off it. `GetLogersConfiguredByCalibrator @WorkstationName` reports
-  the station's connection when the logger was last set up there, so `CalibratorLoggerSettingsFromDb`
-  opens the serial port only where USB was chosen (no C# change: it already skipped non-COM rows). Two
-  exceptions: an `IP` choice is ignored on a legacy row with a COM port in `IP` (the station opens that
-  port, as before), and a logger last set up by USB on another station stays `COM` on a station
-  that saved a port for it. `GetLoggerStationConnections` applies the same rules. The
-  app's logger setup offers LAN only for a logger with an address, pre-selects this station's choice
-  (`dbo.GetLoggerStationConnections`), and switching keeps both the station's port and the address.
+  other station and for a page off the station. Any other value there (NULL, or imported text the
+  MBA-1129 clean-up missed) is replaced by the station's choice. `IP` keeps the logger's network address:
+  only an IP save writes it; no COM save does, on a station or off it. `GetLogersConfiguredByCalibrator
+  @WorkstationName` and `GetLoggerStationConnections` report the station's connection when the logger was
+  last set up there, else the logger row's (MBA-1129 removed the two review-of-#168 exceptions with the
+  saved port). The app's logger setup offers LAN only for a logger with an address and pre-selects this
+  station's choice (`dbo.GetLoggerStationConnections`).
 - **The station dials the network loggers that were set up on it, from `MeasurementDevices.IP`**
   (MBA-1071). A logger belongs to the computer it was last set up on, not to the signed-in calibrator:
   one calibrator account is often on several stations at once - several computers taken out to a site,
@@ -492,10 +491,10 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   station name leaves it. The table starts empty: each network logger has to be saved once on its
   station. `CalibratorLoggerSettingsFromDb.LoadNetworkLoggers` calls
   `dbo.GetStationNetworkLoggers @WorkstationName = Environment.MachineName`: loggers whose row says this
-  station and `IP`, with an address in `MeasurementDevices.IP` (not a COM port), and a live sensor
+  station and `IP`, with an address in `MeasurementDevices.IP`, and a live sensor
   relation. It adds one in-memory
   tunnel per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not
-  the name). It runs at startup (no sign-in needed, on the same connection as the serial settings) and every
+  the name). It runs at startup (`LoadNetworkLoggersAtStartup`, no sign-in needed) and every
   `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless the list changes; the timer starts after
   the startup load and never overlaps itself), because a save in the app sends the station nothing. A
   sign-in does not reload it. To move a logger, open its setup on the other computer and save: within one
@@ -504,7 +503,7 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   one client), and the new station dials it on a pass after that. The rediscovery pass dials them, so that
   timer now always runs; with `RediscoverIntervalSeconds` 0 the list is read only at startup and nothing is
   closed. A failed read keeps the list already dialled and is logged once.
-  `SkipCalibratorLoggerFromDatabase` turns this off together with the serial override. They are never
+  `SkipCalibratorLoggerFromDatabase` turns this off. They are never
   written to `VCT.json`. A logger is dialled only after someone saves its setup in the app on a station
   (then within one refresh interval, about 30 s, plus one rediscovery pass). Moving a logger in the middle of a
   calibration ends that station's scan of it. A hand-written
