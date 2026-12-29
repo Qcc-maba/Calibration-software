@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.ReopenOrder
 -- Jira:        MBA-926 "Close an order: who sets status Finished, and when"
@@ -129,7 +130,7 @@ BEGIN
 
     UPDATE o
     SET o.OrderOverallStatusId = @OrderStatus,
-        o.UpdatedDate          = GETDATE(),
+        o.UpdatedDate          = SYSUTCDATETIME(),
         o.UpdateUserID         = @LoggedInUserId
     OUTPUT LTRIM(RTRIM(inserted.OrderNumber)), inserted.OrderWorkPlanId, deleted.OrderOverallStatusId, inserted.OrderOverallStatusId
         INTO @Reopened (OrderNumber, OrderWorkPlanId, PreviousStatusId, OrderStatusId)

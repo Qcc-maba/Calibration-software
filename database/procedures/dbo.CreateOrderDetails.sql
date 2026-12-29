@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Author:		Eduard Kudlaiev
 -- Create date: 27/02/2026
@@ -59,7 +60,7 @@ BEGIN
                  , od.VPRICE                = COALESCE(@VPRICE, od.VPRICE)
                  , od.PRICE                 = COALESCE(@PRICE, od.PRICE)
                  , od.OrderLineCnt          = COALESCE(@OrderLineCnt, od.OrderLineCnt)
-                 , od.UpdatedDate           = SYSDATETIME()
+                 , od.UpdatedDate           = SYSUTCDATETIME()
                  , od.UpdateUserID          = COALESCE(@LoggedInUserId, od.UpdateUserID)
                  , od.IsDeleted             = COALESCE(@IsDeleted, od.IsDeleted)
                  , od.IsCancelled           = COALESCE(@IsCancelled, od.IsCancelled)
@@ -111,7 +112,7 @@ BEGIN
             , @VPRICE
             , @PRICE
             , @OrderLineCnt
-            , GETDATE()
+            , SYSUTCDATETIME()
             , NULL
             , @LoggedInUserId
             , 0

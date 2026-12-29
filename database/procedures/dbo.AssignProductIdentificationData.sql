@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignProductIdentificationData                                                MBA-577
     ---------------------------------------------------------------------------------------------
@@ -385,7 +386,7 @@ BEGIN
 					@MeasurementUnitId,
 					@MeasurementPoints,
 					@MeasurementValueList,
-					GETDATE(),
+					SYSUTCDATETIME(),
 					@UserId,
 					@Accuracy,
 					1,
@@ -448,7 +449,7 @@ BEGIN
 			,[MeasurementUnitId] = IIF(@MeasurementUnitId IS NULL,[MeasurementUnitId],@MeasurementUnitId)
 			,[MeasurementPoints] = IIF(@MeasurementPoints IS NULL,[MeasurementPoints],@MeasurementPoints)
 			,[MeasurementValueList] = IIF(@MeasurementValueList IS NULL,[MeasurementValueList],@MeasurementValueList)
-			,[UpdatedDate] = GETDATE()
+			,[UpdatedDate] = SYSUTCDATETIME()
 			,[UpdateUserID] = @UserId
 			,[Accuracy] = IIF(@Accuracy IS NULL,[Accuracy],@Accuracy)
 			,[MbaReportNumber] = IIF(@MbaReportNumber IS NULL,[MbaReportNumber],@MbaReportNumber)
@@ -503,7 +504,7 @@ BEGIN
 	IF @SerialNumber IS NOT NULL
 		UPDATE p
 		SET  p.[SerialNumber] = @SerialNumber
-			,p.[UpdatedDate]  = GETDATE()
+			,p.[UpdatedDate]  = SYSUTCDATETIME()
 			,p.[UpdateUserID] = @UserId
 		FROM [dbo].[MeasurmentPointsToOrderDetailsItems] p
 		JOIN [dbo].[OrderDetailsItems] i ON i.OrderDetailsItemId = p.OrderDetailsItemId

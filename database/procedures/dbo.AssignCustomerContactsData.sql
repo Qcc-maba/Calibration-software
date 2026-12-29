@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignCustomerContactsData                                                      MBA-627
     ---------------------------------------------------------------------------------------------
@@ -131,7 +132,7 @@ BEGIN
             ,cc.CustomerContactAdditionalPhoneNumber = IIF(@CustomerContactAdditionalPhoneNumber IS NULL, cc.CustomerContactAdditionalPhoneNumber,
                                                            NULLIF(LTRIM(RTRIM(@CustomerContactAdditionalPhoneNumber)), N''))
             ,cc.CustomerSiteId                       = IIF(cc.CustomerId = @SiteCustomerId, @CustomerSiteId, cc.CustomerSiteId)
-            ,cc.UpdatedDate                          = GETDATE()
+            ,cc.UpdatedDate                          = SYSUTCDATETIME()
             ,cc.UpdateUserID                         = NULL
         FROM dbo.CustomerContacts AS cc
         INNER JOIN #Own AS o ON o.CustomerContactId = cc.CustomerContactId;

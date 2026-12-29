@@ -138,7 +138,7 @@ BEGIN
                            AND (UpdatedDate = @Updated OR (UpdatedDate IS NULL AND @Updated IS NULL))), N'PASS', N'FAIL');
 
         /* signed report: billing stays editable (Nofar 38607) */
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = GETDATE()
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSUTCDATETIME()
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         INSERT #R EXEC dbo.SetReportDisplayOptions @Head, @Od, @Item, NULL, 3;
         INSERT @Out SELECT N'signed report: department head can still change it', N'3 Updated',

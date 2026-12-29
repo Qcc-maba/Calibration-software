@@ -3,6 +3,7 @@ import DashboardLayout from "@/components/layout/DashboardLayout";
 import { RefreshCw, X, Download, Search, ChevronDown } from "lucide-react";
 import { DateInput } from "@/components/ui/date-input";
 import { cn } from "@/lib/utils";
+import { localDay } from "@shared/dates";
 
 const SHEET_ID  = "1APkVKBDGz6p9TKOlBvzLh-J-pxlAZyZ-qSPXnzjaVgo";
 const SHEET3_ID = "1boChiqnLUo4syCX5mvKXrwBOMa73D5WUZYOiBJgMuFc";
@@ -290,8 +291,9 @@ export default function KelitotPage() {
         const dates = aggregated.map(r => parseDate(r[cd] || "")).filter(Boolean) as Date[];
         dates.sort((a, b) => a.getTime() - b.getTime());
         if (dates.length) {
-          df = dates[0].toISOString().slice(0, 10);
-          dt = dates[dates.length - 1].toISOString().slice(0, 10);
+          // MBA-1020: parseDate builds local-midnight dates; toISOString gave the day before east of UTC
+          df = localDay(dates[0]);
+          dt = localDay(dates[dates.length - 1]);
         }
       }
 

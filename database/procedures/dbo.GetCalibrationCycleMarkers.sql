@@ -27,11 +27,12 @@ BEGIN
 
     SELECT m.CalibrationCycleMarkerId,
            m.OrderDetailsItemId,
-           CalibrationCycleStartDate = CONVERT(VARCHAR(23), m.CalibrationCycleStartDate, 126),
+           /* MBA-1020: stored in UTC, so the text says so (ISO 8601 with Z); NULL stays NULL */
+           CalibrationCycleStartDate = CONVERT(VARCHAR(23), m.CalibrationCycleStartDate, 126) + 'Z',
            m.MarkerType,
-           Time1 = CONVERT(VARCHAR(23), m.Time1, 126),
-           Time2 = CONVERT(VARCHAR(23), m.Time2, 126),
-           Time3 = CONVERT(VARCHAR(23), m.Time3, 126),
+           Time1 = CONVERT(VARCHAR(23), m.Time1, 126) + 'Z',
+           Time2 = CONVERT(VARCHAR(23), m.Time2, 126) + 'Z',
+           Time3 = CONVERT(VARCHAR(23), m.Time3, 126) + 'Z',
            m.PeakMode,
            m.MinValue,
            m.MaxValue,

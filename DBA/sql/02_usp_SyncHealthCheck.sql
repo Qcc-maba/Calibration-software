@@ -33,7 +33,8 @@ BEGIN
     SET XACT_ABORT ON;
 
   BEGIN TRY
-    DECLARE @now DATETIME2(6) = GETDATE();
+    /* MBA-1020: the freshness columns below are UTC moments, so "now" is UTC too. */
+    DECLARE @now DATETIME2(6) = SYSUTCDATETIME();
 
     /* ---------- 1. טריות: מתי כל טבלת ליבה נגעה לאחרונה ---------- */
     ;WITH freshness AS (

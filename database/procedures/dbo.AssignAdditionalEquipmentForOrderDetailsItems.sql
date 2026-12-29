@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignAdditionalEquipmentForOrderDetailsItems                                  MBA-1025
     ---------------------------------------------------------------------------------------------
@@ -52,7 +53,7 @@ SET NOCOUNT ON;
 		THEN
 			UPDATE
 			SET  dest.[EquipmentName] = source.[EquipmentName]
-				,dest.[UpdatedDate] = GETDATE()
+				,dest.[UpdatedDate] = SYSUTCDATETIME()
 				,dest.[UpdateUserID] = @UserId
 	WHEN NOT MATCHED BY TARGET
 		THEN
@@ -66,7 +67,7 @@ SET NOCOUNT ON;
 				source.[OrderDetailsItemId]
 				,source.[EquipmentNumber]
 				,source.[EquipmentName]
-				,GETDATE()
+				,SYSUTCDATETIME()
 				);
 
 	IF @IdsToBeDeleted IS NOT NULL

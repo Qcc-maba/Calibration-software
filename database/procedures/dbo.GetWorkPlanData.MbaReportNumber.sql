@@ -758,17 +758,20 @@ CONCAT(
 	   Recent work, plus anything confirmed that was scheduled in the last week - so an older
 	   order still on the road does not vanish off the screen. Scheduling is manual, so most
 	   orders carry no assignment at all and are matched by the first leg alone.
-	   The second leg matches if ANY of a multi-day order's days falls in the window. */
+	   The second leg matches if ANY of a multi-day order's days falls in the window.
+	   MBA-1020: the window is counted in Israel calendar days (@Today), not from the server's clock.
+	   Both dates are calendar dates, so "< now" became "<= today" and ">= now - 7 days" became
+	   "> today - 7": the same days as before. */
 	,CASE WHEN @Page = N'coordinator-orders'
-	      THEN ' AND ( wp.WorkPlanOpenDate >= DATEADD(month,-3,GETDATE())
+	      THEN ' AND ( wp.WorkPlanOpenDate > DATEADD(month,-3,@Today)
 	                OR EXISTS (SELECT 1
 	                             FROM dbo.CarsToOrder AS cf
 	                             JOIN dbo.Statuses    AS sf ON sf.StatusId = wp.ClientConfirmationStatusId
 	                            WHERE cf.OrderWorkPlanId = wp.OrderWorkPlanId
 	                              AND cf.IsDeleted = 0
 	                              AND sf.StatusDescriptionENG = ''Confirmed''
-	                              AND cf.AssignDate <  GETDATE()
-	                              AND cf.AssignDate >= DATEADD(day,-7,GETDATE())) ) '
+	                              AND cf.AssignDate <= @Today
+	                              AND cf.AssignDate >  DATEADD(day,-7,@Today)) ) '
 	      ELSE ' ' END
 	/* MBA-902: a device reaches the validator once its report exists. */
 	,CASE WHEN @Page IN (N'internal-validator',N'external-validator',N'validator-orders')
@@ -790,14 +793,16 @@ CONCAT(
   ,  'ORDER BY ' , @OrderBy , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , @TieBreak , ' OFFSET ',(@PageNumber -1) * @RowsOfPage,' ROWS FETCH NEXT ', @RowsOfPage ,'ROWS ONLY OPTION(RECOMPILE); ')
 PRINT LEN(@sql)
 PRINT CAST(@sql as VARCHAR(MAX))
+DECLARE @Today DATE = dbo.fnIsraelToday();  /* MBA-1020: the coordinator window, in Israel days */
 EXEC sys.sp_executesql @sql,
 	N'@ClientName NVARCHAR(255), @Location NVARCHAR(100), @ProductType NVARCHAR(100),
 	  @ProducedIn NVARCHAR(255), @DeviceModel NVARCHAR(100), @DeviceNumber NVARCHAR(20),
 	  @DeviceManufacturer NVARCHAR(255), @GlobalSearch NVARCHAR(200), @Notes NVARCHAR(255),
-	  @WorkPlanOpenDate DATETIME2(0), @ClientConfirmationStatusDefault NVARCHAR(50)',
+	  @WorkPlanOpenDate DATETIME2(0), @ClientConfirmationStatusDefault NVARCHAR(50), @Today DATE',
 	@ClientName = @ClientName, @Location = @Location, @ProductType = @ProductType,
 	@ProducedIn = @ProducedIn, @DeviceModel = @DeviceModel, @DeviceNumber = @DeviceNumber,
 	@DeviceManufacturer = @DeviceManufacturer, @GlobalSearch = @GlobalSearch, @Notes = @Notes,
-	@WorkPlanOpenDate = @WorkPlanOpenDate, @ClientConfirmationStatusDefault = @ClientConfirmationStatusDefault;
+	@WorkPlanOpenDate = @WorkPlanOpenDate, @ClientConfirmationStatusDefault = @ClientConfirmationStatusDefault,
+	@Today = @Today;
 
 END

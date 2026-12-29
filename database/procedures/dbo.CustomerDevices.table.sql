@@ -103,9 +103,9 @@ BEGIN
         CustomerContactId           INT            NULL,
         DeviceLocation              NVARCHAR(50)   NULL,
         Accuracy                    TINYINT        NULL,
-        LastAdjustmentDate          DATETIME2(0)   NULL,
+        LastAdjustmentDate          DATE           NULL,      /* MBA-1020: a calendar day (was DATETIME2(0)) */
         DateFormatStructure         NVARCHAR(20)   NULL,
-        NextCalibrationDate         DATETIME2(0)   NULL,      /* typed rows only */
+        NextCalibrationDate         DATE           NULL,      /* typed rows only */
         CalibrationIntervalMonths   TINYINT        NULL,
         ReportLanguage              NVARCHAR(50)   NULL,
         IsThirdPartyCalibration     BIT            NULL CONSTRAINT DF_CustomerDevices_IsThirdPartyCalibration DEFAULT (0),
@@ -125,7 +125,7 @@ BEGIN
         AddedInPortal               BIT            NOT NULL CONSTRAINT DF_CustomerDevices_AddedInPortal      DEFAULT (0),  /* the customer added it (schema/dbo.CustomerDevices.AddedInPortal.sql) */
         SourceUpdatedAt             DATETIME2(0)   NULL,      /* SERNUMBERS.UDATE, also the refresh watermark */
         RefreshedAt                 DATETIME2(0)   NULL,      /* when the refresh last wrote the row */
-        CreatedDate                 DATETIME2(0)   NOT NULL CONSTRAINT DF_CustomerDevices_CreatedDate DEFAULT (GETDATE()),
+        CreatedDate                 DATETIME2(0)   NOT NULL CONSTRAINT DF_CustomerDevices_CreatedDate DEFAULT (SYSUTCDATETIME()),
         UpdatedDate                 DATETIME2(0)   NULL,
         UpdateUserID                INT            NULL,
 

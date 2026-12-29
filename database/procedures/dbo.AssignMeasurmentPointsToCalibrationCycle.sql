@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignMeasurmentPointsToCalibrationCycle - saves the measurement points (and their manually
     entered values) of one or more calibration cycles. Called only by the app route
@@ -206,7 +207,7 @@ BEGIN
         IF @BadPair IS NULL
             SELECT TOP (1) @BadPair =
                   N'Order line ' + CAST(g.OrderDetailsItemId AS NVARCHAR(20))
-                + N', cycle ' + CONVERT(NVARCHAR(19), g.CalibrationCycleStartDate, 120)
+                + N', cycle ' + CONVERT(NVARCHAR(19), dbo.fnUtcToIsrael(g.CalibrationCycleStartDate), 120)
                 + N': PairId ' + CONVERT(NVARCHAR(36), g.PairId)
                 + N' needs exactly one temperature point (ValueRole 1) and one RH point (ValueRole 2), on one sensor and two different channels.'
             FROM (SELECT OrderDetailsItemId, CalibrationCycleStartDate, PairId
@@ -237,7 +238,7 @@ BEGIN
         DECLARE @Clash NVARCHAR(400);
         SELECT TOP (1) @Clash =
               N'Order line ' + CAST(pd.OrderDetailsItemId AS NVARCHAR(20))
-            + N', cycle ' + CONVERT(NVARCHAR(19), pd.CalibrationCycleStartDate, 120)
+            + N', cycle ' + CONVERT(NVARCHAR(19), dbo.fnUtcToIsrael(pd.CalibrationCycleStartDate), 120)
             + N': two points share sensor ' + CAST(pd.SensorMeasurementDeviceId AS NVARCHAR(20))
             + N', channel ' + CAST(pd.ChannelNumber AS NVARCHAR(20))
             + CASE WHEN MAX(CAST(pd.IsPlaceholder AS INT)) = 1
@@ -267,7 +268,7 @@ BEGIN
 
         /* Apply soft delete to data which no longer valid FOR THIS SPECIFIC CYCLE */
         UPDATE dest
-        SET IsDeleted = 1, UpdatedDate = GETDATE()
+        SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME()
         FROM [dbo].[MeasurmentPointsToCalibrationCycles] as dest
         LEFT JOIN #parsedData as pd
             ON pd.OrderDetailsItemId = dest.OrderDetailsItemId
@@ -339,7 +340,7 @@ BEGIN
             SET  dest.[MeasurmentPointName] = source.[MeasurmentPointName]
                 ,dest.[MeasurmentPointCoordX] = source.[MeasurmentPointCoordX]
                 ,dest.[MeasurmentPointCoordY] = source.[MeasurmentPointCoordY]
-                ,dest.[UpdatedDate] = GETDATE()
+                ,dest.[UpdatedDate] = SYSUTCDATETIME()
                 ,dest.[UpdateUserID] = @LoggedInUserId
                 ,dest.[MasterValue] = source.[MasterValue]
                 ,dest.[MasterValueUnitId] = source.[MasterValueUnitId]

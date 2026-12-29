@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignValidatedStatusToOrderDevice                                             MBA-1025
     ---------------------------------------------------------------------------------------------
@@ -42,7 +43,7 @@ THROW 51000, 'Provided user is not active', 1;
 UPDATE [dbo].[OrderDetailsItems]
 SET IsChecked = @IsChecked,
 	UpdateUserID = @UserId,
-	UpdatedDate = GETDATE()
+	UpdatedDate = SYSUTCDATETIME()
 WHERE OrderDetailsItemId = @OrderDetailsItemId
 
 END

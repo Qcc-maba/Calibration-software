@@ -44,6 +44,7 @@ CREATE OR ALTER PROCEDURE dbo.ImportMissingDevicesFromKyulan
 AS
 BEGIN
     SET NOCOUNT ON;
+    DECLARE @Today DATE = dbo.fnIsraelToday();  /* MBA-1020: in calibration date = after Israel's today */
     SET XACT_ABORT ON;
 
     CREATE TABLE #K
@@ -99,10 +100,10 @@ BEGIN
     WHERE NOT EXISTS (SELECT 1 FROM dbo.fnDeviceForMabaId(k.MabaID))
       AND (k.MainClass IS NULL
            OR EXISTS (SELECT 1 FROM dbo.MeasurementDevicesMainClasses AS c WHERE c.Id = k.MainClass))
-      AND (@OnlyInCalibrationDate = 0 OR k.NextCalibration > GETDATE());
+      AND (@OnlyInCalibrationDate = 0 OR k.NextCalibration > @Today);
 
     SELECT COUNT(*)                                                   AS WouldCreate,
-           SUM(IIF(NextCalibration > GETDATE(), 1, 0))                AS StillInCalibrationDate,
+           SUM(IIF(NextCalibration > @Today, 1, 0))                   AS StillInCalibrationDate,
            SUM(IIF(MainClass = 2, 1, 0))                              AS Sensors,
            SUM(IIF(MainClass = 7, 1, 0))                              AS DataLoggers,
            SUM(IIF(WorkRangeMin IS NOT NULL, 1, 0))                   AS WithWorkRange,
@@ -118,7 +119,7 @@ BEGIN
              DisplayToCoordinator, IsDeleted)
         SELECT n.MabaID, n.Description, n.Manufacturer, n.Model, n.SerialNumber, n.Note,
                n.MainClass, n.WorkRangeMin, n.WorkRangeMax, n.WorkRangeUnitId,
-               n.Calibrated, n.NextCalibration, ISNULL(n.Added, GETDATE()), GETDATE(),
+               n.Calibrated, n.NextCalibration, ISNULL(dbo.fnIsraelToUtc(n.Added), SYSUTCDATETIME()), SYSUTCDATETIME(),
                1, 0
         FROM #New AS n;
 

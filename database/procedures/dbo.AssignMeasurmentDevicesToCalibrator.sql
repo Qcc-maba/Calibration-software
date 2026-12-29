@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignMeasurmentDevicesToCalibrator
     ---------------------------------------------------------------------------------------------
@@ -183,7 +184,7 @@ BEGIN TRY
 		   MBA-1126: nor is any other COM save's - IP holds the logger's network address, and a USB save made off
 		   any station wiped it (only Set-NetworkLoggerIPs.sql brought it back). A COM save never writes IP. */
 		IP = IIF(UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', IP, @CommunicationDetails),
-		UpdateDate = GETDATE(),
+		UpdateDate = SYSUTCDATETIME(),
 		UpdateUserID = @LoggedInUserId
 	WHERE ID = @LoggerMeasurementDeviceId
 
@@ -254,7 +255,7 @@ BEGIN TRY
 
 	/* ...then take every live relation of the logger, not only this sensor's. */
 	UPDATE [dbo].[SensorToLoggerRelation]
-	SET UpdateUserID = @LoggedInUserId, UpdatedDate = GETDATE()
+	SET UpdateUserID = @LoggedInUserId, UpdatedDate = SYSUTCDATETIME()
 	WHERE [LoggerMeasurementDeviceId] = @LoggerMeasurementDeviceId
 	  AND [IsDeleted] = 0
 	  AND (UpdateUserID IS NULL OR UpdateUserID <> @LoggedInUserId)
@@ -279,7 +280,7 @@ BEGIN TRY
 	/* MBA-843: the chosen resolution, on this sensor's live relation only. */
 	IF @DecimalPlaces IS NOT NULL
 		UPDATE [dbo].[SensorToLoggerRelation]
-		SET DecimalPlaces = @DecimalPlaces, UpdatedDate = GETDATE()
+		SET DecimalPlaces = @DecimalPlaces, UpdatedDate = SYSUTCDATETIME()
 		WHERE [SensorMeasurementDeviceId] = @SensorMeasurementDeviceId
 		  AND [LoggerMeasurementDeviceId] = @LoggerMeasurementDeviceId
 		  AND [IsDeleted] = 0
@@ -302,7 +303,7 @@ BEGIN TRY
     BEGIN
         UPDATE cr
 	    SET IsDeleted = IIF(c.ChannelNumber IS NULL,1,0),
-		    UpdatedDate = GETDATE(),
+		    UpdatedDate = SYSUTCDATETIME(),
 		    UpdateUserID = @LoggedInUserId
 	    FROM [dbo].[ChannelsToSensorRelation] as cr
 	    LEFT JOIN #Channels as c ON cr.ChannelNumber = c.ChannelNumber

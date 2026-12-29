@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SaveCalibrationFilterValueV2                                                      MBA-1039
     ---------------------------------------------------------------------------------------------
@@ -70,7 +71,7 @@ BEGIN
             MasterValueUnitId = @MasterValueUnitId,
             MasterValue = @SafeMasterValue,
             NominalValue = @MasterValue,
-            UpdatedDate = GETDATE(),
+            UpdatedDate = SYSUTCDATETIME(),
             UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND (NominalValue = @MasterValue OR MeasurmentPointName = @PointName)

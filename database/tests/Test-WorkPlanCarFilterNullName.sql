@@ -85,9 +85,9 @@ BEGIN TRY
     UPDATE dbo.CarsToOrder SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0;
     DELETE dbo.CarsToOrder WHERE OrderWorkPlanId = @Wp AND CarId IN (@Car1, @Car2, @Car3) AND AssignDate IN (@D1, @D2);  -- PK room; rolled back
     INSERT dbo.CarsToOrder (CarId, OrderWorkPlanId, AssignDate, AssignQuater0, CreatedDate, IsDeleted)
-    VALUES (@Car1, @Wp, @D1, 1, GETDATE(), 0),
-           (@Car2, @Wp, @D2, 1, GETDATE(), 0),
-           (@Car3, @Wp, @D1, 1, GETDATE(), 1);
+    VALUES (@Car1, @Wp, @D1, 1, SYSUTCDATETIME(), 0),
+           (@Car2, @Wp, @D2, 1, SYSUTCDATETIME(), 0),
+           (@Car3, @Wp, @D1, 1, SYSUTCDATETIME(), 1);
 
     /* 1. a car the order drives: listed */
     SET @CarsArg = CAST(@Car1 AS NVARCHAR(20));

@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SaveMasterSensorCorrectionsBatch                                      MBA-816, MBA-950
     ---------------------------------------------------------------------------------------------
@@ -286,7 +287,7 @@ BEGIN
         DECLARE @CalDate DATETIME2, @NextCal DATETIME2;
         SELECT @CalDate = i.ActualCalibrationDate, @NextCal = i.NextCalibrationDate
         FROM dbo.OrderDetailsItems AS i WHERE i.OrderDetailsItemId = @OrderDetailsItemId;
-        SET @CalDate = COALESCE(@CalDate, CAST(CAST(GETDATE() AS DATE) AS DATETIME2));
+        SET @CalDate = COALESCE(@CalDate, CAST(dbo.fnIsraelToday() AS DATETIME2));  /* MBA-1020: the lab's day */
 
         UPDATE r SET CalibrationDate = @CalDate,
                      NextCalibration = COALESCE(@NextCal,
@@ -295,7 +296,7 @@ BEGIN
                                                      WHEN DATEADD(MONTH, DATEDIFF(MONTH, r.CalibrationDate, r.NextCalibration), r.CalibrationDate) = r.NextCalibration
                                                      THEN DATEADD(MONTH, DATEDIFF(MONTH, r.CalibrationDate, r.NextCalibration), @CalDate)
                                                      ELSE DATEADD(DAY, DATEDIFF(DAY, r.CalibrationDate, r.NextCalibration), @CalDate) END),
-                     UpdateDate = SYSDATETIME(), UpdateUserID = @UserId
+                     UpdateDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         FROM dbo.MeasurementDeviceRanges AS r
         WHERE r.MeasurementDevicesId = @MeasurementDevicesId AND r.IsDeleted = 0
           AND r.MeasurementId IN (SELECT Qty FROM @Res WHERE Outcome = N'Saved')
@@ -307,7 +308,7 @@ BEGIN
                                                         WHERE r2.MeasurementDevicesId = md.ID AND r2.IsDeleted = 0
                                                           AND r2.CalibrationDate = d.LastCal AND r2.NextCalibration IS NULL),
                                             NULL, d.NextCal),
-                      UpdateDate = SYSDATETIME()
+                      UpdateDate = SYSUTCDATETIME()
         FROM dbo.MeasurementDevices AS md
         CROSS APPLY (SELECT LastCal = MAX(r.CalibrationDate), NextCal = MAX(r.NextCalibration)
                      FROM dbo.MeasurementDeviceRanges AS r

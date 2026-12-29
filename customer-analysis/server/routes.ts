@@ -3,6 +3,7 @@ import { type Server } from "http";
 import { gzipSync } from "zlib";
 import { db } from "./db";
 import * as priority from "./priority";
+import { israelToday, israelYear } from "@shared/dates";
 import { syncedCustomers, appSettings, defaultScoringConfig, companyDaysOff, insertCompanyDayOffSchema, upsExpenses, insertUpsExpenseSchema, shipShipments, departmentStats, calibratorDeptStats, calibrators, monthlyCallStats, companyReturnDocuments, companyCalibrationAlerts, operationalQueryRows, financialQueryRows, monthlyTargets } from "@shared/schema";
 import { eq, sql } from "drizzle-orm";
 import ExcelJS from "exceljs";
@@ -2639,8 +2640,9 @@ export async function registerRoutes(
       }
 
       // 2. Try shipment endpoints
-      const fromDate = (req.body?.fromDate as string) || `${new Date().getFullYear()}-01-01`;
-      const toDate   = (req.body?.toDate   as string) || new Date().toISOString().slice(0, 10);
+      // MBA-1020: Israel's year and day, not the machine's (toISOString gave the UTC date)
+      const fromDate = (req.body?.fromDate as string) || `${israelYear()}-01-01`;
+      const toDate   = (req.body?.toDate   as string) || israelToday();
 
       // Customer-specific endpoints first (highest chance of working), then generic
       const endpointsToTry = [

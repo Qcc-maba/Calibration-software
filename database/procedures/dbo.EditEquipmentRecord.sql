@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
 GO
@@ -143,7 +144,7 @@ BEGIN TRY
 			  ,[MainClassId] = COALESCE(@MainClassId,[MainClassId])
 			  ,[SubClassId] = NULL
 			  ,[NextCalibration] = COALESCE(@NextCalibrationDate,[NextCalibration])
-			  ,[UpdateDate] = GETDATE()
+			  ,[UpdateDate] = SYSUTCDATETIME()
 			  ,[UpdateUserID] = COALESCE(@LoggedInUserId,[UpdateUserID])
 			  ,[DisplayToCoordinator] = COALESCE(@DisplayToCoordinator,[DisplayToCoordinator])
 			  ,[Manufacturer] = COALESCE(@Manufacturer,[Manufacturer])
@@ -159,7 +160,7 @@ BEGIN TRY
 			UPDATE [dbo].[CarsToEquipment]
 				SET [CarId] = COALESCE(@CarId,[CarId])
 				   ,[UpdateUserID] = @LoggedInUserId
-				   ,[UpdatedDate] = GETDATE()
+				   ,[UpdatedDate] = SYSUTCDATETIME()
 				   ,[IsDeleted] = IIF(@CarId IS NULL,1,0)
 			WHERE [CarId] = @PrevCarId AND [MeasurementDeviceId] = @ID AND IsDeleted = 0
 		

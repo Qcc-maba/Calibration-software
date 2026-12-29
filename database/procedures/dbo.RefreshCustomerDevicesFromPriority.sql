@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.RefreshCustomerDevicesFromPriority                                              MBA-996
     ---------------------------------------------------------------------------------------------
@@ -101,14 +102,15 @@ BEGIN
     IF @OverlapMinutes NOT BETWEEN 0 AND 10080
         THROW 51000, '@OverlapMinutes must be between 0 and 10,080 (a week).', 1;
 
-    DECLARE @Epoch DATETIME2(0) = '1988-01-01';   /* Priority stores dates as minutes since this */
+    /* MBA-1020: Priority's UDATE is local minutes since 1988; SourceUpdatedAt is stored in UTC
+       (dbo.fnPriorityMinutesToUtc), and the watermark goes back through dbo.fnUtcToPriorityMinutes. */
     DECLARE @Started DATETIME2(3) = SYSUTCDATETIME();
 
     /* ------------------------------------------------------------------------------------
        1. Fetch.
        ------------------------------------------------------------------------------------ */
     DECLARE @Watermark INT =
-        (SELECT DATEDIFF(MINUTE, @Epoch, MAX(SourceUpdatedAt)) - @OverlapMinutes
+        (SELECT dbo.fnUtcToPriorityMinutes(MAX(SourceUpdatedAt)) - @OverlapMinutes
          FROM dbo.CustomerDevices WHERE SERN IS NOT NULL);
 
     DECLARE @Mode VARCHAR(12) =
@@ -223,7 +225,7 @@ BEGIN
            NULLIF(LTRIM(RTRIM(s.SERNDES)), N''),
            CASE WHEN s.CALIBMONTH BETWEEN 1 AND 255 THEN s.CALIBMONTH END,
            CASE WHEN s.CANCELDATE > 0 THEN 1 ELSE 0 END,
-           CASE WHEN s.UDATE > 0 THEN DATEADD(MINUTE, s.UDATE, @Epoch) END
+           CASE WHEN s.UDATE > 0 THEN dbo.fnPriorityMinutesToUtc(s.UDATE) END
     FROM #Src AS s
     JOIN #Cust AS k ON k.CUST = s.CUST;
 
@@ -471,7 +473,7 @@ BEGIN
             d.RefreshedAt               = SYSUTCDATETIME(),
             d.NeedsReview               = 0,
             d.NeedsReviewReason         = NULL,
-            d.UpdatedDate               = GETDATE()
+            d.UpdatedDate               = SYSUTCDATETIME()
         FROM dbo.CustomerDevices AS d
         JOIN #Plan AS p ON p.CustomerDeviceID = d.CustomerDeviceID AND p.Action_ = 'claim'
         JOIN #Shaped AS s ON s.SERN = p.SERN
@@ -498,14 +500,14 @@ BEGIN
             d.IsInactiveInSource        = s.IsInactiveInSource,
             d.SourceUpdatedAt           = s.SourceUpdatedAt,
             d.RefreshedAt               = SYSUTCDATETIME(),
-            d.UpdatedDate               = GETDATE()
+            d.UpdatedDate               = SYSUTCDATETIME()
         FROM dbo.CustomerDevices AS d
         JOIN #Plan AS p ON p.CustomerDeviceID = d.CustomerDeviceID AND p.Action_ IN ('update', 'move', 'skip-move')
         JOIN #Shaped AS s ON s.SERN = p.SERN;
         SET @Updated = @@ROWCOUNT;
         SET @Moved = (SELECT COUNT(*) FROM #Plan WHERE Action_ = 'move');
 
-        UPDATE d SET d.NeedsReview = 1, d.NeedsReviewReason = r.Reason, d.UpdatedDate = GETDATE()
+        UPDATE d SET d.NeedsReview = 1, d.NeedsReviewReason = r.Reason, d.UpdatedDate = SYSUTCDATETIME()
         FROM dbo.CustomerDevices AS d
         JOIN #Review AS r ON r.CustomerDeviceID = d.CustomerDeviceID
         WHERE d.NeedsReview = 0 OR ISNULL(d.NeedsReviewReason, N'') <> r.Reason;

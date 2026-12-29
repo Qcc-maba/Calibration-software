@@ -41,7 +41,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSDATETIME(), 0, 1, 1, 1);
+    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSUTCDATETIME(), 0, 1, 1, 1);
     SET @Id = SCOPE_IDENTITY();
 
     INSERT INTO stg.stg_CustomerContacts (CustomerContactIdFromSource, CustomerContactName, CustomerContactEmail,
@@ -67,7 +67,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate, UpdatedDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSDATETIME(), @Before, 0, 1, 1, 1);
+    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSUTCDATETIME(), @Before, 0, 1, 1, 1);
     SET @Id = SCOPE_IDENTITY();
 
     INSERT INTO stg.stg_CustomerContacts (CustomerContactIdFromSource, CustomerContactName, CustomerContactEmail,
@@ -91,7 +91,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSDATETIME(), 0, 1, 1, 1);
+    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSUTCDATETIME(), 0, 1, 1, 1);
     SET @Id = SCOPE_IDENTITY();
 
     INSERT INTO stg.stg_CustomerContacts (CustomerContactIdFromSource, CustomerContactName, CustomerContactEmail,
@@ -114,7 +114,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1115 test', @Email, -1115, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1);
     SET @Id = SCOPE_IDENTITY();
 
     INSERT INTO stg.stg_CustomerContacts (CustomerContactIdFromSource, CustomerContactName, CustomerContactEmail,

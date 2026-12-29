@@ -11,8 +11,9 @@ GO
 
     Worked out here, not sent by the page: a cycle point names its sensor by device id only, while the
     loggers and channels a sensor was on are in the samples.
-      - the windows: at Send (@Replace = 1), the device's live cycles, converted to UTC by
-        dbo.fnStationWindowUtc (Israel time, the repeated hour covered at both edges); afterwards, the
+      - the windows: at Send (@Replace = 1), the device's live cycles, whose start, end and marker times
+        are stored in UTC since MBA-1020 (they were Israel time, converted by dbo.fnStationWindowUtc,
+        which nothing calls any more); afterwards, the
         windows that Send stored in dbo.CalibrationReportSampleLinks.Windows. MBA-1107 (decided by Ezequiel,
         Jira 39060): a cycle with live markers is linked over its markers, one window per marker with a range,
         from its first line to its last (Time1 to Time3, else Time2) - since MBA-1065 the cycle's result comes
@@ -88,14 +89,15 @@ BEGIN
           ON m.OrderDetailsItemId = c.OrderDetailsItemId
          AND m.CalibrationCycleStartDate = c.CalibrationCycleStartDate
          AND m.IsDeleted = 0
-        CROSS APPLY dbo.fnStationWindowUtc(m.Time1, COALESCE(m.Time3, m.Time2)) AS w
+        CROSS APPLY (SELECT FromUtc = CAST(m.Time1 AS DATETIME2(3)),
+                            ToUtc   = CAST(COALESCE(m.Time3, m.Time2) AS DATETIME2(3))) AS w  /* MBA-1020: stored in UTC */
         WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
           AND COALESCE(m.Time3, m.Time2) IS NOT NULL
         UNION
         SELECT w.FromUtc, w.ToUtc
         FROM dbo.CalibrationCycles AS c
-        CROSS APPLY dbo.fnStationWindowUtc(CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
-                                           CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w
+        CROSS APPLY (SELECT FromUtc = CAST(c.CalibrationCycleStartDate AS DATETIME2(3)),
+                            ToUtc   = CAST(c.CalibrationCycleEndDate AS DATETIME2(3))) AS w  /* MBA-1020: stored in UTC */
         WHERE c.OrderDetailsItemId = @OrderDetailsItemId AND c.IsDeleted = 0
           AND c.CalibrationCycleEndDate >= c.CalibrationCycleStartDate
           AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationCycleMarkers AS m
