@@ -49,6 +49,12 @@
 
     MBA-1030: refuses (55001, dbo.ThrowIfReportResultsLocked) any write of a cycle's points while the report is being
     updated (an Open dbo.CalibrationReportRevision).
+
+    MBA-1132: a point may carry "MinValue" / "MaxValue", the lowest and highest reading of its
+    channel inside the cycle's Calibration marker pair (the window MasterValue averages), so the
+    report can be built from saved results when the readings cannot be brought back (Nofar, 39440).
+    database/schema/dbo.MeasurmentPointsToCalibrationCycles.MinMaxValue.sql has the why. Written
+    exactly as sent; omitted = NULL, which is every payload sent before this change.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToCalibrationCycle]
     @LoggedInUserEmail NVARCHAR(200),
@@ -100,6 +106,9 @@ BEGIN
             PairId UNIQUEIDENTIFIER,
             ValueRoleText NVARCHAR(50),
             ValueRole TINYINT,
+            /* MBA-1132 */
+            MinValue DECIMAL(10,4),
+            MaxValue DECIMAL(10,4),
             IsPlaceholder BIT NOT NULL DEFAULT 0,
             /* the point name as part of the key: trimmed, '' = unnamed; '' for real points */
             PointKeyName NVARCHAR(100) COLLATE Latin1_General_100_CI_AI_SC NOT NULL DEFAULT N''
@@ -125,7 +134,9 @@ BEGIN
             PairIdText,
             PairId,
             ValueRoleText,
-            ValueRole
+            ValueRole,
+            MinValue,
+            MaxValue
         )
         SELECT
             d.OrderDetailsItemId,
@@ -146,7 +157,9 @@ BEGIN
             NULLIF(LTRIM(RTRIM(c.PairId)), N''),
             TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(LTRIM(RTRIM(c.PairId)), N'')),
             NULLIF(LTRIM(RTRIM(c.ValueRole)), N''),
-            TRY_CONVERT(TINYINT, NULLIF(LTRIM(RTRIM(c.ValueRole)), N''))
+            TRY_CONVERT(TINYINT, NULLIF(LTRIM(RTRIM(c.ValueRole)), N'')),
+            c.MinValue,
+            c.MaxValue
         FROM OPENJSON(@Data)
         WITH (
             OrderDetailsItemId INT,
@@ -169,7 +182,9 @@ BEGIN
             MeasuredValue DECIMAL(10,4),
             MeasuredValueUnitId INT,
             PairId NVARCHAR(50),        /* MBA-800: text, so a bad value gets a message, not error 8169 */
-            ValueRole NVARCHAR(50)      /* MBA-800 */
+            ValueRole NVARCHAR(50),     /* MBA-800 */
+            MinValue DECIMAL(10,4),     /* MBA-1132: same precision as MasterValue above */
+            MaxValue DECIMAL(10,4)      /* MBA-1132 */
         ) AS c
 
         /* MBA-800: refuse a malformed role or pair before writing anything */
@@ -304,6 +319,8 @@ BEGIN
                 d.MeasuredValueUnitId,
                 d.PairId,
                 d.ValueRole,
+                d.MinValue,
+                d.MaxValue,
                 d.IsPlaceholder,
                 d.PointKeyName
             FROM #parsedData as d
@@ -334,6 +351,8 @@ BEGIN
                 OR COALESCE(dest.[MeasuredValueUnitId],0) <> COALESCE(source.[MeasuredValueUnitId],0)
                 /* MBA-800: NULL-safe */
                 OR NOT EXISTS (SELECT dest.[PairId], dest.[ValueRole] INTERSECT SELECT source.[PairId], source.[ValueRole])
+                /* MBA-1132: NULL-safe, so a NULL written over a value (or the reverse) is a change */
+                OR NOT EXISTS (SELECT dest.[MinValue], dest.[MaxValue] INTERSECT SELECT source.[MinValue], source.[MaxValue])
         )
         THEN
             UPDATE
@@ -352,6 +371,8 @@ BEGIN
                 ,dest.[MeasuredValueUnitId] = source.[MeasuredValueUnitId]
                 ,dest.[PairId] = source.[PairId]          /* MBA-800 */
                 ,dest.[ValueRole] = source.[ValueRole]    /* MBA-800 */
+                ,dest.[MinValue] = source.[MinValue]      /* MBA-1132 */
+                ,dest.[MaxValue] = source.[MaxValue]      /* MBA-1132 */
         WHEN NOT MATCHED BY TARGET
         THEN
             INSERT (
@@ -372,7 +393,9 @@ BEGIN
                   [MeasuredValue],
                   [MeasuredValueUnitId],
                   [PairId],
-                  [ValueRole]
+                  [ValueRole],
+                  [MinValue],
+                  [MaxValue]
             )
             VALUES (
                  source.[OrderDetailsItemId]
@@ -393,6 +416,8 @@ BEGIN
                 ,source.[MeasuredValueUnitId]
                 ,source.[PairId]
                 ,source.[ValueRole]
+                ,source.[MinValue]
+                ,source.[MaxValue]
             );
 
         COMMIT TRANSACTION;
