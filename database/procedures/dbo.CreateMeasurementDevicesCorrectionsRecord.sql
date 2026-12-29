@@ -1,4 +1,5 @@
--- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
+-- MBA-1020: exception to the UTC rule. MeasurementDevicesCorrections.CreatedDate stays kyulan's local
+-- (Israel) time because it is the SSIS watermark, so a row saved without @DateAdded gets Israel now.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -95,7 +96,7 @@ INSERT INTO [dbo].[MeasurementDevicesCorrections]
            ,@MeasurementDeviceId
            ,@MeasurementId
            ,@UnitID
-           ,COALESCE(@DateAdded,SYSUTCDATETIME())
+           ,COALESCE(@DateAdded,dbo.fnIsraelNow())
            ,@CorVersion
            ,@DepartmentId
            ,@Equation

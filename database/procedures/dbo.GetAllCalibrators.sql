@@ -126,7 +126,10 @@ ELSE
 		FROM [dbo].[CalendarEvents] as ce
 		JOIN [dbo].[CalendarEventsToParticipants] as ctp ON ce.CalendarEventId = ctp.CalendarEventId
 		JOIN [dbo].[Statuses] as s ON ce.EventTypeId = s.StatusId
-		WHERE CAST([ce].[StartDate] AS DATE) >= @CheckDate AND CAST([ce].[EndDate] AS DATE) <= @CheckDate
+		/* MBA-1020: StartDate/EndDate are UTC moments; @CheckDate is an Israel day. Same rule as before
+		   (start and end both on @CheckDate), measured against that day's UTC bounds. */
+		CROSS JOIN dbo.fnIsraelDayUtc(@CheckDate) AS d
+		WHERE [ce].[StartDate] >= d.FromUtc AND [ce].[EndDate] < d.ToUtc
 		AND ce.IsDeleted = 0 AND ctp.IsDeleted = 0
 		GROUP BY ctp.UserId
 

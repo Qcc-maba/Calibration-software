@@ -61,6 +61,7 @@ BEGIN
 		  AND LEFT(i.MbaReportNumber, LEN(@MbaPrefix) + 1) = @MbaPrefix + N'/'
 END
 
+DECLARE @Today DATE = dbo.fnIsraelToday();  /* MBA-1020: the lab's today, read once */
 
 ;WITH numbers
 as
@@ -102,7 +103,7 @@ od.[OrderLineCnt],
 od.[OrdersProductTypeId],
 opt.[OrdersProductTypeName] as [OrdersProductType],
 odi.[OrderDetailsItemId],
-dbo.fnIsraelToday() AS [ActualCalibrationDate],  /* MBA-1020: a calendar date - the lab's today */	
+@Today AS [ActualCalibrationDate],  /* MBA-1020: a calendar date - the lab's today */	
 odi.[NextCalibrationDate],	
 odi.[SerialNumber],
 odi.[ManufacturerNumber],
@@ -192,7 +193,7 @@ r.[OrderDetailsItemId],
 -- MBA-920 (PR #130 review 3): this and the other line columns below come from the slot's own line (odp and
 -- its lookups, the plan's customer), not from r: a slot after a line's devices has no r row, so it came
 -- back with NULL categories and ActualCalibrationDate, and an address of ', '.
-dbo.fnIsraelToday() AS [ActualCalibrationDate],  /* MBA-1020: a calendar date - the lab's today */
+@Today AS [ActualCalibrationDate],  /* MBA-1020: a calendar date - the lab's today */
 r.[NextCalibrationDate],	
 r.[SerialNumber],
 r.[ManufacturerNumber],

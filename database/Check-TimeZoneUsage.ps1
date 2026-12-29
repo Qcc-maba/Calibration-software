@@ -13,7 +13,7 @@
       - a 1988-01-01 literal (a hand-made Priority conversion).
     Comments are ignored; text inside string literals is not, because dynamic SQL hides calls there.
 
-    Scanned: database\procedures, schema, constraints, jobs, sync. Not scanned: tests, data and
+    Scanned: database\procedures, schema, constraints, jobs, sync, and DBA\sql (objects installed on PROD from there). Not scanned: tests, data and
     diagnostics (one-offs), deploy-prod and _rollback (history).
 
     A file that must keep a match is listed in database\TimeZone-Check.allowed.txt, one line per file:
@@ -41,7 +41,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }  # $PSScriptRoot is empty in a PS 5.1 param default
 
-$folders = 'procedures', 'schema', 'constraints', 'jobs', 'sync'
+$folders = 'procedures', 'schema', 'constraints', 'jobs', 'sync', '..\DBA\sql'
 $rules = @(
     @{ Name = 'server clock';    Pattern = '\b(GETDATE|SYSDATETIME|SYSDATETIMEOFFSET)\s*\(|\bCURRENT_TIMESTAMP\b' },
     @{ Name = 'server zone';     Pattern = '\bCURRENT_TIMEZONE(_ID)?\s*\(' },
@@ -61,10 +61,11 @@ if (Test-Path $allowedFile) {
 # Blank out comments but keep line numbers: block comments line by line, then -- to end of line.
 function Remove-SqlComments([string[]] $lines) {
     $inBlock = $false
+    $inString = $false   # dynamic SQL strings span lines, so string state carries over like $inBlock
     $out = New-Object 'System.Collections.Generic.List[string]'
     foreach ($l in $lines) {
         $sb = New-Object System.Text.StringBuilder
-        $i = 0; $inString = $false
+        $i = 0
         while ($i -lt $l.Length) {
             $two = if ($i + 1 -lt $l.Length) { $l.Substring($i, 2) } else { '' }
             if ($inBlock) {

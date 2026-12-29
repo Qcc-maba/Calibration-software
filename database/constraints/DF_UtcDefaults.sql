@@ -9,7 +9,8 @@
 
     - A DATETIME2/DATETIME column gets DEFAULT (SYSUTCDATETIME()).
     - A DATE column (MeasurementDevicesToOrderHeaders.AssigmentDate) is a calendar day: it gets
-      DEFAULT (dbo.fnIsraelToday()), the lab's day. Deploy dbo.fnIsraelToday first.
+      the lab's day: the body of dbo.fnIsraelToday written inline, so the constraint does not depend on
+      the function and redeploying or dropping the function is never blocked by it.
     - Each constraint keeps its name, so nothing that names it breaks. Compare-Schema.ps1 compares
       defaults by content, so STAGE and PROD match afterwards.
     - etl.* is left alone: the schema is retired (MBA-1001) and empty.
@@ -28,7 +29,7 @@ DECLARE @Todo TABLE (Seq INT IDENTITY, SchemaName SYSNAME, TableName SYSNAME, Co
 
 INSERT @Todo (SchemaName, TableName, ColumnName, ConstraintName, TypeName, OldDefinition, NewDefinition)
 SELECT s.name, t.name, c.name, dc.name, TYPE_NAME(c.user_type_id), dc.definition,
-       CASE WHEN TYPE_NAME(c.user_type_id) = 'date' THEN N'(dbo.fnIsraelToday())' ELSE N'(SYSUTCDATETIME())' END
+       CASE WHEN TYPE_NAME(c.user_type_id) = 'date' THEN N'(CAST(SYSUTCDATETIME() AT TIME ZONE ''UTC'' AT TIME ZONE ''Israel Standard Time'' AS DATE))' ELSE N'(SYSUTCDATETIME())' END
 FROM sys.default_constraints AS dc
 JOIN sys.tables  AS t ON t.object_id = dc.parent_object_id
 JOIN sys.schemas AS s ON s.schema_id = t.schema_id

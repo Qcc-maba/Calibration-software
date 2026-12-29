@@ -24,6 +24,7 @@ AS
 BEGIN
 
 SET NOCOUNT ON;
+DECLARE @ReturnCutoff DATE = DATEADD(DAY, -100, dbo.fnIsraelToday());  /* MBA-1020: Israel's today, read once */
 
 /*Clean-up Main categories*/
 
@@ -308,8 +309,8 @@ USING (
 		,IIF(LEN(o.ShippingAddress) > 1,o.ShippingAddress,NULL) as  ShippingAddress
 		,o.DOC_N
 	    /* MBA-1020: the 100-day window in Israel calendar days; both are calendar dates */
-	    ,IIF(o.[ActualReturnDate] > DATEADD(DAY, -100, dbo.fnIsraelToday()),o.[ActualReturnDate],NULL) as [ActualReturnDate]
-	    ,IIF(o.[ExpectedReturnDate] > DATEADD(DAY, -100, dbo.fnIsraelToday()),o.[ExpectedReturnDate],NULL) as [ExpectedReturnDate]
+	    ,IIF(o.[ActualReturnDate] > @ReturnCutoff,o.[ActualReturnDate],NULL) as [ActualReturnDate]
+	    ,IIF(o.[ExpectedReturnDate] > @ReturnCutoff,o.[ExpectedReturnDate],NULL) as [ExpectedReturnDate]
 		,o.OrdersDeviceManufacturer
 	FROM [stg].[stg_Orders] as o
 	JOIN [dbo].[Source] as s ON o.SourceSystem = s.SourceName

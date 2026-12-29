@@ -32,7 +32,9 @@
            packing, sender) and the SSIS sync; on STAGE tell the testers, on PROD the app is not in use
            before the February 2027 rollout.
         2. Deploy the MBA-1020 helpers, then this script with @Apply = 1, then at once the procedures,
-           constraints/DF_UtcDefaults.sql and schema/dbo.CalendarDateColumns.ToDate.sql.
+           constraints/DF_UtcDefaults.sql and schema/dbo.CalendarDateColumns.ToDate.sql. Where
+           dbo.usp_SyncHealthCheck exists (PROD), redeploy DBA/sql/02_usp_SyncHealthCheck.sql too: it
+           measures freshness against "now", which is UTC from this release on.
         3. Deploy the app (it reads and writes UTC from this release on). Restart the jobs.
     A row written by an old procedure between steps 2a and 2b stays local; keep that gap to minutes.
 

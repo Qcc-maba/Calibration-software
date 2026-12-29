@@ -13,6 +13,7 @@ CREATE OR ALTER PROCEDURE [dbo].[utility_revertCarStatus]
 AS
 
 SET NOCOUNT ON;
+DECLARE @Today DATE = dbo.fnIsraelToday();  /* MBA-1020: the lab's today, read once */
 
 DECLARE 
 	@AvailableStatusId INT,
@@ -41,7 +42,7 @@ LEFT JOIN
 SELECT TOP 1 WITH TIES
 ct.CarId, ct.StatusId, ct.TreatmentStartDate, ct.TreatmentEndDate
 FROM  [dbo].[CarDowntimePeriodHistory] as ct
-WHERE dbo.fnIsraelToday() BETWEEN ct.TreatmentStartDate AND ct.TreatmentEndDate  /* MBA-1020: calendar dates; the end day now counts */
+WHERE @Today BETWEEN ct.TreatmentStartDate AND ct.TreatmentEndDate  /* MBA-1020: calendar dates; the end day now counts */
 AND ct.IsDeleted = 0
 ORDER BY 
 ROW_NUMBER() OVER

@@ -46,6 +46,7 @@ AS
 BEGIN
 
 SET NOCOUNT ON;
+DECLARE @Today DATE = dbo.fnIsraelToday();  /* MBA-1020: the lab's today, read once */
 
 DECLARE @LoggedInUserId INT 
 DECLARE @SourceId TINYINT
@@ -106,7 +107,7 @@ BEGIN TRY
 		  ,[NextYearlyTestDate] = COALESCE(@NextTestDate,[NextYearlyTestDate])
 		  ,[OwnerId] = COALESCE(@OwnerId,[OwnerId])
 		  ,[CarStatusId] = CASE 
-								WHEN @StatusDescription IN (N'Treatment',N'UnAvailable') AND dbo.fnIsraelToday() BETWEEN @DowntimePeriodStartDate AND @DowntimePeriodEndDate THEN @StatusId
+								WHEN @StatusDescription IN (N'Treatment',N'UnAvailable') AND @Today BETWEEN @DowntimePeriodStartDate AND @DowntimePeriodEndDate THEN @StatusId
 								WHEN @StatusDescription IN (N'Available',N'Sold') THEN @StatusId
 								ELSE [CarStatusId]
 						   END
