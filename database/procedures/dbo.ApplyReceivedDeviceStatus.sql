@@ -67,7 +67,9 @@ BEGIN
     IF @AwaitingId IS NULL
         THROW 51000, 'Status AwaitingCalibration (CalibrationStatuses) does not exist.', 1;
 
-    /* Docs MABA 2000 has taken: a Priority step after the receipt that the app did not send. */
+    /* Docs MABA 2000 has taken: a Priority step after the receipt that the app did not send. An AC of
+       the app's counts only in a state that goes to Priority - the list dbo.fnCalibrationConclusion uses.
+       ReportOnly is never sent, so under it every later Priority step is MABA 2000's (review of #179). */
     CREATE TABLE #TakenByMaba2000 (Doc INT NOT NULL PRIMARY KEY);
 
     INSERT INTO #TakenByMaba2000 (Doc)
@@ -75,7 +77,8 @@ BEGIN
     FROM dbo.PriorityCalibrationStatusLog AS g
     WHERE g.StatusCode <> 'AA'
       AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS o
-                      WHERE o.Doc = g.Doc AND o.StatusCode = 'AC' AND o.State <> 'Refused');
+                      WHERE o.Doc = g.Doc AND o.StatusCode = 'AC'
+                        AND o.State IN ('Pending', 'Sent', 'Loaded', 'Rejected'));
 
     CREATE TABLE #Change
     (
@@ -140,7 +143,10 @@ BEGIN
         JOIN #Change AS c
           ON c.OrderDetailId = i.OrderDetailId AND c.OrderDetailsItemId = i.OrderDetailsItemId
         WHERE c.Action_ = 'release'
-          AND i.CalibrationStatusId = @AwaitingId;
+          AND i.CalibrationStatusId = @AwaitingId
+          /* review of #179: a person who chose AwaitingCalibration since the read keeps it */
+          AND NOT EXISTS (SELECT 1 FROM dbo.OrderItemsStatusesHistory AS h
+                          WHERE h.OrderDetailsItemId = i.OrderDetailsItemId AND h.StatusId = @AwaitingId);
 
         COMMIT;
     END TRY
