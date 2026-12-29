@@ -22,14 +22,15 @@ GO
 
     @Markers  JSON array; [] clears the cycle's markers. One object per marker:
         {"Type": "Stabilization",
-         "Time1": "2026-11-20T09:58:00.000", "Time2": "2026-11-20T10:00:00.000", "Time3": null,
+         "Time1": "2026-11-20T07:58:00.000Z", "Time2": "2026-11-20T08:00:00.000Z", "Time3": null,
          "PeakMode": "Overshoot",
          "Min": 19.8, "Max": 20.4, "Average": 20.1,
          "SecondaryMin": null, "SecondaryMax": null, "SecondaryAverage": null}
         Type      Calibration | Stabilization | DoorOpening | PowerFailure | General
-        Time1-3   the lines, wall-clock time like the cycle's start, as yyyy-mm-ddThh:mi:ss[.mmm]
-                  with no time zone (a Z or +hh:mm is refused: converting would drop it
-                  silently); as many as the type has
+        Time1-3   the lines, in UTC like the cycle's start, as yyyy-mm-ddThh:mi:ss[.mmm]Z
+                  (MBA-1020). A time without the Z, or with +hh:mm, is refused: until 2026-12 the
+                  app sent the station's wall-clock time with no zone, and such a time must not be
+                  stored as UTC. As many as the type has
                   (Calibration, Stabilization 2; DoorOpening, PowerFailure 3; General 1 or 2)
         PeakMode  Overshoot | Undershoot, on Stabilization, DoorOpening, PowerFailure and a
                   two-line General (38499); null = not chosen yet
@@ -71,8 +72,8 @@ CREATE OR ALTER PROCEDURE dbo.SaveCalibrationCycleMarkers
 /*
 EXEC dbo.SaveCalibrationCycleMarkers
     @LoggedInUserEmail = N'ezequiel_lo@mba.co.il', @OrderDetailsItemId = 3077,
-    @CalibrationCycleStartDate = '2026-10-20 09:00:00',
-    @Markers = N'[{"Type":"Calibration","Time1":"2026-10-20T10:00:00","Time2":"2026-10-20T10:30:00",
+    @CalibrationCycleStartDate = '2026-10-20 06:00:00',
+    @Markers = N'[{"Type":"Calibration","Time1":"2026-10-20T07:00:00Z","Time2":"2026-10-20T07:30:00Z",
                    "Min":19.9,"Max":20.2,"Average":20.05}]',
     @Apply = 0
 */
@@ -120,19 +121,21 @@ BEGIN
                SecondaryMaxValue     NVARCHAR(100) N'$.SecondaryMax',
                SecondaryAverageValue NVARCHAR(100) N'$.SecondaryAverage') AS j;
 
+    /* MBA-1020: times are UTC and must say so with a Z; the Z is dropped before the conversion */
     IF EXISTS (SELECT 1 FROM #Sent AS s
                CROSS APPLY (VALUES (RTRIM(s.Time1)), (RTRIM(s.Time2)), (RTRIM(s.Time3))) AS t(v)
-               WHERE t.v LIKE N'%[Zz]'
-                  OR t.v LIKE N'%[-+][0-9][0-9]:[0-9][0-9]'
-                  OR t.v LIKE N'%[-+][0-9][0-9][0-9][0-9]')
-        THROW 51000, 'Times are the station''s wall-clock time: send them without a time zone (no Z or +hh:mm).', 1;
+               WHERE t.v IS NOT NULL AND t.v NOT LIKE N'%[Zz]')
+        THROW 51000, 'Times are UTC: send them as yyyy-mm-ddThh:mi:ss.mmmZ (with the Z, no +hh:mm).', 1;
+    UPDATE #Sent SET Time1 = LEFT(RTRIM(Time1), LEN(RTRIM(Time1)) - 1) WHERE Time1 IS NOT NULL;
+    UPDATE #Sent SET Time2 = LEFT(RTRIM(Time2), LEN(RTRIM(Time2)) - 1) WHERE Time2 IS NOT NULL;
+    UPDATE #Sent SET Time3 = LEFT(RTRIM(Time3), LEN(RTRIM(Time3)) - 1) WHERE Time3 IS NOT NULL;
     IF EXISTS (SELECT 1 FROM #Sent AS s
                CROSS APPLY (VALUES (s.Time1), (s.Time2), (s.Time3)) AS t(v)
                WHERE t.v IS NOT NULL
                  AND (t.v NOT LIKE N'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]%'
                       /* a time alone ("10:00") would convert to 1900-01-01 */
                       OR TRY_CONVERT(DATETIME2(3), t.v, 126) IS NULL))
-        THROW 51000, 'A time is not a valid date and time: send yyyy-mm-ddThh:mi:ss.mmm.', 1;
+        THROW 51000, 'A time is not a valid date and time: send yyyy-mm-ddThh:mi:ss.mmmZ.', 1;
     IF EXISTS (SELECT 1 FROM #Sent AS s
                CROSS APPLY (VALUES (s.MinValue), (s.MaxValue), (s.AverageValue),
                                    (s.SecondaryMinValue), (s.SecondaryMaxValue), (s.SecondaryAverageValue)) AS n(v)

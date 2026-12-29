@@ -82,7 +82,7 @@ INSERT @Out SELECT N'2 summer: 12:00 UTC is returned as 12:00Z (UpdatedDate afte
 /* 3. A later marker change counts: saved now, then dated */
 INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
     @CalibrationCycleStartDate = @T1,
-    @Markers = N'[{"Type":"General","Time1":"2099-01-01T10:05:00"}]', @Apply = 1;
+    @Markers = N'[{"Type":"General","Time1":"2099-01-01T10:05:00Z"}]', @Apply = 1;
 UPDATE dbo.CalibrationCycleMarkers SET CreatedDate = '2026-08-01T12:00:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
