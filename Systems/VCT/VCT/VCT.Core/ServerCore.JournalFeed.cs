@@ -84,6 +84,14 @@ namespace Maba.VCT.Core
                     Reply(client, new JObject { ["op"] = "Station", ["name"] = Environment.MachineName });
                     return;
                 }
+                /*  MBA-1129: the instruments this station has identified, so the logger dialog can say whether the
+                    chosen logger is connected and pre-select the one that is (matching the serial to the database).
+                    Read-only, nothing journaled. An older VCT answers "unknown op"; the app then shows no status. */
+                if (string.Equals(op, "GetDevices", StringComparison.OrdinalIgnoreCase))
+                {
+                    Reply(client, new JObject { ["op"] = "Devices", ["devices"] = DescribeDevices() });
+                    return;
+                }
                 // MBA-634 (review of #143, round 3): these read or change what the events wrote, so they wait for the
                 // events queued before them (and run at once when none is)
                 Action read = null;
@@ -802,6 +810,46 @@ namespace Maba.VCT.Core
             var com = client.InternalComLayer;
             if (com == null || !com.IsConnected) return;
             com.SendString(message.ToString(Newtonsoft.Json.Formatting.None));
+        }
+
+        /// <summary>
+        /// MBA-1129: one entry per identified device, for <c>{"op":"GetDevices"}</c>:
+        /// <c>{"sn","model","serial","family","link","tunnel","connected","loggerId"}</c>. <c>serial</c> is the unit serial
+        /// in the SN (<see cref="DeviceUnitSn"/>; null when the instrument reports none, e.g. a 2625A whose serial was
+        /// never written, or the 34401A), <c>link</c> the port or address it is on, <c>tunnel</c> the tunnel's name
+        /// ("DB 31-83" for a network logger loaded from the database), <c>loggerId</c> the MABA id the station has
+        /// learnt for it, if any. A device whose link dropped stays listed, not connected, until it is identified again.
+        /// </summary>
+        internal JArray DescribeDevices()
+        {
+            var hosts = new List<HardwareDeviceHost>();
+            DeviceHost_Slim.MyReadLock(list => hosts.AddRange(list.Values));
+
+            var devices = new JArray();
+            foreach (var h in hosts.Where(h => h != null && !string.IsNullOrEmpty(h.SN)).OrderBy(h => h.SN, StringComparer.Ordinal))
+            {
+                var com = h.InternalComLayer;
+                devices.Add(new JObject
+                {
+                    ["sn"] = h.SN,
+                    ["model"] = DeviceUnitSn.ModelOf(h.SN),
+                    ["serial"] = DeviceUnitSn.SerialOf(h.SN),
+                    ["family"] = h.BL?.SettingsFamily,
+                    ["link"] = DescribeLink(com),
+                    ["tunnel"] = com?.ParentTunnel?.Name,
+                    ["connected"] = h.IsConnected,
+                    ["loggerId"] = h.LastKnownLoggerId,
+                });
+            }
+            return devices;
+        }
+
+        /// <summary>The port ("COM4") or address ("10.3.3.43:3490") a device is on, else the link's title.</summary>
+        private static string DescribeLink(ComLayer.IComLayer com)
+        {
+            if (com == null) return null;
+            if (com is ComLayer.SerialCom serial) return serial.PortName;
+            return com.Title;
         }
 
         /// <summary>

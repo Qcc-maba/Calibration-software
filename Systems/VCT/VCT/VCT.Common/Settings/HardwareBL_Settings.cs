@@ -424,6 +424,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             if (string.IsNullOrEmpty(sn))
                 return null;
 
+            sn = DeviceUnitSn.ModelOf(sn);   // MBA-1129: never match a token inside a unit serial
+
             if (sn.IndexOf("2625", StringComparison.OrdinalIgnoreCase) >= 0) return Hydra2type;
             if (sn.IndexOf("2638", StringComparison.OrdinalIgnoreCase) >= 0) return Hydra3type;
             if (sn.IndexOf("53181A", StringComparison.OrdinalIgnoreCase) >= 0) return Hp53181a;

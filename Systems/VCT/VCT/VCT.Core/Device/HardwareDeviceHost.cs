@@ -1,6 +1,7 @@
 ﻿using Maba.VCT.ComLayer;
 using Maba.VCT.Common;
 using Maba.VCT.Common.API.RemoteProtocolService;
+using Maba.VCT.CommServer.BL.HydraDevices.Settings;
 using System;
 using System.Diagnostics;
 using System.Linq;
@@ -1601,7 +1602,11 @@ namespace Maba.VCT.Core.Device
                 }
                 else if (res.Contains("FLUKE"))
                 {
-                    SN = res.Substring(0, 11);
+                    // MBA-1129: model + unit serial ("FLUKE,2625A_0021337"), so two Hydras of one model are two
+                    // devices; a unit that reports serial 0 keeps the model-only SN it always had ("FLUKE,2625A").
+                    var fluke = res.Substring(res.IndexOf("FLUKE", StringComparison.Ordinal));
+                    SN = DeviceUnitSn.FlukeSn(fluke)
+                         ?? (fluke.Length >= 11 ? fluke.Substring(0, 11) : fluke.Trim());
                 }
                 else if (res.IndexOf("53181A", StringComparison.OrdinalIgnoreCase) >= 0)
                 {

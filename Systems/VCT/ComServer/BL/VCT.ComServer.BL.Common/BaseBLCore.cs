@@ -77,8 +77,9 @@ namespace Maba.VCT.CommServer.CommonBL
 
         public virtual bool OnDeviceConnetion(HardwareDeviceHost device)
         {
+            // MBA-1129: the model part only - a unit serial in the SN must not match another family's token
             bool isAllowed = device != null && device.SN != null && device.IsConnected
-                             && device.SN.Contains(DeviceIdToken);
+                             && DeviceUnitSn.ModelOf(device.SN).Contains(DeviceIdToken);
             if (!isAllowed)
                 return false;
 
