@@ -81,22 +81,22 @@ DECLARE @Json NVARCHAR(MAX) = N'[
 
 BEGIN TRAN;
 
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-A', 0, 1, GETDATE());   SET @A = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843/5', 0, 1, GETDATE());   SET @S5 = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-7', 0, 1, GETDATE());   SET @E7 = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843/7', 0, 1, GETDATE());   SET @S7 = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843M', @DegC, 0, 1, GETDATE()); SET @M = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-BAD', 0, 1, GETDATE()); SET @Bad = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-D', 0, 1, GETDATE());   SET @D = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-A', 0, 1, SYSUTCDATETIME());   SET @A = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843/5', 0, 1, SYSUTCDATETIME());   SET @S5 = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-7', 0, 1, SYSUTCDATETIME());   SET @E7 = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843/7', 0, 1, SYSUTCDATETIME());   SET @S7 = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843M', @DegC, 0, 1, SYSUTCDATETIME()); SET @M = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-BAD', 0, 1, SYSUTCDATETIME()); SET @Bad = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-D', 0, 1, SYSUTCDATETIME());   SET @D = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate, DefaultDecimalPlaces, HighestDecimalPlaces)
-VALUES (N'ZZ-843-N', 0, 1, GETDATE(), 1, 2); SET @N = SCOPE_IDENTITY();
+VALUES (N'ZZ-843-N', 0, 1, SYSUTCDATETIME(), 1, 2); SET @N = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate, DefaultDecimalPlaces, HighestDecimalPlaces)
-VALUES (N'ZZ-843-H', 0, 1, GETDATE(), 3, 3); SET @H = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-Q', 0, 1, GETDATE());   SET @Q = SCOPE_IDENTITY();
+VALUES (N'ZZ-843-H', 0, 1, SYSUTCDATETIME(), 3, 3); SET @H = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843-Q', 0, 1, SYSUTCDATETIME());   SET @Q = SCOPE_IDENTITY();
 
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@M, @DegC, N'ZZ-843M-1'); SET @RC = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@M, @Rh,   N'ZZ-843M-2'); SET @RR = SCOPE_IDENTITY();
-INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843P-1', @DegC, 0, 1, GETDATE()); SET @P = SCOPE_IDENTITY();
+INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate) VALUES (N'ZZ-843P-1', @DegC, 0, 1, SYSUTCDATETIME()); SET @P = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@P, @DegC, NULL);          SET @PC = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, LegacyMabaID) VALUES (@P, @Rh,   N'ZZ-843P-2'); SET @PR = SCOPE_IDENTITY();
 

@@ -173,7 +173,7 @@ BEGIN
 
     /* ---- 4. after TX: only update reports ------------------------------------------------------ */
     INSERT INTO dbo.PriorityCalibrationStatusLog (Doc, Kline, StatusCode, StatusDate, LoadedAt)
-    VALUES (@Doc, 9999, 'TX', SYSDATETIME(), SYSDATETIME());   /* rolled back with everything else */
+    VALUES (@Doc, 9999, 'TX', SYSUTCDATETIME(), SYSUTCDATETIME());   /* rolled back with everything else */
 
     INSERT #R EXEC dbo.RecordPriorityStatusEvent @OrderDetailsItemId = @Item, @StatusCode = 'GR', @EventKey = N't:gr:3';
     INSERT @Out SELECT TOP 1 N'4 after TX', N'a normal report after TX is refused', N'LockedAfterTX', Reason,

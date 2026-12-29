@@ -13,6 +13,29 @@ Besides the folders in that skill's table (`procedures/`, `schema/`, `constraint
 Rules that cross areas — addressing rows by their Priority key, how STAGE and PROD differ, the two SQL
 Servers, and Priority's data traps — are in the root `CLAUDE.md`.
 
+## Moments are UTC, days are DATE (MBA-1020)
+
+The server runs in Jerusalem time, but nothing may depend on that. `database/Check-TimeZoneUsage.ps1`
+fails on any module, default or job that breaks these rules; run it with Compare-Schema before a PROD
+deploy, and list a justified exception in `TimeZone-Check.allowed.txt`.
+
+- **A moment** (created, updated, sent, recorded, a cycle start, a marker) is `DATETIME2` in UTC:
+  write `SYSUTCDATETIME()`, never `GETDATE()`, `SYSDATETIME()` or `CURRENT_TIMESTAMP`.
+- **A calendar day** (due date, next calibration, work-plan or assignment day, receiving and return
+  dates) is `DATE` and is never converted.
+- **"Today"** is `dbo.fnIsraelToday()`, "now in Israel" `dbo.fnIsraelNow()`; read either into a
+  variable once (a clock-reading function is not inlined and would run per row). To filter a UTC
+  column by Israel days, take the bounds from `dbo.fnIsraelDayUtc`. A moment shown as text inside SQL
+  goes through `dbo.fnUtcToIsrael`; otherwise procedures return UTC and the app converts.
+- **Priority** stays local (minutes since 1988): in through `dbo.fnPriorityMinutesToUtc` (moments) or
+  `dbo.fnPriorityMinutesToDate` (days), out through `dbo.fnUtcToPriorityMinutes` or
+  `dbo.fnDateToPriorityMinutes`. No `@Epoch` copies.
+- **Kept local on purpose:** `CalibrationSamples.ScanTimeLocal` and `CalibrationManualReadings.ReadingTimeLocal`
+  (station wall clock, next to their UTC twins), and `MeasurementDevicesCorrections.CreatedDate`
+  (kyulan's `DateAdded`, the SSIS package's watermark).
+- Existing rows were converted once by `database/data/Convert-LocalTimesToUtc.sql`; a new date/time
+  column must be added to its `@Convert` or `@Keep` list, or the script refuses to run again.
+
 ## Never name the Priority server in a module (MBA-1028)
 
 STAGE and PROD share one AWS instance and one set of procedure files, so a server name in a file

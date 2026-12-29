@@ -175,7 +175,7 @@ DECLARE @F UNIQUEIDENTIFIER = NEWID();
 SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.1,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null}]}]');
 INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;
 DELETE FROM @Out;
-UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MeasuredValue = 16.5, UpdatedDate = GETDATE()
+UPDATE dbo.MeasurmentPointsToOrderDetailsItems SET MeasuredValue = 16.5, UpdatedDate = SYSUTCDATETIME()
 WHERE OrderDetailsItemId = @ItemId AND ClientRowId = @F;
 SET @Data = CONCAT(@Head, N',"Delivery":true,"Points":[{"MeasurmentPointName":"","MeasurmentPointCoordX":0,"MeasurmentPointCoordY":0,"ChannelNumber":99,"MeasuredValue":16.2,"NominalValue":16,"ClientRowId":"', @F, N'","Base":null,"Previous":[{"ChannelNumber":99,"MeasuredValue":16.1,"NominalValue":16}]}]}]');
 INSERT INTO @Out EXEC dbo.AssignMeasurmentPointsToOrderDetailsItemsV2 @LoggedInUserEmail = @UserEmail, @Data = @Data;

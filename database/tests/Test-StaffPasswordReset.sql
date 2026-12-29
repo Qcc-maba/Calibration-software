@@ -42,7 +42,7 @@ ROLLBACK;
 /* ---- an active user gets a live token; a second request revokes the first ------------------ */
 BEGIN TRAN;
     INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
-    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0);
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, SYSUTCDATETIME(), 0);
     SET @NewUser = SCOPE_IDENTITY();
 
     INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = N'  A@MBA1130.Test ', @ClientIp = @Ip, @TokenHash = @T1;
@@ -80,7 +80,7 @@ ROLLBACK;
 /* ---- an expired link, and a user switched off after the link was sent ---------------------- */
 BEGIN TRAN;
     INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
-    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0);
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, SYSUTCDATETIME(), 0);
     SET @NewUser = SCOPE_IDENTITY();
 
     INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T1;
@@ -108,7 +108,7 @@ ROLLBACK;
 /* ---- the user's e-mail changed after the link was mailed (PR #171 review) ------------------- */
 BEGIN TRAN;
     INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
-    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0);
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, SYSUTCDATETIME(), 0);
     SET @NewUser = SCOPE_IDENTITY();
 
     INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T1;
@@ -132,8 +132,8 @@ ROLLBACK;
 /* ---- a duplicated e-mail gets no link, whether the other row is active or not --------------- */
 BEGIN TRAN;
     INSERT dbo.Users (FirstName, LastName, Email, [Password], IsActive, CreatedDate, CanApproveReports)
-    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, GETDATE(), 0),
-           (N'Test', N'MBA1130 old', @A, N'Old-pass2', 0, GETDATE(), 0);
+    VALUES (N'Test', N'MBA1130', @A, N'Old-pass1', 1, SYSUTCDATETIME(), 0),
+           (N'Test', N'MBA1130 old', @A, N'Old-pass2', 0, SYSUTCDATETIME(), 0);
     INSERT @C EXEC dbo.CreateStaffPasswordReset @Email = @A, @ClientIp = NULL, @TokenHash = @T1;
     SELECT @Outcome = Outcome FROM @C; DELETE @C;
     INSERT @Out SELECT N'e-mail on an active and a switched-off user', N'NoAccount', @Outcome, IIF(@Outcome = N'NoAccount', N'PASS', N'FAIL');
