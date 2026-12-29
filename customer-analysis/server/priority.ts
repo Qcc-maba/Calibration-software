@@ -1,3 +1,4 @@
+import { dayToSqlDate, israelToday } from '@shared/dates';
 import sql from 'mssql';
 import { OPERATIONAL_SQL, FINANCIAL_SQL } from './priority-queries';
 
@@ -93,8 +94,7 @@ export function clearCache() { cache.clear(); }
 // ─── עזרי שאילתה ──────────────────────────────────────────────────────────────
 /** ISO yyyy-mm-dd → Date מקומי בחצות. פרמטר DATE נמנע מאי-בהירות של פורמט טקסט. */
 function toDate(iso: string, endOfDay = false): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d);
+  return dayToSqlDate(iso, endOfDay);   // MBA-1020: Priority's wall-clock day, whatever this machine's zone
 }
 
 /** גבולות רחבים כשהמשתמש נתן רק צד אחד של הטווח */
@@ -109,11 +109,10 @@ const WIDE_TO   = '2099-12-31';
 export const DEFAULT_YEARS_BACK = 2;
 
 export function defaultRange(): { from: string; to: string } {
-  const now = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
+  const today = israelToday();   // MBA-1020: Israel's day, not the machine's
   return {
-    from: `${now.getFullYear() - DEFAULT_YEARS_BACK}-01-01`,
-    to:   `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`,
+    from: `${Number(today.slice(0, 4)) - DEFAULT_YEARS_BACK}-01-01`,
+    to:   today,
   };
 }
 
