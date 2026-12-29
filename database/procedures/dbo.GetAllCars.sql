@@ -1,5 +1,8 @@
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
+-- MBA-1020: CalendarEvents.StartDate/EndDate are UTC moments; the week and its days are Israel days, so each
+-- event's days are its Israel days. Casting the UTC value gave an event between 00:00 and 03:00 Israel time
+-- the previous day too (found in the browser test: a 01:00 event marked two days in the car dialog).
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
@@ -42,13 +45,13 @@ CREATE TABLE #ce
 )
 INSERT #ce([StartDate],[EndDate],[EventType])
 SELECT 
-CAST(ce.[StartDate] AS DATE) as [StartDate]
-,CAST(ce.[EndDate] as date) as [EndDate]
+CAST(dbo.fnUtcToIsrael(ce.[StartDate]) AS DATE) as [StartDate]  /* MBA-1020: the Israel day */
+,CAST(dbo.fnUtcToIsrael(ce.[EndDate]) AS DATE) as [EndDate]
 ,s.StatusDescriptionENG
 FROM [dbo].[CalendarEvents] as ce
 JOIN [dbo].[Statuses] as s ON ce.EventTypeId = s.StatusId
 AND ce.IsDeleted = 0
-AND CAST(ce.[StartDate] AS DATE) >= @StartWeekDate AND CAST(ce.[EndDate] as date) <= @EndWeekDate
+AND CAST(dbo.fnUtcToIsrael(ce.[StartDate]) AS DATE) >= @StartWeekDate AND CAST(dbo.fnUtcToIsrael(ce.[EndDate]) AS DATE) <= @EndWeekDate
 
 /*Prepare list of cars with defined dates*/
 DROP TABLE IF EXISTS #DateRange
