@@ -3,6 +3,10 @@
 -- MBA-1020: CalendarEvents.StartDate/EndDate are UTC moments; the week and its days are Israel days, so each
 -- event's days are its Israel days. Casting the UTC value gave an event between 00:00 and 03:00 Israel time
 -- the previous day too (found in the browser test: a 01:00 event marked two days in the car dialog).
+-- MBA-1020 (PR #177 review): the end is exclusive, so an event ending at Israel midnight does not mark the next
+-- day; only company events are loaded and a mandatory one wins over an optional one on the same day; an event
+-- that overlaps the week (not only one inside it) marks its days; the week filter compares the UTC columns with
+-- the week's UTC bounds (dbo.fnIsraelDayUtc), so no function runs on the columns.
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
@@ -35,7 +39,7 @@ WHERE s.StatusDescriptionENG IN
 'Available'
 ) AND sc.StatusDescriptionENG='CarStatus'
 
-/*Get all company mandatory events*/
+/*Get the company events (mandatory and optional) that overlap the week, by Israel day*/
 DROP TABLE IF EXISTS #ce
 CREATE TABLE #ce
 (
@@ -43,15 +47,22 @@ CREATE TABLE #ce
 [EndDate] DATE,
 [EventType] NVARCHAR(500) COLLATE Latin1_General_100_CI_AI_SC NOT NULL
 )
+DECLARE @WeekFromUtc DATETIME2(7) = (SELECT FromUtc FROM dbo.fnIsraelDayUtc(@StartWeekDate)),
+        @WeekToUtc   DATETIME2(7) = (SELECT ToUtc   FROM dbo.fnIsraelDayUtc(@EndWeekDate));
+
 INSERT #ce([StartDate],[EndDate],[EventType])
 SELECT 
 CAST(dbo.fnUtcToIsrael(ce.[StartDate]) AS DATE) as [StartDate]  /* MBA-1020: the Israel day */
-,CAST(dbo.fnUtcToIsrael(ce.[EndDate]) AS DATE) as [EndDate]
+/* the end is exclusive: an event ending at 00:00 belongs to the day before */
+,CAST(dbo.fnUtcToIsrael(CASE WHEN ce.[EndDate] > ce.[StartDate] THEN DATEADD(SECOND, -1, ce.[EndDate]) ELSE ce.[EndDate] END) AS DATE) as [EndDate]
 ,s.StatusDescriptionENG
 FROM [dbo].[CalendarEvents] as ce
 JOIN [dbo].[Statuses] as s ON ce.EventTypeId = s.StatusId
 AND ce.IsDeleted = 0
-AND CAST(dbo.fnUtcToIsrael(ce.[StartDate]) AS DATE) >= @StartWeekDate AND CAST(dbo.fnUtcToIsrael(ce.[EndDate]) AS DATE) <= @EndWeekDate
+AND s.StatusDescriptionENG IN (N'CompanyEventMandatory', N'CompanyEventOptional')
+/* overlaps the week: starts before the week ends and ends after it starts (end exclusive) */
+AND ce.[StartDate] < @WeekToUtc
+AND (ce.[EndDate] > @WeekFromUtc OR (ce.[EndDate] = ce.[StartDate] AND ce.[StartDate] >= @WeekFromUtc))
 
 /*Prepare list of cars with defined dates*/
 DROP TABLE IF EXISTS #DateRange
@@ -129,6 +140,7 @@ OUTER APPLY
 SELECT TOP 1 [EventType]
 FROM #ce as ce
 WHERE ce.[StartDate] <= dr.DayDate AND ce.[EndDate] >= dr.DayDate 
+ORDER BY CASE WHEN ce.[EventType] = 'CompanyEventMandatory' THEN 0 ELSE 1 END  /* mandatory wins */
 ) as ce
 OUTER APPLY
 (
