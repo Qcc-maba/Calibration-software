@@ -94,8 +94,8 @@ BEGIN
         ,s.Code                                            AS StatusCode
         ,s.StatusDescriptionHEB                            AS StatusHEB
         ,s.StatusDescriptionENG                            AS StatusENG
-        ,CONVERT(NVARCHAR(10), ls.CreatedDate, 104)        AS WaitingSince
-        ,DATEDIFF(DAY, ls.CreatedDate, GETDATE())          AS DaysWaiting
+        ,CONVERT(NVARCHAR(10), dbo.fnUtcToIsrael(ls.CreatedDate), 104) AS WaitingSince  /* MBA-1020: CreatedDate is UTC */
+        ,DATEDIFF(DAY, dbo.fnUtcToIsrael(ls.CreatedDate), dbo.fnIsraelNow()) AS DaysWaiting  /* Israel calendar days */
         ,u.FirstName                                       AS CalibratorFirstName
         ,u.LastName                                        AS CalibratorLastName
     FROM latestStatus                       AS ls

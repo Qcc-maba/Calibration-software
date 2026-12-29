@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
@@ -101,7 +102,7 @@ BEGIN
 
         UPDATE cc
         SET cc.IsActive     = CASE WHEN p.INACTIVE = N'Y' THEN 0 ELSE 1 END,
-            cc.UpdatedDate  = GETDATE(),
+            cc.UpdatedDate  = SYSUTCDATETIME(),
             cc.UpdateUserID = 0
         OUTPUT LOWER(LTRIM(RTRIM(deleted.CustomerContactEmail))), inserted.IsActive
         INTO #Changed (OldEmail, NewIsActive)

@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -31,7 +32,7 @@ CREATE OR ALTER PROCEDURE dbo.SaveSensorTableLockedColumns
         UPDATE dbo.UserSensorTablePreferences
         SET
           LockedColumns = @LockedColumns,
-          UpdatedDate   = GETDATE(),
+          UpdatedDate   = SYSUTCDATETIME(),
           UpdateUserID  = @UserId
         WHERE UserId IS NULL;
       END
@@ -41,7 +42,7 @@ CREATE OR ALTER PROCEDURE dbo.SaveSensorTableLockedColumns
         INSERT INTO dbo.UserSensorTablePreferences
           (UserId, LockedColumns, UpdatedDate, UpdateUserID)
         VALUES
-          (NULL, @LockedColumns, GETDATE(), @UserId);
+          (NULL, @LockedColumns, SYSUTCDATETIME(), @UserId);
       END
     END
 GO

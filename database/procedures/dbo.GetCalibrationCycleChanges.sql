@@ -14,18 +14,11 @@
     measurement points, live or soft-deleted (a save soft-deletes the set it replaces, which stamps
     UpdatedDate, and inserts the new one). Measurement points name it CreateDate.
 
-    The writers stamp these columns with GETDATE(), the server's local time: Israel on STAGE and
-    PROD (CURRENT_TIMEZONE_ID() = 'Israel Standard Time', UTC+2 or UTC+3), UTC in a local Docker
-    copy. The journal's times are UTC, so the date is converted from the server's own zone with
-    AT TIME ZONE, daylight saving included, and returned as text in ISO 8601 with a Z
-    ('yyyy-mm-ddThh:mi:ss.mmmZ', style 127; no fraction when it is zero): a DATETIME2 handed to the
-    app's driver is read as UTC whatever it holds.
-
-    The hour that repeats when daylight saving ends (Israel: 01:00-02:00 on the last Sunday of
-    October) cannot be told apart in a local stamp, and AT TIME ZONE reads it as the first pass.
-    Such a stamp is returned as the second pass, the later instant, so a save made then still counts
-    as later than the journal: the database wins rather than an older snapshot being offered over it.
-    (Writing the stamps in UTC would remove the guess; that is every writer's change, not this one.)
+    MBA-1020: every writer stamps these columns in UTC (SYSUTCDATETIME), and the existing rows were
+    converted, so the latest stamp is returned as it is, as text in ISO 8601 with a Z
+    ('yyyy-mm-ddThh:mi:ss.mmmZ', style 127; no fraction when it is zero). The conversion from the
+    server's own zone, and the guess it needed in the hour that repeats when the clocks go back, are
+    gone.
 
     Limits, known and accepted:
     - A cycle's id can leave the table without a deleted row: AddCalibrationCycle revives a
@@ -44,13 +37,9 @@ AS
 BEGIN
     SET NOCOUNT ON;
 
-    DECLARE @ServerZone SYSNAME = CURRENT_TIMEZONE_ID();
-
     SELECT c.CycleUid,
            c.IsDeleted,
-           LastChangedUtc = CONVERT(VARCHAR(33),
-               CASE WHEN CAST(later.Zoned AS DATETIME2(3)) = zoned.Local THEN later.Zoned ELSE zoned.Zoned END
-                   AT TIME ZONE 'UTC', 127)
+           LastChangedUtc = CONVERT(VARCHAR(33), CAST(changed.LastChanged AS DATETIME2(3)) AT TIME ZONE 'UTC', 127)
     FROM dbo.CalibrationCycles AS c
     CROSS APPLY (
         SELECT LastChanged = MAX(d.Changed)
@@ -74,13 +63,6 @@ BEGIN
                 AND p.CalibrationCycleStartDate = c.CalibrationCycleStartDate))
         ) AS d (Changed)
     ) AS changed
-    /* the stamp in the server's zone (a repeated hour reads as its first pass) */
-    CROSS APPLY (
-        SELECT Local = CAST(changed.LastChanged AS DATETIME2(3)),
-               Zoned = CAST(changed.LastChanged AS DATETIME2(3)) AT TIME ZONE @ServerZone
-    ) AS zoned
-    /* an hour later: the same wall-clock time only when the stamp is in the repeated hour */
-    CROSS APPLY (SELECT Zoned = DATEADD(HOUR, 1, zoned.Zoned) AT TIME ZONE @ServerZone) AS later
     WHERE c.OrderDetailsItemId = @OrderDetailsItemId
     ORDER BY c.CalibrationCycleStartDate, c.CycleUid;
 END;

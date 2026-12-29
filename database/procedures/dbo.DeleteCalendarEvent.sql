@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -28,7 +29,7 @@ WHERE CalendarEventId = @CalendarEventId
 THROW 51000, 'Calendar even don''t exist .', 1;
 
 UPDATE [dbo].[CalendarEvents]
-SET IsDeleted = 1, UpdatedDate = GETDATE()
+SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME()
 WHERE CalendarEventId = @CalendarEventId
 
 END

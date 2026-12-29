@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -64,7 +65,7 @@ SET AssignQuater0 = IIF(@part0db = 0,NULL,AssignQuater0),
 	AssignQuater1 = IIF(@part1db = 0,NULL,AssignQuater1),
 	AssignQuater2 = IIF(@part2db = 0,NULL,AssignQuater2),
 	AssignQuater3 = IIF(@part3db = 0,NULL,AssignQuater3),
-	UpdatedDate = GETDATE(),
+	UpdatedDate = SYSUTCDATETIME(),
 	UpdateUserID = @LoggedInUserId
 WHERE CarId = @CarID AND AssignDate = @Date AND IsDeleted = 0
 

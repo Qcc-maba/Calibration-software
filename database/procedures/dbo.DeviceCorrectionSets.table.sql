@@ -64,7 +64,7 @@ BEGIN
         Note                       NVARCHAR(500) NULL,
         UpdateUserID               INT           NULL,
         CreatedDate                DATETIME2(3)  NOT NULL
-            CONSTRAINT DF_DeviceCorrectionSets_CreatedDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_DeviceCorrectionSets_CreatedDate DEFAULT (SYSUTCDATETIME()),
         IsDeleted                  BIT           NOT NULL
             CONSTRAINT DF_DeviceCorrectionSets_IsDeleted DEFAULT (0),
 
@@ -114,6 +114,6 @@ IF EXISTS (SELECT 1 FROM sys.default_constraints
 BEGIN
     ALTER TABLE dbo.DeviceCorrectionSets DROP CONSTRAINT DF_DeviceCorrectionSets_CreatedDate;
     ALTER TABLE dbo.DeviceCorrectionSets ADD CONSTRAINT DF_DeviceCorrectionSets_CreatedDate
-        DEFAULT (GETDATE()) FOR CreatedDate;
+        DEFAULT (SYSUTCDATETIME()) FOR CreatedDate;
 END
 GO

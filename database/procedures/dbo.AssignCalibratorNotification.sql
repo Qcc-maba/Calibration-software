@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -49,7 +50,7 @@ IF (@CalibratorNotificationId IS NOT NULL AND @IsDeleted = 1)
 BEGIN
     UPDATE [dbo].[CalibratorNotifications]
         SET [IsDeleted] = @IsDeleted,
-            [UpdatedDate] = GETDATE(),
+            [UpdatedDate] = SYSUTCDATETIME(),
             [UpdateUserID] = @LoggedInUserId
     WHERE [CalibratorNotificationId] = @CalibratorNotificationId
     RETURN
@@ -74,7 +75,7 @@ IF @CalibratorNotificationId IS NULL
            ,@OrderDetailId
            ,@OrderDetailItemId
            ,@NotificationText
-           ,GETDATE()
+           ,SYSUTCDATETIME()
            ,@LoggedInUserId
            ,0
     FROM #CalibratorIDs

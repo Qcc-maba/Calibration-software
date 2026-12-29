@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -28,7 +29,7 @@ CREATE OR ALTER PROCEDURE dbo.SaveSensorTableColumnPreferences
         SET
           ColumnVisibility = ISNULL(@ColumnVisibility, ColumnVisibility),
           ColumnOrder      = ISNULL(@ColumnOrder, ColumnOrder),
-          UpdatedDate      = GETDATE(),
+          UpdatedDate      = SYSUTCDATETIME(),
           UpdateUserID     = @UserId
         WHERE UserId = @UserId;
       END
@@ -37,7 +38,7 @@ CREATE OR ALTER PROCEDURE dbo.SaveSensorTableColumnPreferences
         INSERT INTO dbo.UserSensorTablePreferences
           (UserId, ColumnVisibility, ColumnOrder, UpdatedDate, UpdateUserID)
         VALUES
-          (@UserId, @ColumnVisibility, @ColumnOrder, GETDATE(), @UserId);
+          (@UserId, @ColumnVisibility, @ColumnOrder, SYSUTCDATETIME(), @UserId);
       END
     END
 GO

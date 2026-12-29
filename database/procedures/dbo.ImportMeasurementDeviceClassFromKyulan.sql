@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ImportMeasurementDeviceClassFromKyulan                                          MBA-902
     ---------------------------------------------------------------------------------------------
@@ -109,7 +110,7 @@ BEGIN
     BEGIN
         UPDATE m
         SET MainClassId = a.KyulanClassId,
-            UpdateDate  = GETDATE()
+            UpdateDate  = SYSUTCDATETIME()
         FROM dbo.MeasurementDevices AS m
         INNER JOIN #Apply AS a ON a.MeasurementDeviceId = m.ID;
 

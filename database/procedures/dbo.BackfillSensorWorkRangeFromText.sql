@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.BackfillSensorWorkRangeFromText                                                MBA-902
     ---------------------------------------------------------------------------------------------
@@ -113,7 +114,7 @@ BEGIN
             WorkRangeMin2    = a.WorkRangeMin2,
             WorkRangeMax2    = a.WorkRangeMax2,
             WorkRangeUnitId2 = a.WorkRangeUnitId2,
-            UpdateDate       = GETDATE()
+            UpdateDate       = SYSUTCDATETIME()
         FROM dbo.MeasurementDevices AS m
         INNER JOIN #Apply AS a ON a.MeasurementDeviceId = m.ID;
 

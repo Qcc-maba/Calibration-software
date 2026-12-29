@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -105,11 +106,11 @@ BEGIN TRY
 		  ,[NextYearlyTestDate] = COALESCE(@NextTestDate,[NextYearlyTestDate])
 		  ,[OwnerId] = COALESCE(@OwnerId,[OwnerId])
 		  ,[CarStatusId] = CASE 
-								WHEN @StatusDescription IN (N'Treatment',N'UnAvailable') AND CAST(GETDATE() AS DATE) BETWEEN @DowntimePeriodStartDate AND @DowntimePeriodEndDate THEN @StatusId
+								WHEN @StatusDescription IN (N'Treatment',N'UnAvailable') AND dbo.fnIsraelToday() BETWEEN @DowntimePeriodStartDate AND @DowntimePeriodEndDate THEN @StatusId
 								WHEN @StatusDescription IN (N'Available',N'Sold') THEN @StatusId
 								ELSE [CarStatusId]
 						   END
-		  ,[UpdatedDate] = GETDATE()
+		  ,[UpdatedDate] = SYSUTCDATETIME()
 		  ,[UpdateUserID] = @LoggedInUserId
 		  ,[AssignedCalibratorId] = @AssignedCalibrator
 	 WHERE CarId = @CarId
@@ -159,7 +160,7 @@ BEGIN TRY
 		)
 		SELECT 
 			@CarId,
-			GETDATE(),
+			SYSUTCDATETIME(),
 			@DowntimePeriodStartDate,
 			@DowntimePeriodEndDate,
 			@LoggedInUserId,

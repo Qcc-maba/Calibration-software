@@ -73,7 +73,7 @@ ELSE
 
 	BEGIN
 
-		IF @CheckDate IS NULL SET @CheckDate = GETDATE()
+		IF @CheckDate IS NULL SET @CheckDate = dbo.fnIsraelToday()  /* MBA-1020: the lab's day, not the server's */
 
 		IF @SecondCategories IS NOT NULL
 		BEGIN

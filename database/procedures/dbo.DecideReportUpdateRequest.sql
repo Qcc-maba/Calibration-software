@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
@@ -363,7 +364,7 @@ BEGIN
          CreatedDate, CreateUserId, IsDeleted, IsRead, NotificationTypeId, RedirectPage)
     SELECT i.CalibratorId, i.OrderWorkPlanId, i.OrderDetailId, i.OrderDetailsItemId,
            LEFT(CONCAT(i.MbaReportNumber, N': ', @Reason), 200),
-           GETDATE(), @UserId, 0, 0, @NotificationTypeId,
+           SYSUTCDATETIME(), @UserId, 0, 0, @NotificationTypeId,
            CONCAT(N'/report-update/', i.CustomerPortalRequestItemId)
     FROM @Items AS i;
 

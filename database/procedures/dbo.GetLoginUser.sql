@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.GetLoginUser                                                                    MBA-947
     ---------------------------------------------------------------------------------------------
@@ -97,6 +98,6 @@ BEGIN
     WHERE u.ID = @UserId;
 
     UPDATE dbo.Users
-    SET [LastLoginDate] = GETDATE()
+    SET [LastLoginDate] = SYSUTCDATETIME()
     WHERE ID = @UserId;
 END

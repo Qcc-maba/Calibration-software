@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AddCalibrationCycle                                                               MBA-1012
     ---------------------------------------------------------------------------------------------
@@ -95,7 +96,7 @@ BEGIN
         [TestedValue] = @TestedValue,
         [SpecificationReferenceIds] = @SpecificationReferenceIds,
         [CalibrationCycleNameStatusId] = @CalibrationCycleNameStatusId,
-        [UpdatedDate] = GETDATE(),
+        [UpdatedDate] = SYSUTCDATETIME(),
         [UpdateUserID] = @UserId
     WHERE [OrderDetailsItemId] = @OrderDetailsItemId AND [CalibrationCycleStartDate] = @CalibrationCycleStartDate
 END
@@ -112,7 +113,7 @@ BEGIN
         [CalibrationCycleNameStatusId] = @CalibrationCycleNameStatusId,
         [CycleUid] = COALESCE(@CycleUid, NEWID()),
         [CreatedUserID] = @UserId,
-        [CreatedDate] = GETDATE(),
+        [CreatedDate] = SYSUTCDATETIME(),
         [ToleranceValue] = NULL, [ToleranceStart] = NULL, [ToleranceEnd] = NULL, [Resolution] = NULL,
         [Uncertainty] = NULL, [StabilityThreshold] = NULL, [UniformityThreshold] = NULL,
         [DisplayValue] = NULL, [DisplayResolution] = NULL, [IsDisplayEnabled] = NULL,
@@ -125,7 +126,7 @@ BEGIN
         [SecondaryDisplayResolution] = NULL, [SecondaryIsDisplayEnabled] = NULL,
         [SecondaryIsTargetValueEnabled] = NULL, [SecondaryCalculationResolution] = NULL,
         [IsDeleted] = 0,
-        [UpdatedDate] = GETDATE(),
+        [UpdatedDate] = SYSUTCDATETIME(),
         [UpdateUserID] = @UserId
     WHERE [OrderDetailsItemId] = @OrderDetailsItemId AND [CalibrationCycleStartDate] = @CalibrationCycleStartDate
 END

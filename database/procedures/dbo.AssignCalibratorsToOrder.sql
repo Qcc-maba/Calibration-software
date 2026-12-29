@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.AssignCalibratorsToOrder
 -- Jira:        MABA-180 (Eduard Kudlaiev, 17/03/2025): assign calibrators to an order.
@@ -161,7 +162,7 @@ BEGIN
             UPDATE nocar
             SET CarId         = @CarId,
                 AssigmentDate = ISNULL(@AssignDate, AssigmentDate),
-                UpdatedDate   = GETDATE(),
+                UpdatedDate   = SYSUTCDATETIME(),
                 UpdateUserID  = @LoggedInUserId
             OUTPUT inserted.CalibratorId INTO @Added (CalibratorID)
             WHERE rn = 1
@@ -201,7 +202,7 @@ BEGIN
              a.CalibratorID
             ,@WorkPlanId
             ,CONCAT('Order ', @OrderNumber, ' was assigned.')
-            ,GETDATE()
+            ,SYSUTCDATETIME()
             ,ISNULL(@LoggedInUserId, 0)
             ,0
             ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'NewOrderNotification')
@@ -240,7 +241,7 @@ BEGIN
             SET IsDeleted    = IIF(p.Keep = 1, 0, 1),
                 CarId        = IIF(p.Keep = 1, NULL, ca.CarId),
                 AssigmentDate = IIF(p.Keep = 1, NULL, ca.AssigmentDate),
-                UpdatedDate  = GETDATE(),
+                UpdatedDate  = SYSUTCDATETIME(),
                 UpdateUserID = @LoggedInUserId
             OUTPUT inserted.CalibratorId, inserted.IsDeleted INTO @Removed (CalibratorID, Deleted)
             FROM dbo.CalibratorsToWorkPlan AS ca
@@ -261,7 +262,7 @@ BEGIN
                 ,IIF(@CarId IS NULL,
                      CONCAT('You''ve been unassigned from order #', RTRIM(@OrderNumber)),
                      CONCAT('You''ve been unassigned from order #', RTRIM(@OrderNumber), ' for ', @AssignDate))
-                ,GETDATE()
+                ,SYSUTCDATETIME()
                 ,ISNULL(@LoggedInUserId, 0)
                 ,0
                 ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG = 'CancelOrderNotification')

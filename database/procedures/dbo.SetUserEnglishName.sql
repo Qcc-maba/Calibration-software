@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SetUserEnglishName                                                             MBA-1013
     ---------------------------------------------------------------------------------------------
@@ -128,7 +129,7 @@ BEGIN
     UPDATE u
        SET u.FirstNameEng = IIF(@IsSelf = 1, @FirstNameEng, COALESCE(NULLIF(LTRIM(RTRIM(u.FirstNameEng)), N''), @FirstNameEng))
           ,u.LastNameEng  = IIF(@IsSelf = 1, @LastNameEng,  COALESCE(NULLIF(LTRIM(RTRIM(u.LastNameEng)), N''), @LastNameEng))
-          ,u.UpdatedDate  = GETDATE()
+          ,u.UpdatedDate  = SYSUTCDATETIME()
           ,u.UpdateUserID = @LoggedInUserId
     FROM dbo.Users AS u
     WHERE u.ID = @UserId

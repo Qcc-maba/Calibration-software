@@ -60,8 +60,9 @@ BEGIN
     INSERT #Quotes EXEC sp_executesql @Sql;
 
     SELECT cp.CPROFNUM AS quoteNumber,
-        CONVERT(varchar(10), DATEADD(MINUTE, cp.PDATE, '1988-01-01'), 104) AS quoteDate,
-        CONVERT(varchar(10), DATEADD(MINUTE, NULLIF(cp.EXPIRYDATE,0), '1988-01-01'), 104) AS validUntil,
+        /* MBA-1020: Priority days, shown as Priority shows them (0 = none) */
+        CONVERT(varchar(10), dbo.fnPriorityMinutesToDate(cp.PDATE), 104) AS quoteDate,
+        CONVERT(varchar(10), dbo.fnPriorityMinutesToDate(cp.EXPIRYDATE), 104) AS validUntil,
         cp.TOTPRICE AS totalPrice, cp.DISPRICE AS finalPrice,
         (cp.TOTPRICE - cp.DISPRICE) AS discount, cp.CPROFSTAT AS statusCode
     FROM #Quotes AS cp

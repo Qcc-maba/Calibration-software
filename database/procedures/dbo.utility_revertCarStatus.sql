@@ -41,7 +41,7 @@ LEFT JOIN
 SELECT TOP 1 WITH TIES
 ct.CarId, ct.StatusId, ct.TreatmentStartDate, ct.TreatmentEndDate
 FROM  [dbo].[CarDowntimePeriodHistory] as ct
-WHERE GETDATE() BETWEEN ct.TreatmentStartDate AND ct.TreatmentEndDate
+WHERE dbo.fnIsraelToday() BETWEEN ct.TreatmentStartDate AND ct.TreatmentEndDate  /* MBA-1020: calendar dates; the end day now counts */
 AND ct.IsDeleted = 0
 ORDER BY 
 ROW_NUMBER() OVER

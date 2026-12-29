@@ -2,7 +2,8 @@
     MBA-1020: the time zone helpers.                                              Reads only, writes nothing.
 
     dbo.fnIsraelNow, dbo.fnIsraelToday, dbo.fnIsraelToUtc, dbo.fnUtcToIsrael, dbo.fnIsraelDayUtc,
-    dbo.fnPriorityMinutesToUtc, dbo.fnPriorityMinutesToDate, dbo.fnUtcToPriorityMinutes.
+    dbo.fnPriorityMinutesToUtc, dbo.fnPriorityMinutesToDate, dbo.fnUtcToPriorityMinutes,
+    dbo.fnDateToPriorityMinutes.
 
     - Winter is +02:00, summer +03:00, whatever zone the server runs in.
     - The hour that repeats when the clocks go back (2026-10-25 01:00-02:00) is read as its first pass;
@@ -86,6 +87,12 @@ VALUES (N'7a UTC to Priority minutes',            N'20509062', CONVERT(NVARCHAR(
        (N'7d round trip in summer',               N'2026-07-01 09:00:00', FORMAT(dbo.fnPriorityMinutesToUtc(dbo.fnUtcToPriorityMinutes('2026-07-01T09:00:00')), @T)),
        (N'7e round trip in winter',               N'2026-12-29 07:42:00', FORMAT(dbo.fnPriorityMinutesToUtc(dbo.fnUtcToPriorityMinutes('2026-12-29T07:42:00')), @T)),
        (N'7f second pass of repeated hour -> first', N'2026-10-24 22:30:00', FORMAT(dbo.fnPriorityMinutesToUtc(dbo.fnUtcToPriorityMinutes('2026-10-24T23:30:00')), @T));
+
+/* 8. a calendar date -> Priority minutes at that day's midnight, never shifted */
+INSERT @Out (Test, Expected, Actual)
+VALUES (N'8a date to Priority minutes',            N'20508480', CONVERT(NVARCHAR(20), dbo.fnDateToPriorityMinutes('2026-12-29'))),
+       (N'8b summer date not shifted',            N'2026-07-01', CONVERT(NVARCHAR(10), dbo.fnPriorityMinutesToDate(dbo.fnDateToPriorityMinutes('2026-07-01')), 23)),
+       (N'8c NULL stays NULL',                    N'NULL',     ISNULL(CONVERT(NVARCHAR(20), dbo.fnDateToPriorityMinutes(NULL)), N'NULL'));
 
 SELECT Test, Expected, Actual, Result = CASE WHEN Actual = Expected THEN N'PASS' ELSE N'FAIL' END
 FROM @Out ORDER BY Seq;

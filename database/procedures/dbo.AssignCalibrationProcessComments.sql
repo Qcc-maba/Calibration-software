@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -45,7 +46,7 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 			@OrderDetailsItemId,
 			COMPRESS(@CalibrationProcessComment),
 			BINARY_CHECKSUM(@CalibrationProcessComment),
-			GETDATE(),
+			SYSUTCDATETIME(),
 			@LoggedInUserId,
 			0,
 			@IsInternal
@@ -57,7 +58,7 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 		UPDATE [dbo].[CalibrationProcessComments]
 			SET [CalibrationProcessComment] = IIF(@CalibrationProcessComment IS NULL,[CalibrationProcessComment],COMPRESS(@CalibrationProcessComment))
 			  ,[TextHash] = BINARY_CHECKSUM(IIF(@CalibrationProcessComment IS NULL,[CalibrationProcessComment],@CalibrationProcessComment))
-			  ,[UpdatedDate] = GETDATE()
+			  ,[UpdatedDate] = SYSUTCDATETIME()
 			  ,[UpdateUserID] = @LoggedInUserId
 		WHERE OrderDetailsItemId = @OrderDetailsItemId  AND CalibrationProcessCommentId = @CalibrationProcessCommentId
 	

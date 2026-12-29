@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -61,7 +62,7 @@ BEGIN TRAN
 					THEN CONCAT (TRIM([OrderNumber]),'-1')
 				ELSE [OrderNumber]
 			END
-		,UpdatedDate = GETDATE()
+		,UpdatedDate = SYSUTCDATETIME()
 		,UpdateUserID = @LoggedInUserId
 	FROM [dbo].[OrderWorkPlans]
 	WHERE OrderWorkPlanId = @OrderId
@@ -91,7 +92,7 @@ BEGIN TRAN
 		END
       ,[WorkPlanOpenDate]
       ,[IsCancelled]
-      ,GETDATE()
+      ,SYSUTCDATETIME()
       ,[UpdatedDate]
       ,@LoggedInUserId
       ,@LoggedInUserId

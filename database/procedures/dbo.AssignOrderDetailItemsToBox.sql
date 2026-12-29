@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -65,7 +66,7 @@ ELSE
 		UPDATE [dbo].[PackingBox]
 		SET [Comment] = @Comment,
 			[UpdateUserID] = @LoggedInUserId,
-			[UpdatedDate] = GETDATE(),
+			[UpdatedDate] = SYSUTCDATETIME(),
 			[IsDeleted] = @IsDelete
 		OUTPUT deleted.PackingBoxId INTO @Tmp
 		WHERE BarCode = @BarCode
@@ -80,7 +81,7 @@ ELSE
 
 UPDATE pbi
 SET [UpdateUserID] = @LoggedInUserId,
-	[UpdatedDate] = GETDATE(),
+	[UpdatedDate] = SYSUTCDATETIME(),
 	[IsDeleted] = 1
 FROM [dbo].[PackingBoxToOrderDetailsItems] as pbi
 	JOIN [dbo].[PackingBox] as pb ON pbi.[PackingBoxId] = pb.PackingBoxId

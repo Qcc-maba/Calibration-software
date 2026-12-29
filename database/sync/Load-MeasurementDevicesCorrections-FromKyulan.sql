@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     Loading master calibration certificates from kyulan                                  MBA-811
     ---------------------------------------------------------------------------------------------
@@ -120,7 +121,7 @@ EXEC stg.MergeMeasurementDevicesCorrection;
 /* ---- reattach the orphans the merge cannot fix itself --------------------------------------- */
 UPDATE mdc
 SET mdc.MeasurementDevicesId = d.ID,
-    mdc.UpdatedDate = GETDATE()
+    mdc.UpdatedDate = SYSUTCDATETIME()
 FROM dbo.MeasurementDevicesCorrections AS mdc
 JOIN stg.stg_MeasurementDevicesCorrections AS s
       ON s.MeasurementDevicesCorrectionsSourceId = mdc.MeasurementDevicesCorrectionsSourceId

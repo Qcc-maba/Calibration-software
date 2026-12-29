@@ -164,8 +164,8 @@ COALESCE(NULLIF(d.DeviceStatus,N''''),N'''+N'לא ניתן לקבוע'+''') as D
 ,d.CustomerName
 ,d.IsLatestOrder
 ,SUM(IIF(d.IsLatestOrder = 1,1,NULL)) OVER( ORDER BY d.DeviceStatus) as OverallDevicesCount
-,SUM(IIF(d.IsLatestOrder = 1 AND COALESCE(d.CalibratioinDate,''1900-01-01'') < GETDATE(),1,NULL)) OVER( ORDER BY d.DeviceStatus) as ExpiredevicesCount
-,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.CalibratioinDate > GETDATE(),1,NULL)) OVER( ORDER BY d.DeviceStatus),0) as CalibratedDevicesCount
+,SUM(IIF(d.IsLatestOrder = 1 AND COALESCE(d.CalibratioinDate,''1900-01-01'') <= @Today,1,NULL)) OVER( ORDER BY d.DeviceStatus) as ExpiredevicesCount
+,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.CalibratioinDate > @Today,1,NULL)) OVER( ORDER BY d.DeviceStatus),0) as CalibratedDevicesCount
 ,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.DeviceStatus=N'''+N'מחכה לכיול'+''',1,NULL)) OVER( ORDER BY d.DeviceStatus),0) as DevicesWaitingForCalibrationCount
 FROM ds as d
 )
@@ -194,7 +194,10 @@ WHERE ds.IsLatestOrder = 1'
 ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(ds.DeviceDescription,ds.SerialNumber,ds.CalibratorFirstName,ds.CalibratorLastName,ds.CalibratorPhoneNumber) LIKE N''%'' + @GlobalSearch + N''%'' ' ELSE ' ' END
 ,'ORDER BY ' , QUOTENAME(@SortColumn) , CASE WHEN @OrderByAsc = 1 THEN ' ASC' WHEN @OrderByAsc = 0 THEN ' DESC'  ELSE '' END , ' OFFSET (@PageNumber - 1) * @RowsOfPage ROWS FETCH NEXT @RowsOfPage ROWS ONLY OPTION(RECOMPILE); ')
 
+/* MBA-1020: CalibratioinDate is a calendar date; it is compared with Israel's today, keeping the
+   old days (a date at midnight was "< now" on its own day, so "<" became "<=" ). */
+DECLARE @Today DATE = dbo.fnIsraelToday();
 EXEC sp_executesql @sql
-    ,N'@GlobalSearch NVARCHAR(200), @PageNumber INT, @RowsOfPage INT'
-    ,@GlobalSearch = @GlobalSearch, @PageNumber = @PageNumber, @RowsOfPage = @RowsOfPage
+    ,N'@GlobalSearch NVARCHAR(200), @PageNumber INT, @RowsOfPage INT, @Today DATE'
+    ,@GlobalSearch = @GlobalSearch, @PageNumber = @PageNumber, @RowsOfPage = @RowsOfPage, @Today = @Today
 GO

@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -30,7 +31,7 @@ WHERE u.Email=@LoggedInUserEmail
 	UPDATE cts
 	SET IsDeleted = 1,
 		UpdateUserID = @UserId,
-		UpdatedDate = GETDATE()
+		UpdatedDate = SYSUTCDATETIME()
 	FROM [dbo].[ChannelsToSensorRelation] as cts
 	WHERE cts.LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
 	      AND cts.SensorMeasurementDeviceId = @SensorMeasurementDeviceId

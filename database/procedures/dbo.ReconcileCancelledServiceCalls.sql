@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ReconcileCancelledServiceCalls                                                 MBA-1073
     ---------------------------------------------------------------------------------------------
@@ -324,7 +325,7 @@ BEGIN
         SET Doc             = st.NewDoc,
             DOC_N           = COALESCE(st.NewDocN, i.DOC_N),
             MbaReportNumber = COALESCE(st.Mba, st.NewMba, i.MbaReportNumber),
-            UpdatedDate     = GETDATE()
+            UpdatedDate     = SYSUTCDATETIME()
         FROM dbo.OrderDetailsItems AS i
         INNER JOIN #Stale AS st ON st.OrderDetailId = i.OrderDetailId AND st.OrderDetailsItemId = i.OrderDetailsItemId
         WHERE st.Action = 'Repoint' AND i.Doc = st.Doc AND i.IsDeleted = 0;
@@ -333,7 +334,7 @@ BEGIN
         UPDATE i
         SET IsCancelled = 1,
             IsDeleted   = 1,
-            UpdatedDate = GETDATE()
+            UpdatedDate = SYSUTCDATETIME()
         FROM dbo.OrderDetailsItems AS i
         INNER JOIN #Stale AS st ON st.OrderDetailId = i.OrderDetailId AND st.OrderDetailsItemId = i.OrderDetailsItemId
         WHERE st.Action IN ('Retire-Imported', 'Retire-NoReplacement') AND i.Doc = st.Doc AND i.IsDeleted = 0;

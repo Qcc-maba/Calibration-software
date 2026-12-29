@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -62,7 +63,7 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 				,dest.[Tolerance] = source.[Tolerance]
 				,dest.[MinToleranceBorder] = source.[MinToleranceBorder]
 				,dest.[MaxToleranceBorder] = source.[MaxToleranceBorder]
-				,dest.[UpdatedDate] = GETDATE()
+				,dest.[UpdatedDate] = SYSUTCDATETIME()
 				,dest.[UpdateUserID] = @LoggedInUserId
 				,dest.[IsDeleted] = IIF(@IsDelete IS NULL, 0, 1)
 	WHEN NOT MATCHED BY TARGET
@@ -84,7 +85,7 @@ FROM dbo.GetSourceFilterByEmail(@LoggedInUserEmail) as d
 				,source.[Tolerance]
 				,source.[MinToleranceBorder]
 				,source.[MaxToleranceBorder]
-				,GETDATE()
+				,SYSUTCDATETIME()
 				,@LoggedInUserId
 				);
 

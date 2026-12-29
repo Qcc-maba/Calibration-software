@@ -14,7 +14,7 @@ CREATE OR ALTER PROCEDURE [dbo].[GetNewUsersListForNotification]
 AS
 BEGIN
     
-    DECLARE @dt DATETIME2(0) = GETDATE()
+    DECLARE @dt DATETIME2(0) = SYSUTCDATETIME()  /* MBA-1020: WelcomeEmailSentDate is a UTC moment */
 
     SELECT 
            u.[ID]

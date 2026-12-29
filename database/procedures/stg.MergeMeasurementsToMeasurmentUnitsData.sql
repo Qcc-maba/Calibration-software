@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -22,7 +23,7 @@ SET NOCOUNT ON;
 			,mdu.[MeasurementDeviceUnitId]
 			,mmu.[IsDefaultUnit]
 			,mmu.SourceId
-			,GETDATE() as [UpdatedDate]
+			,SYSUTCDATETIME() as [UpdatedDate]
 			,0 as [UpdateUserID]
 		FROM [stg].[stg_MeasurementsToMeasurmentUnits] as mmu
 		JOIN [dbo].[Measurements] as m ON mmu.MeasurementSourceId = m.MeasurementIdFromSource
@@ -61,7 +62,7 @@ SET NOCOUNT ON;
 	WHEN NOT MATCHED BY SOURCE
 		THEN
 			UPDATE SET
-			 dest.[UpdatedDate] = GETDATE()
+			 dest.[UpdatedDate] = SYSUTCDATETIME()
 			,dest.[UpdateUserID] = 0
 			,dest.[IsDeleted] = 1;
 END

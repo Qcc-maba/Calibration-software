@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
@@ -128,7 +129,7 @@ BEGIN
     /* a decided report update: its calibrators' tasks go with it */
     IF @RequestType = N'ReportUpdate' AND @Status IN (N'Rejected', N'Cancelled') AND @CurrentStatus = N'InProgress'
         UPDATE n
-        SET IsDeleted = 1, UpdatedDate = GETDATE(), UpdateUserID = @MbaUserId
+        SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @MbaUserId
         FROM dbo.CalibratorNotifications AS n
         INNER JOIN dbo.Statuses AS s ON s.StatusId = n.NotificationTypeId
         INNER JOIN dbo.CustomerPortalRequestItem AS i
@@ -195,7 +196,7 @@ BEGIN
         SET Tolerance       = t.tolerance,
             SerialNumber    = t.serialNumber,
             MbaReportNumber = t.mbaReportNumber,
-            UpdatedDate     = GETDATE(),
+            UpdatedDate     = SYSUTCDATETIME(),
             UpdateUserID    = @MbaUserId
         FROM dbo.CalibrationReportRevision AS rv
         CROSS APPLY OPENJSON(rv.BeforePointValues)

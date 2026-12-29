@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -21,7 +22,7 @@ USING (
 			,stg.[AccessoryDescription]
 			,stg.[AccessoryLocation]
 			,s.[SourceId]
-			,GETDATE() as [CreateDate]
+			,SYSUTCDATETIME() as [CreateDate]
 			,0 as [UpdateUserID]
 	FROM [dbo].[OrderDetails] as od
 	JOIN [dbo].[OrderWorkPlans] as wp ON wp.OrderWorkPlanId = od.OrderWorkPlanId
@@ -43,7 +44,7 @@ WHEN MATCHED
 		UPDATE
 		SET  dest.[ItemsCount] = source.[ItemsCount]
 			,dest.[AccessoryLocation] = source.[AccessoryLocation]
-			,dest.[UpdatedDate] = GETDATE()
+			,dest.[UpdatedDate] = SYSUTCDATETIME()
 			,dest.[UpdateUserID] = 0
 WHEN NOT MATCHED BY TARGET
 	THEN
@@ -63,7 +64,7 @@ WHEN NOT MATCHED BY TARGET
 			,source.[ItemsCount]
 			,source.[AccessoryLocation]
 			,[SourceId]
-			,GETDATE()
+			,SYSUTCDATETIME()
 			,0
 
 			);

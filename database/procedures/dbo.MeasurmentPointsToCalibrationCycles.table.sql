@@ -28,7 +28,7 @@ BEGIN
         MeasurmentPointCoordY                DECIMAL(10,4)     NOT NULL,
         ChannelNumber                        INT               NOT NULL,
         CreateDate                           DATETIME2(0)      NOT NULL
-            CONSTRAINT DF_MeasurmentPointsToCalibrationCycles_CreateDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_MeasurmentPointsToCalibrationCycles_CreateDate DEFAULT (SYSUTCDATETIME()),
         UpdatedDate                          DATETIME2(0)      NULL,
         UpdateUserID                         INT               NULL,
         IsDeleted                            BIT               NOT NULL

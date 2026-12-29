@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.MergeDuplicateLoggerDevices                                                     MBA-902
     ---------------------------------------------------------------------------------------------
@@ -72,7 +73,7 @@ BEGIN
 
             /* skip a move that would collide with a link the canonical row already has */
             UPDATE r
-            SET LoggerMeasurementDeviceId = m.KeepId, UpdatedDate = GETDATE()
+            SET LoggerMeasurementDeviceId = m.KeepId, UpdatedDate = SYSUTCDATETIME()
             FROM dbo.SensorToLoggerRelation AS r
             JOIN #Move AS m ON m.DropId = r.LoggerMeasurementDeviceId
             WHERE r.IsDeleted = 0
@@ -82,7 +83,7 @@ BEGIN
                                 AND x.IsDeleted = 0);
 
             UPDATE c
-            SET LoggerMeasurementDeviceId = m.KeepId, UpdatedDate = GETDATE()
+            SET LoggerMeasurementDeviceId = m.KeepId, UpdatedDate = SYSUTCDATETIME()
             FROM dbo.ChannelsToSensorRelation AS c
             JOIN #Move AS m ON m.DropId = c.LoggerMeasurementDeviceId
             WHERE c.IsDeleted = 0
@@ -93,15 +94,15 @@ BEGIN
                                 AND x.IsDeleted = 0);
 
             /* anything that could not move would otherwise be orphaned on a retired row */
-            UPDATE r SET IsDeleted = 1, UpdatedDate = GETDATE()
+            UPDATE r SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME()
             FROM dbo.SensorToLoggerRelation AS r
             JOIN #Move AS m ON m.DropId = r.LoggerMeasurementDeviceId WHERE r.IsDeleted = 0;
 
-            UPDATE c SET IsDeleted = 1, UpdatedDate = GETDATE()
+            UPDATE c SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME()
             FROM dbo.ChannelsToSensorRelation AS c
             JOIN #Move AS m ON m.DropId = c.LoggerMeasurementDeviceId WHERE c.IsDeleted = 0;
 
-            UPDATE md SET IsDeleted = 1, UpdateDate = GETDATE()
+            UPDATE md SET IsDeleted = 1, UpdateDate = SYSUTCDATETIME()
             FROM dbo.MeasurementDevices AS md
             JOIN #Move AS m ON m.DropId = md.ID;
 

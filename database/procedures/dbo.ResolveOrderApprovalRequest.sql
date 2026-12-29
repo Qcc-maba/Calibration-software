@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ResolveOrderApprovalRequest
     -------------------------------
@@ -127,7 +128,7 @@ BEGIN
         BEGIN
             UPDATE dbo.OrderWorkPlans
             SET ClientConfirmationStatusId = @StatusId,
-                UpdatedDate                = SYSDATETIME()
+                UpdatedDate                = SYSUTCDATETIME()
             WHERE OrderWorkPlanId = @OrderWorkPlanId;
 
             /* Surface the reason for a rejection where the coordinator already looks. */

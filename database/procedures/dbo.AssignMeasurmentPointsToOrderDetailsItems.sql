@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentPointsToOrderDetailsItems]
 @LoggedInUserEmail NVARCHAR(100),
 @Data NVARCHAR(MAX),
@@ -506,7 +507,7 @@ WHERE pd.OrderDetailsItemId IS NULL
 /*Apply soft delete to data which no longer valid*/
 UPDATE dest
 SET IsDeleted = 1,
-    UpdatedDate = GETDATE()
+    UpdatedDate = SYSUTCDATETIME()
 FROM [dbo].[MeasurmentPointsToOrderDetailsItems] as dest 
 LEFT JOIN #parsedData as pd
 	ON pd.OrderDetailsItemId = dest.OrderDetailsItemId
@@ -576,7 +577,7 @@ USING (
 		SET  dest.[MeasurmentPointName] = source.[MeasurmentPointName]
 			,dest.[MeasurmentPointCoordX] = source.[MeasurmentPointCoordX]
 			,dest.[MeasurmentPointCoordY] = source.[MeasurmentPointCoordY]
-			,dest.[UpdatedDate] = GETDATE()
+			,dest.[UpdatedDate] = SYSUTCDATETIME()
 			,dest.[UpdateUserID] = @LoggedInUserId
             ,dest.[MasterValue] = source.[MasterValue]
             ,dest.[MasterValueUnitId] = source.[MasterValueUnitId]

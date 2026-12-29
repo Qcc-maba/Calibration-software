@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.RecordPriorityStatusEvent                                                      MBA-911
     ---------------------------------------------------------------------------------------------
@@ -299,7 +300,7 @@ BEGIN
          END,
          @Reason, @OrderDetailsItemId, @Mba,
          NULLIF(LTRIM(RTRIM(@UpdateReportNumber)), N''), @UserId,
-         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))), @Conclusion);
+         COALESCE(@EventAt, CAST(SYSUTCDATETIME() AS DATETIME2(0))), @Conclusion);
 
     SET @OutboxId = SCOPE_IDENTITY();
 

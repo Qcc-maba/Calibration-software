@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     MBA-802: PairId marks the two rows (Temperature, RH) that are one measuring point of a humidity
     device; see database/schema/dbo.MeasurmentPointsToOrderDetailsItems.PairId.sql.
@@ -401,7 +402,7 @@ BEGIN
                           SELECT src.MasterValue, src.SensorMeasurementDeviceId, src.ChannelNumber, src.MasterValueUnitId)
                   THEN dest.MasterValueIsCompensated
              ELSE 0 END
-        ,dest.UpdatedDate               = GETDATE()
+        ,dest.UpdatedDate               = SYSUTCDATETIME()
         ,dest.UpdateUserID              = @LoggedInUserId
     FROM [dbo].[MeasurmentPointsToOrderDetailsItems] dest
     JOIN #parsedData src

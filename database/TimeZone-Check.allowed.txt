@@ -4,3 +4,8 @@
 dbo.fnPriorityMinutesToUtc.sql   the Priority epoch lives here (MBA-1020)
 dbo.fnPriorityMinutesToDate.sql  the Priority epoch lives here (MBA-1020)
 dbo.fnUtcToPriorityMinutes.sql   the Priority epoch lives here (MBA-1020)
+dbo.fnDateToPriorityMinutes.sql   the Priority epoch lives here (MBA-1020)
+dbo.GetCustomerInvoicesFromPriority.sql  invoice date is a day, formatted inside the remote query on Priority (no zone involved; our helpers do not exist there) (MBA-1020)
+dbo.OrderDetails.DropSpecialCare.sql     one-off, already applied: backup table name and BackedUpAt only (MBA-940)
+dbo.OrderDetailsItems.DropControllerType.sql  one-off, already applied: backup table name and BackedUpAt only (MBA-940)
+DF_UtcDefaults.sql               searches for the old defaults by their text (MBA-1020)

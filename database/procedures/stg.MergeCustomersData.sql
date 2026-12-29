@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -64,7 +65,7 @@ WHEN MATCHED
 			,dest.[CustomerAddress] = source.[CustomerAddress]
 			,dest.[CustomerAddressENG] = source.[CustomerAddressENG]
 			,dest.[CustomerIdFromSource] = source.[CustomerIdFromSource]
-			,dest.[UpdatedDate] = GETDATE()
+			,dest.[UpdatedDate] = SYSUTCDATETIME()
 			,dest.[UpdateUserID] = 0
 			,dest.SignatureAmount = source.SignatureAmount
 			,dest.ShipTypeDescr = source.ShipTypeDescr
@@ -118,8 +119,8 @@ USING (
 		,NULLIF(cs.[CustomerSitePhone],'') as [CustomerSitePhone]
 		,NULLIF(cs.[CustomerSiteDescription],'') as [CustomerSiteDescription]
 		,cs.[CustomerSiteCode]
-		,GETDATE() AS [CreateDate]
-		,GETDATE() AS [UpdatedDate]
+		,SYSUTCDATETIME() AS [CreateDate]
+		,SYSUTCDATETIME() AS [UpdatedDate]
 		,0 as [UpdateUserID]
 		,0 as [IsDeleted]
 		,s.SourceId

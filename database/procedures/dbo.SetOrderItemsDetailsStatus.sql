@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -51,7 +52,7 @@ IF @CalibrationStatusId IS NOT NULL
     UPDATE itm
     SET   [CalibrationStatusId] = @CalibrationStatusId,
           [UpdateUserID] = @LoggedInUserId,
-          [UpdatedDate] = GETDATE()
+          [UpdatedDate] = SYSUTCDATETIME()
     FROM [dbo].[OrderDetailsItems] as itm 
     JOIN #OrderDetailsItems as ds ON itm.[OrderDetailsItemId] = ds.OrderDetailsItemId
 
@@ -60,7 +61,7 @@ IF @CalibrationReportStatusId IS NOT NULL
     UPDATE itm
     SET   [CalibrationReportStatusId] = @CalibrationReportStatusId,
           [UpdateUserID] = @LoggedInUserId,
-          [UpdatedDate] = GETDATE()
+          [UpdatedDate] = SYSUTCDATETIME()
     FROM [dbo].[OrderDetailsItems] as itm 
     JOIN #OrderDetailsItems as ds ON itm.[OrderDetailsItemId] = ds.OrderDetailsItemId
 

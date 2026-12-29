@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.BackfillMeasurementPointNames                                                   MBA-902
     ---------------------------------------------------------------------------------------------
@@ -61,7 +62,7 @@ BEGIN
     BEGIN
         UPDATE mp
         SET MeasurmentPointName = a.NewName,
-            UpdatedDate         = GETDATE()
+            UpdatedDate         = SYSUTCDATETIME()
         FROM dbo.MeasurmentPointsToOrderDetailsItems AS mp
         INNER JOIN #Apply AS a ON a.PointId = mp.MeasurmentPointsToOrderDetailsItemId;
 

@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- MBA-1020 (2026-12-29): first committed copy, taken verbatim from PROD (identical on STAGE apart from
 -- whitespace and keyword case), so the move to UTC can change it in the repo.
 SET QUOTED_IDENTIFIER ON;
@@ -44,12 +45,12 @@ BEGIN TRY
 	BEGIN TRAN
 
 	UPDATE ce
-	SET ce.UpdatedDate = GETDATE(), ce.IsDeleted = 1, ce.UpdateUserID = @LoggedInUserId
+	SET ce.UpdatedDate = SYSUTCDATETIME(), ce.IsDeleted = 1, ce.UpdateUserID = @LoggedInUserId
 	FROM dbo.CarsToEquipment as ce
 	JOIN #CarIDs as d ON ce.CarId = d.CarId
 
 	UPDATE c
-	SET c.UpdatedDate = GETDATE(), c.IsDeleted = 1, c.UpdateUserID = @LoggedInUserId
+	SET c.UpdatedDate = SYSUTCDATETIME(), c.IsDeleted = 1, c.UpdateUserID = @LoggedInUserId
 	FROM [dbo].[Cars] as c
 	JOIN #CarIDs as d ON c.CarId = d.CarId
 

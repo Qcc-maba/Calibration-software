@@ -1,4 +1,5 @@
-﻿SET ANSI_NULLS ON;
+﻿-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
+SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
 GO
@@ -115,7 +116,7 @@ BEGIN
 				,dest.[IsPrimary] = ISNULL(source.[IsPrimary], dest.[IsPrimary])
 				,dest.[DoNotMail] = ISNULL(source.[DoNotMail], dest.[DoNotMail])
 				,dest.[IsActive] = ISNULL(source.[IsActive], dest.[IsActive])
-				,dest.[UpdatedDate] = GETDATE()
+				,dest.[UpdatedDate] = SYSUTCDATETIME()
 				,dest.[UpdateUserID] = 0
 	WHEN NOT MATCHED
 		THEN
