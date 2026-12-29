@@ -20,6 +20,10 @@
     network on another, and a station dials it only when it chose the network. IP also holds COM ports on
     some legacy rows (written by COM saves before MBA-1126 stopped them), so a value that is a COM port is
     not an address and is not dialled.
+
+    MBA-1129 (2026-12-29): Clean-LoggerConnectionData.sql cleared those COM ports, and no save writes one
+    into IP, so the COM-port filter is gone. Anything in IP that is still not host:port is skipped by the
+    station with a log line, as before.
 */
 CREATE OR ALTER PROCEDURE [dbo].[GetStationNetworkLoggers]
     @WorkstationName NVARCHAR(128)
@@ -37,7 +41,6 @@ BEGIN
       AND md.IsDeleted = 0
       AND ls.[Connection] = N'IP'
       AND NULLIF(LTRIM(RTRIM(md.IP)), '') IS NOT NULL
-      AND LTRIM(md.IP) NOT LIKE N'COM[0-9]%'
       AND EXISTS (SELECT 1 FROM dbo.SensorToLoggerRelation AS srl
                   WHERE srl.LoggerMeasurementDeviceId = md.ID AND srl.IsDeleted = 0)
     ORDER BY md.MabaID;
