@@ -24,8 +24,8 @@
     (Connection 'COM'; ten 'COM1', one 'COM6' - the dialog's default, not real ports, Jira 39336).
     Free-text Connection on active rows: USB 9, RS-232 6, USB + LAN 1, RS-232 + LAN 1.
 
-    HELD: 21-711 (Michell Optidew, 'USB') keeps its value until Nofar says whether it shows up as
-    a COM port (Jira 39418). Remove it from @HoldConnection once answered.
+    HELD: none. 21-711 (Michell Optidew, 'USB') was held until Nofar answered (Jira 39420): it
+    connects through a COM port, so it becomes 'COM' like the other USB rows.
 
     THE RULE, per row and field, among ACTIVE rows (IsDeleted = 0) only:
       SET       the field is changed to ValueAfter
@@ -67,8 +67,8 @@ DECLARE @HoldConnection TABLE
     MabaID NVARCHAR(100) COLLATE DATABASE_DEFAULT PRIMARY KEY,
     Reason NVARCHAR(400) COLLATE DATABASE_DEFAULT NOT NULL
 );
-INSERT @HoldConnection (MabaID, Reason) VALUES
-    (N'21-711', N'Optidew: COM or another USB connection? Waiting for Nofar (Jira 39418)');
+-- Empty: the Optidew 21-711 was held here until Nofar answered that it connects through a COM port
+-- (Jira 39420), so it maps like any other 'USB' row. Add a row here to keep a device's value.
 
 DECLARE @RunStamp DATETIME2(0) = SYSDATETIME();
 
