@@ -70,7 +70,7 @@ DECLARE @HoldConnection TABLE
 -- Empty: the Optidew 21-711 was held here until Nofar answered that it connects through a COM port
 -- (Jira 39420), so it maps like any other 'USB' row. Add a row here to keep a device's value.
 
-DECLARE @RunStamp DATETIME2(0) = SYSDATETIME();
+DECLARE @RunStamp DATETIME2(0) = SYSUTCDATETIME();   -- UTC, like every UpdateDate since MBA-1020
 
 CREATE TABLE #Plan
 (
