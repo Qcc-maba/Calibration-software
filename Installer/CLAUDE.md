@@ -42,6 +42,18 @@ the duration of the compile and puts STAGE back. Never commit it pointing at PRO
   that one. A session resumed after a switch is closed ("database changed to ..."), and so is one begun before
   6c-2, which records none.
 
+**Relay builds (MBA-1079).** The database accepts whitelisted addresses only, so a station at a customer cannot
+reach it. `Build-Station-Installer.ps1 -Relay` (no `-DbPassword`) builds `CalibrationSoftware-Setup-v<version>-RELAY.exe`:
+- **No login on the station.** The `.exe.config` has no connection string (the build fails if one is left), and the
+  `.env` has `MABA_RELAY_URL_PROD=https://cal.qcc.co.il` instead of `REMOTE_DATABASE_URL_PROD`, and no AWS keys.
+- **The web app passes every call on to Vercel** with the signed-in calibrator's session; VCT, having no connection
+  string, reads certificates and loggers through the web app (`/api/station/read`, `StationAppReader`).
+- `-Relay -IncludeStage` also ships `MABA_RELAY_URL_STAGE`; `MABA_DB_TARGET=STAGE` switches a bench, as above.
+- `start-webapp.ps1` starts relay mode when the `.env` names a relay, and refuses to start when the target's line
+  is missing.
+- **The flag is temporary, by decision (2026-12-30):** the plain build stays as it is until a relay build has
+  passed on a bench; relay is then meant to become the only build.
+
 Things that cost a day each and will not be obvious:
 
 - **The web app cannot be built inside OneDrive.** Build it in a plain local folder with a hoisted

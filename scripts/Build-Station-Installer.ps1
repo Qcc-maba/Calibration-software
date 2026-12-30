@@ -27,7 +27,7 @@
 # Console output is ASCII: Windows Server consoles render Hebrew as mojibake.
 
 param(
-    [Parameter(Mandatory = $true)]
+    # Required, except for a relay build (-Relay), which ships no database login at all.
     [string]$DbPassword,
 
     [string]$DbServer   = '51.17.121.203',
@@ -44,11 +44,22 @@ param(
     # The ComServer gets REMOTE_DATABASE_URL_STAGE (the committed App.config's STAGE string) next to the
     # target, and the station .env gets REMOTE_DATABASE_URL_STAGE from app\.env. Never for production
     # stations: they must not carry the STAGE login.
-    [switch]$IncludeStage
+    [switch]$IncludeStage,
+    # MBA-1079: a RELAY build, for stations that work outside the office. The database accepts whitelisted
+    # addresses only, so the station has no login at all: the ComServer's .exe.config has no connection string
+    # (VCT then reads through the station's web app) and the web app's .env names the Vercel deployment it passes
+    # every call to - MABA_RELAY_URL_PROD, and MABA_RELAY_URL_STAGE with -IncludeStage. Named ...-RELAY.exe.
+    [switch]$Relay,
+    [string]$RelayUrlProd = 'https://cal.qcc.co.il',
+    [string]$RelayUrlStage = 'https://stg.qcc.co.il'
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $Relay -and -not $DbPassword) { throw '-DbPassword is required (or -Relay for a build without a database login).' }
+if ($Relay -and $DbPassword) { throw '-Relay ships no database login: do not pass -DbPassword with it.' }
+# the installer's name: a test build and a relay build never overwrite (or pass for) the plain production one
+$nameSuffix = $(if ($Relay) { '-RELAY' } else { '' }) + $(if ($IncludeStage) { '-TEST' } else { '' })
 
 $msbuild = 'C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe'
 # Not every build machine has Community: ask vswhere for any VS 18 edition (BuildTools included).
@@ -130,7 +141,9 @@ $buildInfo = [ordered]@{
     version             = $version
     builtAt             = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
     builtOn             = $env:COMPUTERNAME
-    database            = "$DbServer,$DbPort/$DbName"
+    database            = $(if ($Relay) { "relay $RelayUrlProd" + $(if ($IncludeStage) { " / $RelayUrlStage" } else { '' }) } else { "$DbServer,$DbPort/$DbName" })
+    # MBA-1079: no database login on the station; its calls go through the relay
+    relay               = [bool]$Relay
     dirty               = $dirty
     # MBA-1012 6c-2 (review of #135): a test build carries the STAGE login; Tag-StationRelease.ps1 refuses it
     includeStage        = [bool]$IncludeStage
@@ -144,7 +157,6 @@ function Write-Json([string]$Path, $Object) {
 # ---------------------------------------------------------------------------
 # 1. ComServer App.config
 # ---------------------------------------------------------------------------
-Write-Host "[1/5] App.config -> $DbServer,$DbPort / $DbName as $DbUser"
 $appConfig = Join-Path $root 'Systems\VCT\ComServer\ComServer.Hosts.ConsoleHost\App.config'
 # The committed App.config is the developer default (STAGE) and must stay that way: the target
 # below is applied only for the duration of the build and put back afterwards.
@@ -154,8 +166,16 @@ $node = $xml.configuration.connectionStrings.add | Where-Object { $_.name -eq 'R
 if (-not $node) { throw 'REMOTE_DATABASE_URL entry not found in App.config' }
 $enc = if ($Encrypt) { 'True' } else { 'False' }
 $stageConnection = $node.connectionString   # the committed default is STAGE
-$node.connectionString = "Server=$DbServer,$DbPort;Database=$DbName;User Id=$DbUser;Password=$DbPassword;Encrypt=$enc;TrustServerCertificate=True;"
-if ($IncludeStage) {
+if ($Relay) {
+    # MBA-1079: no connection string at all - that is what makes VCT read through the station app
+    Write-Host "[1/5] App.config -> no connection strings (relay build)"
+    foreach ($entry in @($xml.configuration.connectionStrings.add)) { [void]$xml.configuration.connectionStrings.RemoveChild($entry) }
+}
+else {
+    Write-Host "[1/5] App.config -> $DbServer,$DbPort / $DbName as $DbUser"
+    $node.connectionString = "Server=$DbServer,$DbPort;Database=$DbName;User Id=$DbUser;Password=$DbPassword;Encrypt=$enc;TrustServerCertificate=True;"
+}
+if ($IncludeStage -and -not $Relay) {
     if ($stageConnection -notmatch 'Database=Calibrator;') { throw '-IncludeStage: the committed App.config does not hold the STAGE connection' }
     $stageNode = $xml.CreateElement('add')
     $stageNode.SetAttribute('name', 'REMOTE_DATABASE_URL_STAGE')
@@ -173,9 +193,14 @@ try {
     # 2. Station .env
     # -----------------------------------------------------------------------
     Write-Host "[2/5] Installer\assets\.env.station"
-    $encLower = if ($Encrypt) { 'true' } else { 'false' }
-    $prismaUrl = "sqlserver://${DbServer}:${DbPort};database=$DbName;user=$DbUser;password=$DbPassword;encrypt=$encLower;trustServerCertificate=true"
-    & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl -IncludeStage:$IncludeStage
+    if ($Relay) {
+        & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -Relay -RelayUrlProd $RelayUrlProd -RelayUrlStage $RelayUrlStage -IncludeStage:$IncludeStage
+    }
+    else {
+        $encLower = if ($Encrypt) { 'true' } else { 'false' }
+        $prismaUrl = "sqlserver://${DbServer}:${DbPort};database=$DbName;user=$DbUser;password=$DbPassword;encrypt=$encLower;trustServerCertificate=true"
+        & (Join-Path $PSScriptRoot 'New-StationEnv.ps1') -DatabaseUrl $prismaUrl -IncludeStage:$IncludeStage
+    }
 
     # -----------------------------------------------------------------------
     # 3. ComServer build
@@ -187,12 +212,22 @@ try {
 
     $builtConfig = Join-Path $root 'Systems\VCT\ComServer\ComServer.Hosts.ConsoleHost\bin\Release\Maba.VCT.CommServer.Hosts.ConsoleHost.exe.config'
     $builtText = Get-Content $builtConfig -Raw
-    if ($builtText -notmatch [regex]::Escape("Database=$DbName")) {
-        throw 'Built .exe.config does not carry the target database - App.config edit did not propagate.'
+    if ($Relay) {
+        # MBA-1079: the whole point of a relay build - no login, no connection string of any name
+        $builtXml = [xml]$builtText
+        $left = @($builtXml.configuration.connectionStrings.add | Where-Object { $_ })
+        if ($left.Count -gt 0 -or $builtText -match '(?i)Password=') {
+            throw "Built .exe.config still carries a connection string ($(($left | ForEach-Object name) -join ', ')) - a relay build must have none."
+        }
     }
-    # MBA-1012 6c-2: a production build must not carry the STAGE login, a test build must
-    if ($IncludeStage -ne ($builtText -match 'REMOTE_DATABASE_URL_STAGE')) {
-        throw "Built .exe.config: REMOTE_DATABASE_URL_STAGE present = $($builtText -match 'REMOTE_DATABASE_URL_STAGE'), expected $IncludeStage"
+    else {
+        if ($builtText -notmatch [regex]::Escape("Database=$DbName")) {
+            throw 'Built .exe.config does not carry the target database - App.config edit did not propagate.'
+        }
+        # MBA-1012 6c-2: a production build must not carry the STAGE login, a test build must
+        if ($IncludeStage -ne ($builtText -match 'REMOTE_DATABASE_URL_STAGE')) {
+            throw "Built .exe.config: REMOTE_DATABASE_URL_STAGE present = $($builtText -match 'REMOTE_DATABASE_URL_STAGE'), expected $IncludeStage"
+        }
     }
 
     # setup.iss ships the launcher too. Build-Installer.ps1 always built it; this script used to rely
@@ -234,7 +269,7 @@ Push-Location (Join-Path $root 'Installer')
 try {
     # a test build gets its own name, so it never overwrites (or passes for) the production installer of its version
     $isccArgs = @("/DWebAppStandalone=$standalone", "/DWebAppStatic=$static", "/DWebAppPublic=$public", "/DWebAppEnvExample=$(Join-Path $WebAppRoot '.env.example')")
-    if ($IncludeStage) { $isccArgs += "/FCalibrationSoftware-Setup-v$version-TEST" }
+    if ($nameSuffix) { $isccArgs += "/FCalibrationSoftware-Setup-v$version$nameSuffix" }
     & $iscc $iss @isccArgs | Tee-Object -Variable isccOut | Out-Null
     if ($LASTEXITCODE -ne 0) {
         $isccOut | Select-Object -Last 15
@@ -254,7 +289,7 @@ finally {
 # ---------------------------------------------------------------------------
 Write-Host "[5/5] payload check"
 $compressed = ($isccOut | Select-String -Pattern 'Compressing:').Count
-$exe = Join-Path $root ("Installer\CalibrationSoftware-Setup-v$version" + $(if ($IncludeStage) { '-TEST' } else { '' }) + '.exe')
+$exe = Join-Path $root ("Installer\CalibrationSoftware-Setup-v$version$nameSuffix.exe")
 if (-not (Test-Path $exe)) { throw "Installer not produced: $exe" }
 $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 
@@ -298,5 +333,7 @@ $infoFile = [IO.Path]::ChangeExtension($exe, '.build-info.json')
 Write-Json $infoFile $buildInfo
 Write-Host "Info   : $infoFile"
 if ($dirty) { Write-Host "DIRTY  : built with uncommitted changes (-AllowDirty) - not for shipping" }
-if ($IncludeStage) { Write-Host "TEST   : carries the STAGE login (-IncludeStage) - for a test bench only, never for a production station" }
+if ($Relay) { Write-Host "RELAY  : no database login on the station; calls go through $RelayUrlProd (MBA-1079)" }
+if ($IncludeStage -and $Relay) { Write-Host "TEST   : MABA_DB_TARGET=STAGE relays to $RelayUrlStage - for a test bench" }
+elseif ($IncludeStage) { Write-Host "TEST   : carries the STAGE login (-IncludeStage) - for a test bench only, never for a production station" }
 Write-Host "OK"

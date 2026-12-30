@@ -173,6 +173,7 @@ Source: "CalibrationLauncher\bin\Release\CalibrationLauncher.exe"; DestDir: "{ap
 Source: "assets\start-webapp.bat";          DestDir: "{app}\assets";           Flags: ignoreversion
 ; Resolves REMOTE_DATABASE_URL for the station before launching node - env.js requires it
 ; and the shipped .env carries only REMOTE_DATABASE_URL_PROD (+ _STAGE in a test build, MBA-1012 6c-2).
+; A relay build (MBA-1079) carries MABA_RELAY_URL_PROD (+ _STAGE) and no database login; the script then starts it in relay mode.
 Source: "assets\start-webapp.ps1";          DestDir: "{app}\assets";           Flags: ignoreversion
 ; Copies this station's logs to \\maba-srv\maba2000\Eliran\<folder>\<COMPUTERNAME> so a problem on
 ; a customer machine can be investigated without going there. Called by start-webapp.ps1.

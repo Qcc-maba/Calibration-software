@@ -106,11 +106,33 @@ $target = 'PROD'
 if ($env:MABA_DB_TARGET -and $env:MABA_DB_TARGET.Trim()) { $target = $env:MABA_DB_TARGET.Trim().ToUpper() }
 $env:MABA_DB_TARGET = $target
 
-if ($env:REMOTE_DATABASE_URL) {
+<#  MBA-1079: a RELAY build (Build-Station-Installer.ps1 -Relay) carries no database login. Its .env names the
+    Vercel deployment the web app passes every call to - MABA_RELAY_URL_PROD, and _STAGE in a test build - and
+    env.js then needs no REMOTE_DATABASE_URL. The target picks the line, as it picks the database line below.  #>
+$relayEnvFile = Join-Path $webapp '.env'
+$isRelayBuild = (Test-Path $relayEnvFile) -and (Select-String -Path $relayEnvFile -Pattern '^\s*MABA_RELAY_URL' -Quiet)
+if ($isRelayBuild) {
+    $relayPattern = '^\s*MABA_RELAY_URL_' + [regex]::Escape($target) + '\s*=\s*"?([^"\r\n]+)"?\s*$'
+    $relayUrl = $null
+    foreach ($line in (Get-Content -Path $relayEnvFile -Encoding utf8)) {
+        $m = [regex]::Match($line, $relayPattern)
+        if ($m.Success) { $relayUrl = $m.Groups[1].Value.Trim(); break }
+    }
+    if (-not $relayUrl) {
+        Write-Log "ERROR: relay build, but MABA_RELAY_URL_$target is not in .env (MABA_DB_TARGET=$target); cannot start."
+        Exit-WithLogs 'no relay url'
+    }
+    Write-Log "Relay mode (MBA-1079): no database login on this station; calls go to $relayUrl (MABA_DB_TARGET=$target)."
+    if ($env:REMOTE_DATABASE_URL) {
+        Write-Log 'WARNING: REMOTE_DATABASE_URL is preset in the environment; relay mode does not use it.'
+    }
+}
+
+if (-not $isRelayBuild -and $env:REMOTE_DATABASE_URL) {
     Write-Log "WARNING: REMOTE_DATABASE_URL is preset in the environment; the .env REMOTE_DATABASE_URL_$target line takes precedence when present (MABA_DB_TARGET=$target)."
 }
 
-if (-not $env:REMOTE_DATABASE_URL) {
+if (-not $isRelayBuild -and -not $env:REMOTE_DATABASE_URL) {
 
     $envFile = Join-Path $webapp '.env'
     if (-not (Test-Path $envFile)) {
