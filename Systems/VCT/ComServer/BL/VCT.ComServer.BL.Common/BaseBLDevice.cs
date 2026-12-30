@@ -46,6 +46,12 @@ namespace Maba.VCT.CommServer.CommonBL
 
         /// <summary>MBA-974: no settings family by default; a BL that registers one (e.g. Hydra2DeviceBL) overrides this.</summary>
         public virtual string SettingsFamily => null;
+
+        /// <summary>
+        /// MBA-1129: the SN of the device this BL drives ("FLUKE,2625A_0021337"), set by its core as it is made,
+        /// before it starts - so its first init already knows which unit's setup to read. Null for a BL made by hand.
+        /// </summary>
+        public string UnitSn { get; internal set; }
         #endregion
 
         #region ctor

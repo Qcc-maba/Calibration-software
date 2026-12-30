@@ -112,6 +112,32 @@ namespace Maba.VCT.Core.Tests
             Assert.IsFalse(core.OnDeviceConnetion(Identify("FLUKE,2638A,26250001,1.2\r\n")));
         }
 
+        [TestMethod]
+        public void Hydra2_EachUnitGetsItsOwnBlThatKnowsItsSn()
+        {
+            HardwareBL_Settings.UnregisterActiveFamily("Hydra2");
+            try
+            {
+                var core = new Hydra2BLCore();
+                core.Start(new ServerCore());
+                var unit1 = Identify("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0\r\n");
+                var unit2 = Identify("FLUKE,2625A,0021357,M5.5 A4.7 D1.0\r\n");
+
+                Assert.IsTrue(core.OnDeviceConnetion(unit1));
+                Assert.IsTrue(core.OnDeviceConnetion(unit2));
+
+                Assert.AreNotSame(unit1.BL, unit2.BL);
+                Assert.AreEqual("FLUKE,2625A_0021337", ((Maba.VCT.CommServer.CommonBL.BaseBLDevice)unit1.BL).UnitSn);
+                Assert.AreEqual("FLUKE,2625A_0021357", ((Maba.VCT.CommServer.CommonBL.BaseBLDevice)unit2.BL).UnitSn);
+                CollectionAssert.AreEqual(new[] { "FLUKE,2625A_0021337", "FLUKE,2625A_0021357" },
+                                          HardwareBL_Settings.UnitsOf("Hydra2"), "each unit registers as it starts");
+            }
+            finally
+            {
+                HardwareBL_Settings.UnregisterActiveFamily("Hydra2");
+            }
+        }
+
         private static HardwareDeviceHost Identify(string idnReply)
         {
             var comLayer = new MockComLayer();

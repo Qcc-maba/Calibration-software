@@ -83,7 +83,12 @@ namespace Maba.VCT.CommServer.CommonBL
             if (!isAllowed)
                 return false;
 
-            var bl = _blBySN.GetOrAdd(device.SN, sn => CreateDeviceBL(sn));
+            var bl = _blBySN.GetOrAdd(device.SN, sn =>
+            {
+                var made = CreateDeviceBL(sn);
+                made.UnitSn = sn;
+                return made;
+            });
             if (!ReferenceEquals(device.BL, bl))
             {
                 device.BL = bl;
