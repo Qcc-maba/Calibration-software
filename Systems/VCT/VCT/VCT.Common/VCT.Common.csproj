@@ -113,6 +113,7 @@
     <Compile Include="Protocol Parser\WebSocketMessage\StatusMessage.cs" />
     <Compile Include="Protocol Parser\WebSocketProtocolParaser.cs" />
     <Compile Include="Settings\DeviceUnitSn.cs" />
+    <Compile Include="Settings\LoggerUnitBindings.cs" />
     <Compile Include="Settings\HardwareBL_DeviceType.cs" />
     <Compile Include="Settings\HardwareBL_Settings.cs" />
     <Compile Include="Settings\SensorType.cs" />
