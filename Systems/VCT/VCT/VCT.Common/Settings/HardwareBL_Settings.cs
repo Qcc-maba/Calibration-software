@@ -592,6 +592,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         /// </summary>
         public event Action<string, string, HardwareBL_DeviceType> UnitConfigCreated;
 
+        /// <summary>MBA-1129: the family name of a device SN ("Hydra2" for "FLUKE,2625A_0021337"), or null.</summary>
+        public string FamilyKeyBySN(string sn)
+        {
+            var block = ResolveFamilyBySN(sn);
+            return block == null ? null : Families().FirstOrDefault(f => ReferenceEquals(f.Value, block)).Key;
+        }
+
         /// <summary>The family's own block ("Hydra2" → <see cref="Hydra2type"/>), or null for an unknown family.</summary>
         public HardwareBL_DeviceType FamilyBlock(string familyName)
         {

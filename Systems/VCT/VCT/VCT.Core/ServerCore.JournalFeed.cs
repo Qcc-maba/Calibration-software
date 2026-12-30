@@ -826,6 +826,8 @@ namespace Maba.VCT.Core
             DeviceHost_Slim.MyReadLock(list => hosts.AddRange(list.Values));
 
             var devices = new JArray();
+            var settings = HardwareBL_Settings.Read();
+            var identifiedLinks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var h in hosts.Where(h => h != null && !string.IsNullOrEmpty(h.SN)).OrderBy(h => h.SN, StringComparer.Ordinal))
             {
                 var com = h.InternalComLayer;
@@ -839,9 +841,90 @@ namespace Maba.VCT.Core
                     ["tunnel"] = com?.ParentTunnel?.Name,
                     ["connected"] = h.IsConnected,
                     ["loggerId"] = h.LastKnownLoggerId,
+                    // MBA-1129
+                    ["identified"] = true,
+                    ["boundLoggerId"] = LoggerUnitBindings.LoggerIdOfDevice(h.SN),
+                    ["config"] = settings.HasUnitConfig(h.BL?.SettingsFamily, h.SN) ? "unit" : "family",
+                    ["conflictLink"] = DescribeLink(h.OtherLiveLink),
+                });
+                var link = DescribeLink(com);
+                if (link != null) identifiedLinks.Add(link);
+                var other = DescribeLink(h.OtherLiveLink);
+                if (other != null) identifiedLinks.Add(other);
+            }
+
+            /*  MBA-1129: units port discovery heard answer *IDN? that are not identified yet. On a station with configured
+                tunnels identification waits for the first Status:Start, so at the first Confirm the dialog would see no
+                unit at all; their discovery reply already says which model and serial they are. Only ports that still
+                exist and that no identified device uses. */
+            var present = ListPresentSerialPorts?.Invoke();
+            foreach (var found in _discoveredIdentities.ToArray().OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (identifiedLinks.Contains(found.Key)) continue;
+                if (present != null && !present.Contains(found.Key)) continue;
+                var sn = SnFromIdentification(found.Value);
+                devices.Add(new JObject
+                {
+                    ["sn"] = sn,
+                    ["model"] = sn != null ? DeviceUnitSn.ModelOf(sn) : null,
+                    ["serial"] = sn != null ? DeviceUnitSn.SerialOf(sn) : null,
+                    ["family"] = sn != null ? settings.FamilyKeyBySN(sn) : null,
+                    ["link"] = found.Key,
+                    ["tunnel"] = null,
+                    ["connected"] = true,
+                    ["loggerId"] = null,
+                    ["identified"] = false,
+                    ["boundLoggerId"] = sn != null ? LoggerUnitBindings.LoggerIdOfDevice(sn) : null,
+                    ["config"] = null,
+                    ["conflictLink"] = null,
+                    ["idn"] = found.Value,
                 });
             }
             return devices;
+        }
+
+        /// <summary>MBA-1129: the *IDN? reply port discovery read on each serial port, by port name.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _discoveredIdentities =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>MBA-1129: keeps the reply port discovery read on <paramref name="port"/>, for GetDevices.</summary>
+        internal void RememberDiscoveredIdentity(string port, string identification)
+        {
+            if (string.IsNullOrWhiteSpace(port) || string.IsNullOrWhiteSpace(identification)) return;
+            _discoveredIdentities[port.Trim()] = identification.Trim();
+        }
+
+        /// <summary>
+        /// MBA-1129: the SN identification would give a discovery reply - "FLUKE,2625A_0021337", "DAQ-9600_GEY150853" -
+        /// for the families that carry a unit serial; otherwise the reply's first two fields (vendor and model), or null.
+        /// </summary>
+        internal static string SnFromIdentification(string reply)
+        {
+            if (string.IsNullOrWhiteSpace(reply)) return null;
+            var text = reply.Trim();
+            if (text.IndexOf("DAQ-9600", StringComparison.OrdinalIgnoreCase) >= 0)
+                return HardwareDeviceHost.Daq9600Sn(text);
+            var fluke = text.IndexOf("FLUKE", StringComparison.Ordinal);
+            if (fluke >= 0)
+                return DeviceUnitSn.FlukeSn(text.Substring(fluke));
+            var parts = text.Split(',');
+            return parts.Length >= 2 ? parts[0].Trim() + "," + parts[1].Trim() : null;
+        }
+
+        /// <summary>MBA-1129: the COM ports present now, for GetDevices; replaceable in tests.</summary>
+        internal Func<HashSet<string>> ListPresentSerialPorts = PresentSerialPorts;
+
+        /// <summary>The COM ports Windows lists now, or null when they cannot be read (then none is filtered out).</summary>
+        private static HashSet<string> PresentSerialPorts()
+        {
+            try
+            {
+                return new HashSet<string>(System.IO.Ports.SerialPort.GetPortNames(), StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
         }
 
         /// <summary>The port ("COM4") or address ("10.3.3.43:3490") a device is on, else the link's title.</summary>

@@ -2166,6 +2166,7 @@ namespace Maba.VCT.Core
 
                 foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, ListProbeableSerialPorts()))
                 {
+                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification);
                     discovered.Add(new ComLayer.Tunnel
                     {
                         Name = serial.Name,

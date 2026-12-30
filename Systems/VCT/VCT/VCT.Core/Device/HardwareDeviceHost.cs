@@ -136,6 +136,9 @@ namespace Maba.VCT.Core.Device
                     {
                         Libs.Trace.Tracer.Info("[LINK] SN={0}: replaced by a new live link on {1}; the old live link on {2} is left open on purpose, and its port stays locked until the service restarts.",
                             SN, InternalComLayer?.Title, previous.Title);
+                        // MBA-1129: most likely a second unit that reports the same SN - two units of one model
+                        // with no serial. The web app is told (GetDevices) so it can say so.
+                        _otherLiveLink = previous;
                     }
                     else
                     {
@@ -144,6 +147,21 @@ namespace Maba.VCT.Core.Device
                 }
             }
             OnConnection();
+        }
+
+        private IComLayer _otherLiveLink;
+
+        /// <summary>
+        /// MBA-1129: another live link that identified with this SN and that this device took over - two units that
+        /// cannot be told apart (no serial). Null when there is none, or it has gone dead since.
+        /// </summary>
+        public IComLayer OtherLiveLink
+        {
+            get
+            {
+                var other = _otherLiveLink;
+                return other != null && other.IsConnected && !ReferenceEquals(other, InternalComLayer) ? other : null;
+            }
         }
 
         /// <summary>

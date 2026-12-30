@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Maba.VCT.Accessories;
 using Maba.VCT.Common.Protocol_Parser;
@@ -152,6 +153,55 @@ namespace Maba.VCT.Core.Tests
             typeof(ServerCore).GetMethod("CheckDataTimeouts", BindingFlags.Instance | BindingFlags.NonPublic)
                               .Invoke(_server, new object[] { DateTime.UtcNow });
         }
+
+        #region GetDevices
+
+        [TestMethod]
+        public void GetDevices_ListsEachUnitWithItsSerialBindingAndSetup()
+        {
+            Send(Configure357);
+
+            var devices = _server.DescribeDevices();
+            var unit2 = devices.Single(d => (string)d["sn"] == Unit2);
+            var unit1 = devices.Single(d => (string)d["sn"] == Unit1);
+
+            Assert.AreEqual("0021357", (string)unit2["serial"]);
+            Assert.AreEqual("FLUKE,2625A", (string)unit2["model"]);
+            Assert.AreEqual(true, (bool)unit2["identified"]);
+            Assert.AreEqual("21-357", (string)unit2["boundLoggerId"]);
+            Assert.AreEqual("unit", (string)unit2["config"]);
+            Assert.AreEqual("unit", (string)unit1["config"], "split: both units have their own copy");
+            Assert.IsNull((string)unit1["boundLoggerId"]);
+            Assert.IsNull((string)unit1["conflictLink"]);
+        }
+
+        [TestMethod]
+        public void GetDevices_ListsAUnitDiscoveryHeardButNotIdentifiedYet()
+        {
+            _server.ListPresentSerialPorts = () => new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "COM9", "COM12" };
+            _server.RememberDiscoveredIdentity("COM9", "FLUKE,2638A,33570008,1.03+1.02+20130618");
+            _server.RememberDiscoveredIdentity("COM11", "FLUKE,2625A,0021399,M5.5");
+
+            var pending = _server.DescribeDevices().Where(d => (bool)d["identified"] == false).ToList();
+
+            Assert.AreEqual(1, pending.Count, "COM11 is gone");
+            Assert.AreEqual("FLUKE,2638A_33570008", (string)pending[0]["sn"]);
+            Assert.AreEqual("33570008", (string)pending[0]["serial"]);
+            Assert.AreEqual("Hydra3", (string)pending[0]["family"]);
+            Assert.AreEqual("COM9", (string)pending[0]["link"]);
+        }
+
+        [TestMethod]
+        public void SnFromIdentification_AsIdentificationWouldNameIt()
+        {
+            Assert.AreEqual("FLUKE,2625A_0021337", ServerCore.SnFromIdentification("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0"));
+            Assert.AreEqual("FLUKE,2625A", ServerCore.SnFromIdentification("FLUKE,2625A,0,M5.5.1"));
+            Assert.AreEqual("DAQ-9600_GEY150853", ServerCore.SnFromIdentification("GWInstek,DAQ-9600,GEY150853,M1.07_S1.02"));
+            Assert.AreEqual("HEWLETT-PACKARD,34401A", ServerCore.SnFromIdentification("HEWLETT-PACKARD,34401A,0,11-5-2"));
+            Assert.IsNull(ServerCore.SnFromIdentification(" "));
+        }
+
+        #endregion
 
         [TestMethod]
         public void TheUnitsHaveTheirOwnSns()
