@@ -304,6 +304,30 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AStopForAnUnpluggedUnitDoesNotStopTheOther()
+        {
+            Send(Configure357);
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit2);
+
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-357\"}");
+            Tick();
+
+            Assert.AreEqual(0, _bl1.StopScanningCallCount);
+            Assert.IsFalse(_host1.ScanStopped);
+        }
+
+        [TestMethod]
+        public void AnUnpluggedLoggersIdIsNotGivenToAnotherUnit()
+        {
+            var serialLess = Logger("FLUKE,2625A,0,M5.5.1 A6.00 D1.0\r\n", ScanningBL());
+            var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(tab, Configure357);
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit2);
+
+            Assert.IsNull(ServerCore.ResolveAndRememberLoggerId(tab, serialLess));
+        }
+
+        [TestMethod]
         public void AStartResumesOnlyTheStoppedUnitOfThatLogger()
         {
             Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"21-337\"}");

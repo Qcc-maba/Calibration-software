@@ -265,7 +265,8 @@ namespace Maba.VCT.Core
                 LoggerUnitBindings.Bind(loggerId, loggerSerial);
 
             var serial = string.IsNullOrWhiteSpace(loggerId) ? null : LoggerUnitBindings.SerialOf(loggerId);
-            if (serial != null && HardwareBL_Settings.TryFindUnitBySerial(serial, out var family, out var sn))
+            // review of #181 (round 2): an unplugged unit too - a Stop for it must not reach another unit of the family
+            if (serial != null && HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out var family, out var sn, out _))
             {
                 unitSn = sn;
                 return family;
@@ -862,13 +863,13 @@ namespace Maba.VCT.Core
         private static IReadOnlyList<string> UnboundLoggerIds(IReadOnlyList<string> known, Device.HardwareDeviceHost device)
         {
             if (known == null || known.Count == 0 || !LoggerUnitBindings.Any) return known;
-            // review of #181: only an id whose serial is ANOTHER live unit's - a logger bound to a serial no live unit
+            // review of #181: only an id whose serial is ANOTHER known unit's (live or unplugged) - a logger bound to a serial no live unit
             // reports (a unit with serial 0, or a database serial that differs) is still this device's candidate
             return known.Where(id =>
             {
                 var serial = LoggerUnitBindings.SerialOf(id);
                 return serial == null
-                       || !HardwareBL_Settings.TryFindUnitBySerial(serial, out _, out var sn)
+                       || !HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out _, out var sn, out _)
                        || string.Equals(sn, device?.SN, StringComparison.OrdinalIgnoreCase);
             }).ToList();
         }

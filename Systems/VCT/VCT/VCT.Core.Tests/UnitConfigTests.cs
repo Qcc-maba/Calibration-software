@@ -219,12 +219,24 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
-        public void OneUnit_ADifferentSerialStillConfiguresIt()
+        public void OneUnit_ADifferentSerialIsAnotherDevice_TheSetupWaitsForItsUnit()
         {
-            // the app warns that it cannot confirm the unit; the operator may still confirm (Jira 39457)
+            // decision 2026-12-30: the connected unit is not the selected logger - the dialog blocks, the station waits
             HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
 
-            _s.ApplyWebSocketConfig("21-357", "0021357", "fast", "20", "6", out var routed);
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-357", "0021357", "fast", "20", "6", out var routed));
+
+            Assert.IsNull(routed);
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-357"));
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, _s.Hydra2type.Channels, "21-337's unit is not set up with it");
+        }
+
+        [TestMethod]
+        public void OneUnit_WithoutSerialCannotBeToldApart_TakesTheSetup()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, "FLUKE,2625A");
+
+            _s.ApplyWebSocketConfig("21-297", "5145612", "fast", "20", "6", out var routed);
 
             Assert.AreEqual(Family, routed.Family);
             CollectionAssert.AreEqual(new[] { 6 }, _s.Hydra2type.Channels);
@@ -363,6 +375,34 @@ namespace Maba.VCT.Core.Tests
 
             HardwareBL_Settings.ReactivateUnit(Family, "FLUKE,2625A_0099999");
             Assert.AreEqual(2, HardwareBL_Settings.UnitsOf(Family).Count, "only a unit that was dropped comes back");
+        }
+
+        [TestMethod]
+        public void AnUnpluggedUnitsSetupGoesToItsOwnCopy_NotTheOtherUnit()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
+            _s.ApplyWebSocketConfig("21-337", "0021337", "slow", "10", "1 2", out _);
+            _s.ApplyWebSocketConfig("21-357", "0021357", "slow", "10", "3", out _);
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit2);
+
+            // the graph re-sends every saved setup after a reload
+            _s.ApplyWebSocketConfig("21-357", "0021357", "fast", "20", "4 5", out var routed);
+
+            Assert.AreEqual(Unit2, routed.UnitSn);
+            CollectionAssert.AreEqual(new[] { 4, 5 }, _s.ConfigFor(Family, Unit2).Channels);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, _s.ConfigFor(Family, Unit1).Channels);
+        }
+
+        [TestMethod]
+        public void AnUnpluggedUnitWithoutACopyWaits()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, "FLUKE,2625A");
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit1);
+
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-337", "0021337", "fast", "20", "4", out _));
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "not given to the serial-less unit");
         }
 
         #endregion

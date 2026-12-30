@@ -358,20 +358,37 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   message changes only its unit. A lone unit, a model-only SN and a message without a serial keep the
   family block - byte-for-byte the old behaviour. Hydra2 and DAQ-9600 read `ConfigFor`; Hydra3 and the
   rest still read their family block.
-- **Routing** (`TryRoute`): the serial finds the live unit; with none, the family as before (Masters,
-  else the one live family) - one unit of it takes the setup whatever serial it reports (the app warns);
-  with several, only a unit without a serial can be the logger's, else the setup is held for the serial.
-  `ApplyPendingWebSocketConfig(family, sn, …)` applies a setup held for that unit's serial first; setups
-  held for other serials stay.
+- **Routing** (`TryRoute`), for a message with a serial (from `LoggerSerial`, else the logger's binding):
+  - the live unit with that serial;
+  - else a known unit whose link dropped (`TryFindKnownUnitBySerial`): its own copy takes the setup, or
+    the setup waits for it - never another unit;
+  - else a unit port discovery heard but that is not identified yet (`NoteUnitSeenBeforeIdentification`):
+    the setup waits for it;
+  - else the family as before (Masters, else the one live family). One unit of it that reports a
+    different serial is another device: the setup waits and the dialog blocks Confirm (decision
+    2026-12-30). One unit with no serial cannot be told apart and takes it (the app warns). Several:
+    only a unit without a serial can be the logger's, else the setup waits.
+- **A message with no serial** (an older app) writes the family block while no unit of the family has a
+  copy, as before. After a split it goes to the one unit not bound to another logger; with none or
+  several it is neither applied nor held.
+- **Held setups.** `ApplyPendingWebSocketConfig(family, sn, …)` applies a setup held for that unit's serial
+  first. With another unit of the family live, a held setup is written to the unit's own copy. When the
+  pick is ambiguous only the setups that name no serial are dropped; one held for a serial waits.
+- **Unplugged units** stop being live (`UnregisterActiveUnit`, from ServerCore's connection event; the copy
+  is kept) and are live again when their link is back (`ReactivateUnit`). A discovered port that stops
+  answering, or whose link closes, drops out of `GetDevices`.
 - **Re-init, Stop/Start.** `LiveHardwareReconfiguredEventArgs.UnitSn` marks only that unit; a family-block
-  change marks the units without a copy. Status reaches the logger's unit by serial or binding; without
-  one, the family less any unit bound to another logger.
+  change marks the units without a copy. Status reaches the logger's unit by serial or binding (an
+  unplugged one included); without one, the family less any unit bound to another logger. A logger's id
+  is never given to another unit while its serial is a known unit's, live or unplugged.
 - **Names and labels.** A bound unit is named by its own logger (`ResolveAndRememberLoggerId`,
   `LearnLoggerIdFromClients`), never by a tab that configured another logger, and is labelled from
   that logger's labels (`ServerCore.SelectLabels`) in LoggerData, alerts and the journal feed.
 - **Journal.** `LoggerBound` carries `"by":"serial"` for a binding made by serial. After a restart that
   binding holds again, and a session that bound two or more units of a family restores each into its own
-  copy (`RestoreUnitConfig`); a one-unit session restores into the family block.
+  copy (`RestoreUnitConfig`); a one-unit session restores into the family block. A session written before
+  MBA-1129 named a Fluke unit by its model only: the journal takes that one logger for the unit's full SN
+  and renames it (`FindLoggerLocked`, only for a `legacySn` logger - new sessions say `"unitSn":true`).
 - **Sign-in DB reload** (`CalibratorDeviceConfigFromDb`) still writes the family block only. A unit with its
   own copy keeps the page's last Confirm.
 - **`{"op":"GetDevices"}`** lists each identified unit (`sn, model, serial, family, link, tunnel,

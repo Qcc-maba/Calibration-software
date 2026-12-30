@@ -652,6 +652,31 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             return false;
         }
 
+        /// <summary>
+        /// Review of #181 (round 2): as <see cref="TryFindUnitBySerial"/>, also among units whose link dropped
+        /// (<see cref="UnregisterActiveUnit"/>) - an unplugged logger is still that unit, not an unknown serial.
+        /// <paramref name="live"/> says which.
+        /// </summary>
+        public static bool TryFindKnownUnitBySerial(string serial, out string familyName, out string deviceSn, out bool live)
+        {
+            live = TryFindUnitBySerial(serial, out familyName, out deviceSn);
+            if (live) return true;
+            if (DeviceUnitSn.NormalizeSerial(serial) == null) return false;
+            lock (_activeFamiliesLock)
+            {
+                foreach (var family in _droppedUnits.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    var sn = family.Value.Where(u => DeviceUnitSn.SameSerial(DeviceUnitSn.SerialOf(u), serial))
+                                         .OrderBy(u => u, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                    if (sn == null) continue;
+                    familyName = family.Key;
+                    deviceSn = sn;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         [JsonIgnore]
         private readonly ConcurrentDictionary<string, HardwareBL_DeviceType> _unitConfigs =
             new ConcurrentDictionary<string, HardwareBL_DeviceType>(StringComparer.OrdinalIgnoreCase);
@@ -929,6 +954,15 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 return RouteToFamily(routed, unitFamily, null);
             }
 
+            // review of #181 (round 2): its unit was live and its link dropped - still that unit. Its own copy takes the
+            // setup (applied when the unit is back); without a copy the setup waits for it. Never another unit.
+            if (serial != null && TryFindKnownUnitBySerial(serial, out var droppedFamily, out var droppedSn, out _))
+            {
+                if (HasUnitConfig(droppedFamily, droppedSn))
+                    return RouteToUnit(routed, droppedFamily, droppedSn, "unit " + DeviceUnitSn.SerialOf(droppedSn) + ", disconnected");
+                return false;
+            }
+
             // review of #181: its unit is plugged in but not identified yet (port discovery heard it) - wait for it
             // rather than set up another logger's unit
             if (serial != null && IsUnitSeenBeforeIdentification(serial))
@@ -938,6 +972,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             if (family == null) return false;
 
             var units = UnitsOf(family);
+
+            // Decision 2026-12-30 (Jira MBA-1129): the one unit connected reports a serial, and it is not the logger's -
+            // it is another device. The setup waits for the logger's own unit; the dialog blocks Confirm and names the
+            // device that is connected. Only a unit with no serial cannot be told apart, and still takes it.
+            if (serial != null && units.Count == 1 && DeviceUnitSn.SerialOf(units[0]) != null)
+                return false;
+
             if (units.Count <= 1)
             {
                 var how = IsInMasters(family, id) ? null : "matched by the live device, not by Masters";
