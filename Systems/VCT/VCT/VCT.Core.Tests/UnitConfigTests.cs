@@ -245,6 +245,21 @@ namespace Maba.VCT.Core.Tests
 
         #endregion
 
+        [TestMethod]
+        public void TwoDaq9600Units_ASerialWithASpaceStillFindsItsUnit()
+        {
+            // the DB stores some DAQ serials as "GEY 150853"; the unit reports GEY150853
+            HardwareBL_Settings.RegisterActiveUnit("Daq9600", "DAQ-9600_GEY150853");
+            HardwareBL_Settings.RegisterActiveUnit("Daq9600", "DAQ-9600_GEY140706");
+
+            _s.ApplyWebSocketConfig("31-80", "GEY 150853", "slow", "60", "1 2 3", out var routed);
+
+            Assert.AreEqual("Daq9600", routed.Family);
+            Assert.AreEqual("DAQ-9600_GEY150853", routed.UnitSn);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, _s.ConfigFor("Daq9600", "DAQ-9600_GEY150853").Channels);
+            Assert.IsTrue(_s.HasUnitConfig("Daq9600", "DAQ-9600_GEY140706"), "the other unit is frozen in its own copy");
+        }
+
         #region held until the unit is identified
 
         [TestMethod]
