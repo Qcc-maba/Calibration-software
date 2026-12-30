@@ -3,7 +3,9 @@
 
     - A line with no readings returns no rows.
     - A line's readings come back oldest first, a deleted one left out, another line's never.
-    - The times are text in the journal's format: local 'yyyy-mm-ddThh:mi:ss', UTC with Z.
+    - Two readings at the same moment come back in reading id order.
+    - The times are text in the journal's format: local 'yyyy-mm-ddThh:mi:ss', UTC with Z; ChangedUtc
+      always with milliseconds.
     - Raw and corrected values, a NULL corrected value, the master, channel, point, session and seq come back as saved.
 
     Run on a local copy first:
@@ -11,6 +13,7 @@
     Every row of the result should read PASS.
 */
 SET NOCOUNT ON;
+SET XACT_ABORT ON;   /* review of #183: an error rolls the test rows back instead of leaving the transaction open */
 
 DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(90), Expected NVARCHAR(400), Actual NVARCHAR(400));
 DROP TABLE IF EXISTS #G;
@@ -27,6 +30,10 @@ DECLARE @R1 NVARCHAR(64) = N'TEST-' + CONVERT(NVARCHAR(36), NEWID());
 DECLARE @R2 NVARCHAR(64) = N'TEST-' + CONVERT(NVARCHAR(36), NEWID());
 DECLARE @R3 NVARCHAR(64) = N'TEST-' + CONVERT(NVARCHAR(36), NEWID());
 DECLARE @R4 NVARCHAR(64) = N'TEST-' + CONVERT(NVARCHAR(36), NEWID());
+/* same moment: A sorts before B */
+DECLARE @R5 NVARCHAR(64) = N'TEST-A-' + CONVERT(NVARCHAR(36), NEWID());
+DECLARE @R6 NVARCHAR(64) = N'TEST-B-' + CONVERT(NVARCHAR(36), NEWID());
+DECLARE @Tie INT = -1134;
 
 BEGIN TRANSACTION;
 
@@ -54,7 +61,7 @@ INSERT @Out SELECT N'2 oldest first', N'1:' + @R1 + N' 2:' + @R2,
        CONCAT(N'1:', (SELECT ReadingId FROM #G WHERE RowNo = (SELECT MIN(RowNo) FROM #G)),
               N' 2:', (SELECT ReadingId FROM #G WHERE RowNo = (SELECT MAX(RowNo) FROM #G)));
 INSERT @Out SELECT N'2 times as text: local, UTC with Z, changed with Z',
-       N'2099-01-01T10:30:00/2099-01-01T08:30:00Z/2099-01-01T08:30:01Z',
+       N'2099-01-01T10:30:00/2099-01-01T08:30:00Z/2099-01-01T08:30:01.000Z',
        CONCAT(ReadingTimeLocal, N'/', ReadingTimeUtc, N'/', ChangedUtc) FROM #G WHERE ReadingId = @R1;
 INSERT @Out SELECT N'2 values, master, channel, point, session, seq as saved',
        N'20.1/20/certificate/31-98/1/P1/T-1132/10',
@@ -62,6 +69,20 @@ INSERT @Out SELECT N'2 values, master, channel, point, session, seq as saved',
 FROM #G WHERE ReadingId = @R1;
 INSERT @Out SELECT N'2 no corrected value comes back as NULL', N'NULL/noCertificate/2099-01-01T08:40:01.250Z',
        CONCAT(COALESCE(CONVERT(NVARCHAR(30), Value), N'NULL'), N'/', Correction, N'/', ChangedUtc) FROM #G WHERE ReadingId = @R2;
+DELETE #G;
+
+/* 3 two positions read at the same moment, saved B first: the reading id breaks the tie */
+INSERT dbo.CalibrationManualReadings
+    (ReadingId, OrderDetailsItemId, MasterMabaId, Channel, PointName, ReadingTimeLocal, ReadingTimeUtc,
+     RawValue, Value, Correction, Units, IsDeleted, SessionId, Seq, ChangedUtc)
+VALUES
+    (@R6, @Tie, N'31-98', 2, N'P2', '2099-01-01T10:50:00', '2099-01-01T08:50:00', 20.2, 20.1, 'certificate', N'C', 0, N'T-1132', 15, '2099-01-01T08:50:01.000'),
+    (@R5, @Tie, N'31-98', 1, N'P1', '2099-01-01T10:50:00', '2099-01-01T08:50:00', 20.4, 20.3, 'certificate', N'C', 0, N'T-1132', 14, '2099-01-01T08:50:01.000');
+INSERT #G (ReadingId, MasterMabaId, Channel, PointName, ReadingTimeLocal, ReadingTimeUtc, RawValue, Value, Correction, Units, SessionId, Seq, ChangedUtc)
+EXEC dbo.GetCalibrationManualReadings @OrderDetailsItemId = @Tie;
+INSERT @Out SELECT N'3 same moment: by reading id', N'1:' + @R5 + N' 2:' + @R6,
+       CONCAT(N'1:', (SELECT ReadingId FROM #G WHERE RowNo = (SELECT MIN(RowNo) FROM #G)),
+              N' 2:', (SELECT ReadingId FROM #G WHERE RowNo = (SELECT MAX(RowNo) FROM #G)));
 
 ROLLBACK TRANSACTION;
 

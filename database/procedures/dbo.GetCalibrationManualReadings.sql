@@ -19,11 +19,14 @@ GO
       ReadingTimeLocal  the station's wall clock, 'yyyy-mm-ddThh:mi:ss' - the journal's own format,
                         as the graph and the cycles read it.
       ReadingTimeUtc    its instant, ISO 8601 with Z.
-      ChangedUtc        when the version this row holds was made on the station, ISO 8601 with Z
-                        (milliseconds only when they are not zero - style 126).
+      ChangedUtc        when the version this row holds was made on the station, ISO 8601 with Z,
+                        always with milliseconds ('yyyy-mm-ddThh:mi:ss.fffZ'), so the text has one
+                        width and sorts as the instant does (review of #183: style 126 drops a zero
+                        fraction, and '...01Z' sorts after '...01.250Z').
 
-    The staff procedure that calls it authorizes the caller (as for dbo.GetCalibrationCycleMarkers);
-    the procedure reads one line and writes nothing. A line with no readings returns no rows.
+    No SQL procedure calls it: the app's tRPC staffProcedure devices.getCalibrationManualReadings
+    authorizes the caller (as for dbo.GetCalibrationCycleMarkers). The procedure reads one line and
+    writes nothing. A line with no readings returns no rows.
 */
 CREATE OR ALTER PROCEDURE dbo.GetCalibrationManualReadings
     @OrderDetailsItemId INT
@@ -43,7 +46,7 @@ BEGIN
            r.Units,
            r.SessionId,
            r.Seq,
-           ChangedUtc       = CONVERT(VARCHAR(23), r.ChangedUtc, 126) + 'Z'
+           ChangedUtc       = REPLACE(CONVERT(CHAR(23), CAST(r.ChangedUtc AS DATETIME2(3)), 121), ' ', 'T') + 'Z'
     FROM dbo.CalibrationManualReadings AS r
     WHERE r.OrderDetailsItemId = @OrderDetailsItemId
       AND r.IsDeleted = 0
