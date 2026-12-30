@@ -72,6 +72,29 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         {
         }
 
+        /// <summary>
+        /// MBA-1129: one unit's own copy of this family block, for two units of one model on one station. Its own
+        /// channel and master lists; the same sensor, map and stamps; no <see cref="ChannelMastersChanged"/>
+        /// listeners - the unit's BL subscribes to the copy itself.
+        /// </summary>
+        public HardwareBL_DeviceType CopyForUnit()
+        {
+            var copy = new HardwareBL_DeviceType
+            {
+                MeasurementRate = MeasurementRate,
+                Channels = Channels == null ? null : new List<int>(Channels),
+                Interval = Interval,
+                Sensor = Sensor,
+                MaxNumOfChannels = MaxNumOfChannels,
+                Masters = Masters == null ? null : new List<string>(Masters),
+                RateStamp = RateStamp,
+                IntervalStamp = IntervalStamp,
+                ChannelsStamp = ChannelsStamp,
+            };
+            copy._channelMasters = _channelMasters;
+            return copy;
+        }
+
     }
 
     /// <summary>

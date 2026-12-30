@@ -77,6 +77,14 @@
     longer writes its port into IP either, so no COM save ever overwrites a network address. Its port is
     not kept anywhere (VCT finds serial ports itself; whether the port is needed at all is a follow-up
     ticket). Ports already in IP (legacy rows) are still read as the fallback.
+
+    MBA-1129 (2026-12-29): no COM port is kept anywhere any more. No station ever used the saved port
+    (ComServer read it only with a calibrator e-mail, which a station does not have at startup, and a
+    sign-in applied it after the serial ports were open; Jira 39336); VCT finds serial loggers by
+    itself. So a COM save no longer writes dbo.LoggerStationComPort (dropped) and is no longer refused
+    for a missing or odd port (51005 is gone): @CommunicationDetails is ignored for COM, and an older
+    app that still sends a port saves as before. Clean-LoggerConnectionData.sql cleared the legacy
+    ports from IP and turned the imported Connection text into COM / IP.
 */
 CREATE OR ALTER PROCEDURE [dbo].[AssignMeasurmentDevicesToCalibrator]
 @LoggedInUserEmail NVARCHAR(100),
@@ -136,20 +144,12 @@ IF @DecimalPlaces IS NOT NULL
                      AND @DecimalPlaces > HighestDecimalPlaces))
 THROW 51004, 'Incorrect @DecimalPlaces passed. It is above the sensor''s highest resolution.', 1;
 
-/* MBA-1122: a COM save made on a named station keeps its port per station. */
+/* MBA-1071 / MBA-1126: the station the app runs on, as reported by its ComServer */
 DECLARE @Workstation NVARCHAR(128) = NULLIF(LTRIM(RTRIM(@WorkstationName)), N'')
-DECLARE @ComPort NVARCHAR(100) = UPPER(LTRIM(RTRIM(@CommunicationDetails)))
-DECLARE @IsStationComSave BIT =
-    IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', 1, 0)
 /* MBA-1126: the connection a named station chose, COM or IP; NULL for any other save */
 DECLARE @StationConnection NVARCHAR(10) =
     IIF(@Workstation IS NOT NULL AND UPPER(LTRIM(RTRIM(@CommunicationProtocol))) IN (N'COM', N'IP'),
         UPPER(LTRIM(RTRIM(@CommunicationProtocol))), NULL)
-
-IF @IsStationComSave = 1
-   AND (@ComPort IS NULL   /* review of #159: NOT (NULL LIKE ...) is unknown, not true */
-        OR NOT (@ComPort LIKE N'COM[1-9]' OR @ComPort LIKE N'COM[1-9][0-9]' OR @ComPort LIKE N'COM[1-2][0-9][0-9]'))
-THROW 51005, 'Incorrect @CommunicationDetails passed. A COM logger saved on a station needs a port COM1..COM299.', 1;
 
 DROP TABLE IF EXISTS #Channels
 
@@ -175,34 +175,18 @@ BEGIN TRY
 	SET FlowRate = @FlowRate,
 		Interval = @Interval,
 		/* MBA-1126: a station's choice is the station's; it goes to LoggerLastStation below. A COM or IP default
-		   is kept; anything else (imported text such as 'RS-232', which ComServer reads as 232 baud, or NULL)
-		   takes the station's choice, as every save did before. Review of #168. */
+		   is kept; anything else (imported text such as 'RS-232', or NULL) takes the station's choice, as every
+		   save did before, so the default becomes COM or IP too. Review of #168. */
 		Connection = CASE WHEN @StationConnection IS NULL THEN @CommunicationProtocol
 		                  WHEN UPPER(LTRIM(RTRIM(Connection))) IN (N'COM', N'IP') THEN Connection
 		                  ELSE @StationConnection END,
-		/* MBA-1122: a station's COM port is not the logger's; it goes to LoggerStationComPort below.
-		   MBA-1126: nor is any other COM save's - IP holds the logger's network address, and a USB save made off
-		   any station wiped it (only Set-NetworkLoggerIPs.sql brought it back). A COM save never writes IP. */
+		/* MBA-1126: IP holds the logger's network address, and a USB save made off any station wiped it (only
+		   Set-NetworkLoggerIPs.sql brought it back). A COM save never writes IP; MBA-1129: and its port is not
+		   kept anywhere. */
 		IP = IIF(UPPER(LTRIM(RTRIM(@CommunicationProtocol))) = N'COM', IP, @CommunicationDetails),
 		UpdateDate = SYSUTCDATETIME(),
 		UpdateUserID = @LoggedInUserId
 	WHERE ID = @LoggerMeasurementDeviceId
-
-	IF @IsStationComSave = 1
-	BEGIN
-		UPDATE [dbo].[LoggerStationComPort]
-		SET COMAddress = @ComPort, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @LoggedInUserId
-		WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
-		  AND WorkstationName = @Workstation
-		  AND COMAddress <> @ComPort
-
-		/* serialised by the logger-row UPDATE above, which every save of this logger takes first */
-		INSERT [dbo].[LoggerStationComPort]([LoggerMeasurementDeviceId],[WorkstationName],[COMAddress],[UpdateUserID])
-		SELECT @LoggerMeasurementDeviceId, @Workstation, @ComPort, @LoggedInUserId
-		WHERE NOT EXISTS (SELECT 1 FROM [dbo].[LoggerStationComPort]
-		                  WHERE LoggerMeasurementDeviceId = @LoggerMeasurementDeviceId
-		                    AND WorkstationName = @Workstation)
-	END
 
 	/* MBA-1071: the station a logger was last set up on; only an IP row is dialled (GetStationNetworkLoggers).
 	   MBA-1126: a COM or IP save on a station records the station AND its choice, so a USB save keeps the row as

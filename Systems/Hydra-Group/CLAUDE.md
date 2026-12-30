@@ -174,7 +174,9 @@ all 21 readings were corrected with 21-449: 22.1 became 22.0701 instead of 22.23
   the log name a sensor that no reading is corrected with.
 - **The map is per family, not per connection like the labels.** A reading is compensated once, in the BL,
   before it is broadcast to every client. So the last client to configure the logger decides, as it already
-  does for the channel list.
+  does for the channel list. MBA-1129: once two units of a family are configured by serial on one station,
+  each unit has its own copy of the family's setup, sensors included (`HardwareBL_Settings.ConfigFor`); see
+  `Systems/VCT/CLAUDE.md`, "Two units of one model on one station".
 - **A LoggerConfiguration clears the per-channel sensors but keeps the last one** (`ClearWebSocketChannelMasters`,
   review of #41).
   - This mirrors the labels. Without it, run 1 with 31-98 on 11-14 followed by run 2 with 21-675 on 11-13 left

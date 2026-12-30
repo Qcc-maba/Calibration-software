@@ -26,8 +26,10 @@ namespace Maba.VCT.CommServer.Core
     /// </para>
     /// Connection note: this class does not open links. Serial/GPIB masters use the tunnel from VCT.json;
     /// network (IP) loggers are dialled from their MeasurementDevices.IP address by
-    /// <see cref="CalibratorLoggerSettingsFromDb"/> (ApplyNetworkLoggers, MBA-1071), which also sets the
-    /// serial COM/baud side. Any other protocol is logged and the VCT.json tunnel is kept.
+    /// <see cref="CalibratorLoggerSettingsFromDb"/> (MBA-1071). A serial logger's port is found by discovery;
+    /// no COM port is kept in the database (MBA-1129). Any other protocol is logged and the VCT.json tunnel is kept.
+    /// MBA-1129: this writes each family's block only. A unit that runs its own copy of the setup (two units of
+    /// one model configured by serial) keeps the page's last Confirm.
     /// </summary>
     public static class CalibratorDeviceConfigFromDb
     {

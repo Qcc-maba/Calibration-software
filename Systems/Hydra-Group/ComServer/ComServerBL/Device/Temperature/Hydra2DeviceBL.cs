@@ -183,7 +183,39 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             HC = new HydraCalculations(new ComServerBL.Hydra2.DAL.Calibration.CalibrationRepository());
             settings = parent.DeviceSettings;
-            settings.Hydra2type.ChannelMastersChanged += OnChannelMastersChanged;
+            // MBA-1129: listens to its unit's setup - the family block until the unit gets its own copy
+            settings.UnitConfigCreated += OnUnitConfigCreated;
+            FollowChannelMasters();
+        }
+
+        /// <summary>
+        /// MBA-1129: the setup this unit runs - its own copy once a second unit of the model was configured on this
+        /// station, else the family block (HardwareBL_Settings.ConfigFor). Read once per method or scan.
+        /// </summary>
+        private HardwareBL_DeviceType Cfg => settings.ConfigFor(SETTINGS_FAMILY, UnitSn);
+
+        private readonly object _mastersSourceLock = new object();
+        private HardwareBL_DeviceType _mastersSource;
+
+        /// <summary>MBA-1129: moves the ChannelMastersChanged subscription to the setup the unit runs now.</summary>
+        private void FollowChannelMasters()
+        {
+            var target = Cfg;
+            if (target == null) return;
+            lock (_mastersSourceLock)
+            {
+                if (ReferenceEquals(_mastersSource, target)) return;
+                if (_mastersSource != null) _mastersSource.ChannelMastersChanged -= OnChannelMastersChanged;
+                target.ChannelMastersChanged += OnChannelMastersChanged;
+                _mastersSource = target;
+            }
+        }
+
+        private void OnUnitConfigCreated(string family, string deviceSn, HardwareBL_DeviceType copy)
+        {
+            if (string.Equals(family, SETTINGS_FAMILY, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(deviceSn, UnitSn, StringComparison.OrdinalIgnoreCase))
+                FollowChannelMasters();
         }
 
         #endregion
@@ -236,12 +268,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             // be routed to this family even when the logger's MABA id is not in the settings file's
             // Masters list - which is the normal case on any station but the one the file was
             // written for. See HardwareBL_Settings.ApplyWebSocketConfig.
-            HardwareBL_Settings.RegisterActiveFamily(SETTINGS_FAMILY);
+            // MBA-1129: and which unit, so two units of the model can each keep their own setup.
+            HardwareBL_Settings.RegisterActiveUnit(SETTINGS_FAMILY, UnitSn);
 
             // MBA-967: on the operator's first Confirm the channel list arrives before this BL exists,
             // and is held. Applying it here, before the InitChannels state reads settings, is what makes
             // the first init scan the operator's channels instead of the settings file's.
-            var held = settings.ApplyPendingWebSocketConfig(SETTINGS_FAMILY, DateTime.UtcNow, out var ambiguous);
+            var held = settings.ApplyPendingWebSocketConfig(SETTINGS_FAMILY, UnitSn, DateTime.UtcNow, out var ambiguous);
+            FollowChannelMasters();
             if (held != null)
             {
                 Libs.Trace.Tracer.Info("[WS->HW] Applied the configuration received before the logger was identified: {0}", held);
@@ -259,8 +293,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
             // MBA-1007: the operator's sensors as well as the file's master - the readings are
             // compensated with the sensor associated with each channel.
-            var certificates = (settings.Hydra2type.Masters ?? new List<string>())
-                .Concat((settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty).AllMasters())
+            var cfg = Cfg;
+            var certificates = (cfg.Masters ?? new List<string>())
+                .Concat((cfg.ChannelMasters ?? ChannelMasterMap.Empty).AllMasters())
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             lock (_certificateLock)
             {
@@ -595,11 +630,11 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 case 0:
                     var req = new RateRequest();
-                    req.Packet = HydraProtocolHelper.Build_SetRatePacket(settings.Hydra2type.MeasurementRate);
+                    req.Packet = HydraProtocolHelper.Build_SetRatePacket(Cfg.MeasurementRate);
                     HW_Device.Rate(req, AdvanceWhenAnswered(singleState, "RATE"));
                     return CommonBL.SingleState.StepWorkResponses.Wait4Work;
                 case 1:
-                    var req1 = new RateRequest(settings.Hydra2type.Interval);
+                    var req1 = new RateRequest(Cfg.Interval);
                     req1.Packet = HydraProtocolHelper.Build_SetIntervalPacket(req1);
                     HW_Device.SetInterval(req1, AdvanceWhenAnswered(singleState, "INTVL"));
                     return CommonBL.SingleState.StepWorkResponses.Wait4Work;
@@ -619,15 +654,17 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 case 0:
                     // MBA-1012: the list programmed now is what the logger scans until the next init,
                     // whatever reaches the settings meanwhile; the journal maps each scan with it.
-                    _journalChannels = settings.Hydra2type.Channels.ToList();
+                    var cfg = Cfg;
+                    var programmed = cfg.Channels.ToList();
+                    _journalChannels = programmed.ToList();
                     JournalScanConfigNow();
-                    _initChannelsPending = settings.Hydra2type.Channels.Count;
+                    _initChannelsPending = programmed.Count;
                     Libs.Trace.Tracer.Info("[HYDRA InitChannels] Queuing FUNC for {0} channels, waiting for all callbacks...", _initChannelsPending);
-                    for (var i = 0; i < settings.Hydra2type.Channels.Count; i++)
+                    for (var i = 0; i < programmed.Count; i++)
                     {
-                        var channelNum = settings.Hydra2type.Channels[i];
+                        var channelNum = programmed[i];
                         var req = new InitChannelsRequest(i + 1);
-                        req.Packet = HydraProtocolHelper.Build_InitialChannelsPacket(channelNum, settings.Hydra2type);
+                        req.Packet = HydraProtocolHelper.Build_InitialChannelsPacket(channelNum, cfg);
                         HW_Device.InitChannels(req,
                              res =>
                              {
@@ -635,7 +672,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                                  Libs.Trace.Tracer.Info("[HYDRA InitChannels] FUNC callback: Result={0}, remaining={1}", res.Result, remaining);
                                  if (remaining <= 0)
                                  {
-                                     Libs.Trace.Tracer.Info("[HYDRA InitChannels] All {0} channels configured, advancing state", settings.Hydra2type.Channels.Count);
+                                     Libs.Trace.Tracer.Info("[HYDRA InitChannels] All {0} channels configured, advancing state", programmed.Count);
                                      StateMachine_InitChannles.NextStep();
                                  }
                              });
@@ -962,7 +999,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// </summary>
         private void ForgetChannelsNoLongerScanned()
         {
-            var scanned = new HashSet<int>(settings.Hydra2type.Channels ?? new List<int>());
+            var scanned = new HashSet<int>(Cfg.Channels ?? new List<int>());
             List<int> dropped;
             lock (_disconnectedChannels)
             {
@@ -991,8 +1028,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             // exists, and letting it run on would send the LOG_CLR that wipes the live loop's scans.
             if (IsStalePoll(generation, "LOGGED?")) return;
 
+            var cfg = Cfg;
             Libs.Trace.Tracer.Info("[HYDRA HandleLogData] Received LogsResponse: Measurements.Count={0}, Configured Channels.Count={1}, ScanTime={2:HH:mm:ss}",
-                response.Measurements.Count, settings.Hydra2type.Channels.Count, response.LogDate);
+                response.Measurements.Count, cfg.Channels.Count, response.LogDate);
 
             for (int m = 0; m < response.Measurements.Count; m++)
             {
@@ -1000,7 +1038,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             }
 
             // TODO Change to Device ID
-            HC.ProcessResults(response, settings.Hydra2type);
+            HC.ProcessResults(response, cfg);
 
             // The batch goes out once its last entry is in. It used to broadcast only that last entry,
             // so when two scans were waiting the older one was cleared from the logger unsent (MBA-967).
@@ -1129,7 +1167,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 _epochGeneration = System.Threading.Volatile.Read(ref _pollGeneration);
                 HW_Device?.JournalClockOffset(null, DateTime.Now, true);
-                _journalChannels = (settings.Hydra2type.Channels ?? new List<int>()).ToList();
+                _journalChannels = (Cfg.Channels ?? new List<int>()).ToList();
                 JournalConfiguration(_initCertificates ?? new List<string>());
                 // A logger this init goes on to scan is scanning, whatever the session says.
                 HW_Device?.JournalScanStartedIfMarkedStopped("set up and scanning again");
@@ -1430,10 +1468,11 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 if (HW_Device == null) return;
 
-                var sensors = settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty;
-                var fileMaster = settings.Hydra2type.Masters?.FirstOrDefault();
+                var cfg = Cfg;
+                var sensors = cfg.ChannelMasters ?? ChannelMasterMap.Empty;
+                var fileMaster = cfg.Masters?.FirstOrDefault();
                 var channels = new Newtonsoft.Json.Linq.JArray();
-                foreach (var channel in _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>())
+                foreach (var channel in _journalChannels ?? cfg.Channels ?? new List<int>())
                 {
                     channels.Add(new Newtonsoft.Json.Linq.JObject
                     {
@@ -1446,8 +1485,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 {
                     ["family"] = SETTINGS_FAMILY,
                     ["channels"] = channels,
-                    ["intervalSec"] = settings.Hydra2type.Interval,
-                    ["rate"] = settings.Hydra2type.MeasurementRate.ToString(),
+                    ["intervalSec"] = cfg.Interval,
+                    ["rate"] = cfg.MeasurementRate.ToString(),
                 });
             }
             catch (Exception ex)
@@ -1484,7 +1523,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 if (HW_Device == null) return;
 
-                var configured = _journalChannels ?? settings.Hydra2type.Channels ?? new List<int>();
+                var configured = _journalChannels ?? Cfg.Channels ?? new List<int>();
                 ToJournalRow(entry, configured, out var raw, out var flags);
                 DateTime? loggerTime = entry.LogDate == default(DateTime) ? (DateTime?)null : entry.LogDate;
                 HW_Device.JournalScan(loggerTime, loggerTime.HasValue ? (DateTime?)null : DateTime.Now, raw, flags);
@@ -1535,12 +1574,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             // MBA-1007: each channel is compensated with the sensor the operator associated with it. Only
             // a client that never associated one (an app from before SensorsAssociation) gets the file's
             // master, as every channel did until now - 21-449 on the bench, for sensor 31-98.
-            var sensors = settings.Hydra2type.ChannelMasters ?? ChannelMasterMap.Empty;
-            var fileMaster = settings.Hydra2type.Masters?.FirstOrDefault();
+            var cfg = Cfg;
+            var sensors = cfg.ChannelMasters ?? ChannelMasterMap.Empty;
+            var fileMaster = cfg.Masters?.FirstOrDefault();
             var heldBack = new List<int>();
-            for (int i = 0; i < entry.Measurements.Count && i < settings.Hydra2type.Channels.Count; i++)
+            var scanned = cfg.Channels;
+            for (int i = 0; i < entry.Measurements.Count && i < scanned.Count; i++)
             {
-                int channel = settings.Hydra2type.Channels[i];
+                int channel = scanned[i];
                 double rawValue = entry.Measurements[i];
 
                 if (rawValue >= DISCONNECTED_CHANNEL_READING)
