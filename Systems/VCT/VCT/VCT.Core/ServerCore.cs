@@ -128,11 +128,18 @@ namespace Maba.VCT.Core
         {
             if (e == null || string.IsNullOrWhiteSpace(e.FamilyKey)) return;
 
+            // MBA-1129: a change to one unit's own setup re-inits that unit only; a change to the family block,
+            // every unit of the family that still runs it.
+            var settings = HardwareBL_Settings.Read();
             DeviceHost_Slim.MyReadLock(list =>
             {
                 foreach (var dev in list.Values)
                 {
-                    if (string.Equals(dev.BL?.SettingsFamily, e.FamilyKey, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(dev.BL?.SettingsFamily, e.FamilyKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    var runsTheChangedSetup = e.UnitSn != null
+                        ? string.Equals(dev.SN, e.UnitSn, StringComparison.OrdinalIgnoreCase)
+                        : !settings.HasUnitConfig(e.FamilyKey, dev.SN);
+                    if (runsTheChangedSetup)
                         dev.MarkPendingReconfigure(e.Reason);
                 }
             });
@@ -199,14 +206,14 @@ namespace Maba.VCT.Core
                 {
                     // MBA-967: the logger window's "stop scan". It used to close every hardware link,
                     // which nothing sent and which undid itself at the next 30 s rediscovery (MBA-974).
-                    RequestStopScanning(statusMsg.DeviceID);
+                    RequestStopScanning(statusMsg.DeviceID, statusMsg.LoggerSerial);
                 }
                 else if (string.Equals(statusMsg.Value, "Start", StringComparison.OrdinalIgnoreCase))
                 {
                     Libs.Trace.Tracer.Info("[ServerCore] Received Start from WebSocket — enabling Hydra hardware identification (*IDN? / pending scan).");
                     EnableHardwareIdentification();
                     // MBA-967: a Confirm after a stop scans again, even with the configuration unchanged.
-                    RequestResumeScanning(statusMsg.DeviceID);
+                    RequestResumeScanning(statusMsg.DeviceID, statusMsg.LoggerSerial);
                     // Do not wait for the next timer tick: send identification / run pending-device logic immediately.
                     TriggerImmediatePendingDevicePollAfterWsStart();
                 }
@@ -230,6 +237,38 @@ namespace Maba.VCT.Core
         }
 
         /// <summary>
+        /// MBA-1129: the family a Status message is for, and its one unit when the logger's serial (from the message,
+        /// else from the logger's binding) is a live unit's. Otherwise the family as before (<see cref="ResolveStatusFamily"/>).
+        /// </summary>
+        private string ResolveStatusTarget(string loggerId, string loggerSerial, out string unitSn)
+        {
+            unitSn = null;
+            if (!string.IsNullOrWhiteSpace(loggerId) && DeviceUnitSn.NormalizeSerial(loggerSerial) != null)
+                LoggerUnitBindings.Bind(loggerId, loggerSerial);
+
+            var serial = string.IsNullOrWhiteSpace(loggerId) ? null : LoggerUnitBindings.SerialOf(loggerId);
+            if (serial != null && HardwareBL_Settings.TryFindUnitBySerial(serial, out var family, out var sn))
+            {
+                unitSn = sn;
+                return family;
+            }
+            return ResolveStatusFamily(loggerId);
+        }
+
+        /// <summary>
+        /// MBA-1129: whether a Status message for <paramref name="loggerId"/> reaches <paramref name="dev"/>: its unit
+        /// only, when one was found; else every device of the family except a unit bound to another logger.
+        /// </summary>
+        private static bool IsStatusTarget(Device.HardwareDeviceHost dev, string family, string unitSn, string loggerId)
+        {
+            if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) return false;
+            if (unitSn != null) return string.Equals(dev.SN, unitSn, StringComparison.OrdinalIgnoreCase);
+            var boundTo = LoggerUnitBindings.LoggerIdOfDevice(dev.SN);
+            return boundTo == null || string.IsNullOrWhiteSpace(loggerId)
+                   || string.Equals(boundTo, loggerId.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// MBA-967: Status:Stop. Marks the logger stopped and leaves the stop itself to the device tick
         /// (CheckDataTimeouts), like a live reconfiguration: it rewinds the BL's state machine, which
         /// the tick may be running at this moment. With no logger identified there is nothing to stop,
@@ -238,7 +277,13 @@ namespace Maba.VCT.Core
         /// <returns>How many devices were marked.</returns>
         internal int RequestStopScanning(string loggerId)
         {
-            var family = ResolveStatusFamily(loggerId);
+            return RequestStopScanning(loggerId, null);
+        }
+
+        /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
+        internal int RequestStopScanning(string loggerId, string loggerSerial)
+        {
+            var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
             if (family == null)
             {
                 Libs.Trace.Tracer.Info("[STOP] Stop scan for logger '{0}': no logger is identified for it; nothing to stop", loggerId);
@@ -250,7 +295,7 @@ namespace Maba.VCT.Core
             {
                 foreach (var dev in list.Values)
                 {
-                    if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
                     dev.RequestStopScanning(string.Format(CultureInfo.InvariantCulture, "stop scan for logger '{0}' from web app", loggerId));
                     marked++;
                 }
@@ -268,7 +313,13 @@ namespace Maba.VCT.Core
         /// <returns>How many stopped devices will resume.</returns>
         internal int RequestResumeScanning(string loggerId)
         {
-            var family = ResolveStatusFamily(loggerId);
+            return RequestResumeScanning(loggerId, null);
+        }
+
+        /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
+        internal int RequestResumeScanning(string loggerId, string loggerSerial)
+        {
+            var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
             if (family == null) return 0;
 
             var resumed = 0;
@@ -276,7 +327,7 @@ namespace Maba.VCT.Core
             {
                 foreach (var dev in list.Values)
                 {
-                    if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
                     if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
                         resumed++;
                 }

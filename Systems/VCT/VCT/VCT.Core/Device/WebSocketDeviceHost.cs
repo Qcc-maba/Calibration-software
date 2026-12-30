@@ -201,7 +201,7 @@ namespace Maba.VCT.Core.Device
                 // MBA-1007: this sensor compensates its channels. Recorded before the channel list is
                 // applied, so a re-init that the list triggers already sees it. Replaced or added exactly
                 // as the channels and their labels are below.
-                var masters = HardwareBL_Settings.Read().SetWebSocketChannelMasters(association.LoggerId,
+                var masters = HardwareBL_Settings.Read().SetWebSocketChannelMasters(association.LoggerId, association.LoggerSerial,
                     association.BatchChannels, association.DeviceId,
                     replace: !string.IsNullOrEmpty(association.BatchChannels) && !HasConfiguredLogger(association.LoggerId));
                 if (masters != null)
@@ -215,12 +215,14 @@ namespace Maba.VCT.Core.Device
                 {
                     var settings = HardwareBL_Settings.Read();
                     string summary;
+                    HardwareBL_Settings.WebConfigTarget routed;
                     if (HasConfiguredLogger(association.LoggerId))
                     {
                         // MBA-967: a full channel list came first, so this sensor's channels are added to
                         // it, not replacing it - with one SensorsAssociation per sensor, replacing left
                         // only the last sensor's channels scanned.
-                        summary = settings.AddWebSocketSensorChannels(association.LoggerId, association.BatchChannels);
+                        summary = settings.AddWebSocketSensorChannels(association.LoggerId, association.LoggerSerial,
+                            association.BatchChannels, out routed);
                     }
                     else
                     {
@@ -228,7 +230,8 @@ namespace Maba.VCT.Core.Device
                         // #21. It replaces the list and the logger's labels, so the scan narrows and a
                         // device no longer calibrated stops being recorded (see _configuredLoggers).
                         ClearChannelLabels(association.LoggerId, association.BatchChannels);
-                        summary = settings.ApplyWebSocketConfig(association.LoggerId, null, null, association.BatchChannels);
+                        summary = settings.ApplyWebSocketConfig(association.LoggerId, association.LoggerSerial, null, null,
+                            association.BatchChannels, out routed);
                     }
 
                     // MBA-967: these channels are this sensor's - label their readings with it.
@@ -240,10 +243,10 @@ namespace Maba.VCT.Core.Device
                         Libs.Trace.Tracer.Info("[WS->HW] Applied channels from SensorsAssociation: {0}", summary);
                         // MBA-974: the line above only updated in-memory settings - push it to the
                         // live instrument too, or it keeps scanning whatever it was told at connect.
+                        // MBA-1129: only the unit the setup went to, when it went to one unit's own copy.
                         MainEventsBus.Fire_LiveHardwareReconfigured(this,
-                            new Events.LiveHardwareReconfiguredEventArgs(
-                                settings.ResolveLiveFamilyKey(association.LoggerId),
-                                "SensorsAssociation channel change from web app"));
+                            new Events.LiveHardwareReconfiguredEventArgs(routed?.Family,
+                                "SensorsAssociation channel change from web app", routed?.UnitSn));
                     }
                 }
             }
@@ -264,19 +267,19 @@ namespace Maba.VCT.Core.Device
 
                     // MBA-1007 (review of #41): and the sensor each channel was compensated with, for the
                     // same reason - keeping the last one, which the cleared channels are labelled with.
-                    var clearedMasters = settings.ClearWebSocketChannelMasters(cfg.LoggerId);
+                    var clearedMasters = settings.ClearWebSocketChannelMasters(cfg.LoggerId, cfg.LoggerSerial);
                     if (clearedMasters != null)
                         Libs.Trace.Tracer.Info("[WS->HW] {0}", clearedMasters);
 
-                    var summary = settings.ApplyWebSocketConfig(cfg.LoggerId, cfg.Rate, cfg.Interval, cfg.BatchChannels);
+                    var summary = settings.ApplyWebSocketConfig(cfg.LoggerId, cfg.LoggerSerial, cfg.Rate, cfg.Interval,
+                        cfg.BatchChannels, out var routed);
                     if (summary != null)
                     {
                         Libs.Trace.Tracer.Info("[WS->HW] Applied logger configuration from web app: {0}", summary);
                         // MBA-974: same as SensorsAssociation above - push the change to the live instrument.
                         MainEventsBus.Fire_LiveHardwareReconfigured(this,
-                            new Events.LiveHardwareReconfiguredEventArgs(
-                                settings.ResolveLiveFamilyKey(cfg.LoggerId),
-                                "LoggerConfiguration change from web app"));
+                            new Events.LiveHardwareReconfiguredEventArgs(routed?.Family,
+                                "LoggerConfiguration change from web app", routed?.UnitSn));
                     }
                     else if (HardwareBL_Settings.IsWebSocketConfigHeld(cfg.LoggerId))
                         Libs.Trace.Tracer.Info("[WS->HW] LoggerConfiguration for '{0}': no logger identified yet; held, and applied when it is (MBA-967).", cfg.LoggerId);

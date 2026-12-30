@@ -1,0 +1,167 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
+using Maba.VCT.Accessories;
+using Maba.VCT.Common.Protocol_Parser;
+using Maba.VCT.CommServer.BL.HydraDevices.Device;
+using Maba.VCT.CommServer.BL.HydraDevices.Settings;
+using Maba.VCT.Core.Device;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace Maba.VCT.Core.Tests
+{
+    /// <summary>
+    /// MBA-1129: two Hydra 2625A units on one station, 21-337 (serial 0021337) and 21-357 (serial 0021357). A Confirm
+    /// or a Stop/Start for one logger reaches its unit only.
+    /// </summary>
+    [TestClass]
+    public class MultiUnitRoutingTests
+    {
+        private const string Family = Hydra2DeviceBL.SETTINGS_FAMILY;
+        private const string Unit1 = "FLUKE,2625A_0021337";
+        private const string Unit2 = "FLUKE,2625A_0021357";
+
+        private ServerCore _server;
+        private HardwareDeviceHost _host1;
+        private HardwareDeviceHost _host2;
+        private MockDeviceBL _bl1;
+        private MockDeviceBL _bl2;
+
+        [TestInitialize]
+        public void Setup()
+        {
+            Reset();
+            HardwareBL_Settings._settings = HardwareBL_Settings.CreateDefaultSettings();
+            HardwareBL_Settings._settings.Hydra2type.Channels = new List<int> { 1, 2 };
+
+            _server = new ServerCore();
+            _bl1 = ScanningBL();
+            _bl2 = ScanningBL();
+            _host1 = Logger("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0\r\n", _bl1);
+            _host2 = Logger("FLUKE,2625A,0021357,M5.5 A4.7 D1.0\r\n", _bl2);
+        }
+
+        [TestCleanup]
+        public void Cleanup()
+        {
+            Reset();
+            HardwareBL_Settings._settings = null;
+        }
+
+        private static void Reset()
+        {
+            HardwareBL_Settings.UnregisterActiveFamily(Family);
+            HardwareBL_Settings.ClearPendingWebSocketConfig();
+            LoggerUnitBindings.Clear();
+        }
+
+        private static MockDeviceBL ScanningBL() => new MockDeviceBL { SettingsFamily = Family, CanStopScanning = true };
+
+        private HardwareDeviceHost Logger(string idnReply, MockDeviceBL bl)
+        {
+            var host = new HardwareDeviceHost(_server.MainEventsBus, new MockComLayer(), new DeviceSettings());
+            var idn = System.Text.Encoding.ASCII.GetBytes(idnReply);
+            ((MockComLayer)host.InternalComLayer).SimulateDataReceived(idn, 0, idn.Length);
+            host.InitSessions();
+            host.BL = bl;
+            var f = typeof(ServerCore).GetField("DeviceHost_Slim", BindingFlags.Instance | BindingFlags.NonPublic);
+            ((MyReaderWriterLockSlim<ConcurrentDictionary<string, HardwareDeviceHost>>)f.GetValue(_server))
+                .MyWriteLock(d => d.TryAdd(host.SN, host));
+            HardwareBL_Settings.RegisterActiveUnit(Family, host.SN);
+            return host;
+        }
+
+        private void Send(string wire)
+        {
+            var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            var parser = new PrivateObject(ws).GetField("ProtocolParser") as WebSocketProtocolParaser;
+            parser.OnData(wire);
+        }
+
+        private void Tick()
+        {
+            typeof(ServerCore).GetMethod("CheckDataTimeouts", BindingFlags.Instance | BindingFlags.NonPublic)
+                              .Invoke(_server, new object[] { DateTime.UtcNow });
+        }
+
+        [TestMethod]
+        public void TheUnitsHaveTheirOwnSns()
+        {
+            Assert.AreEqual(Unit1, _host1.SN);
+            Assert.AreEqual(Unit2, _host2.SN);
+        }
+
+        [TestMethod]
+        public void AConfirmForOneLoggerSetsUpItsUnitOnly()
+        {
+            Send("{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"IP\":\"\",\"Rate\":\"fast\","
+                 + "\"Interval\":\"20\",\"BatchID\":\"B\",\"BatchChannels\":\"5 6\"}");
+
+            Assert.IsNotNull(_host2.TakePendingReconfigureReason(), "its unit is set up again");
+            Assert.IsNull(_host1.TakePendingReconfigureReason(), "the other unit keeps running");
+
+            var settings = HardwareBL_Settings.Read();
+            CollectionAssert.AreEqual(new[] { 5, 6 }, settings.ConfigFor(Family, Unit2).Channels);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, settings.ConfigFor(Family, Unit1).Channels);
+        }
+
+        [TestMethod]
+        public void AConfirmWithoutSerialSetsUpEveryUnitAsBefore()
+        {
+            Send("CMD:LoggerConfiguration,LoggerID:21-357,Rate:fast,Interval:20,BatchID:B,BatchChannels:5 6");
+
+            Assert.IsNotNull(_host1.TakePendingReconfigureReason());
+            Assert.IsNotNull(_host2.TakePendingReconfigureReason());
+        }
+
+        [TestMethod]
+        public void AStopWithTheSerialStopsItsUnitOnly()
+        {
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-357\"}");
+            Tick();
+
+            Assert.AreEqual(1, _bl2.StopScanningCallCount);
+            Assert.AreEqual(0, _bl1.StopScanningCallCount);
+            Assert.IsFalse(_host1.ScanStopped);
+        }
+
+        [TestMethod]
+        public void AStopWithoutSerialFollowsTheLoggersBinding()
+        {
+            Send("{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"Rate\":\"slow\","
+                 + "\"Interval\":\"10\",\"BatchID\":\"B\",\"BatchChannels\":\"1 2\"}");
+
+            Send("CMD:Status,Value:Stop,DeviceID:21-337");
+            Tick();
+
+            Assert.AreEqual(1, _bl1.StopScanningCallCount);
+            Assert.AreEqual(0, _bl2.StopScanningCallCount);
+        }
+
+        [TestMethod]
+        public void AStopForAnUnboundLoggerSkipsAUnitBoundToAnother()
+        {
+            LoggerUnitBindings.Bind("21-337", "0021337");
+
+            Send("CMD:Status,Value:Stop,DeviceID:21-999");
+            Tick();
+
+            Assert.AreEqual(0, _bl1.StopScanningCallCount, "21-337's unit");
+            Assert.AreEqual(1, _bl2.StopScanningCallCount);
+        }
+
+        [TestMethod]
+        public void AStartResumesOnlyTheStoppedUnitOfThatLogger()
+        {
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"21-337\"}");
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-357\"}");
+            Tick();
+
+            Send("{\"CMD\":\"Status\",\"Value\":\"Start\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-357\"}");
+
+            Assert.IsTrue(_host1.ScanStopped, "21-337 stays stopped");
+            Assert.IsFalse(_host2.ScanStopped);
+        }
+    }
+}
