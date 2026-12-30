@@ -84,10 +84,10 @@ namespace Maba.VCT.Core.Tests
             parser.OnData(wire);
         }
 
-        private const string Configure337 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\","
-                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B1\",\"BatchChannels\":\"1 2\"}";
-        private const string Configure357 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\","
-                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B2\",\"BatchChannels\":\"1 2\"}";
+        private const string Configure337 = "CMD:\"LoggerConfiguration\",LoggerID:\"21-337\",LoggerSerial:\"0021337\","
+                                            + "Rate:\"slow\",Interval:\"10\",BatchID:\"B1\",BatchChannels:\"1 2\"";
+        private const string Configure357 = "CMD:\"LoggerConfiguration\",LoggerID:\"21-357\",LoggerSerial:\"0021357\","
+                                            + "Rate:\"slow\",Interval:\"10\",BatchID:\"B2\",BatchChannels:\"1 2\"";
 
         [TestMethod]
         public void AClientOfOneLoggerDoesNotNameTheOtherUnit()
@@ -120,8 +120,8 @@ namespace Maba.VCT.Core.Tests
             // review of #181: 21-297's database serial is 5145612; its unit reports serial 0
             var host = Logger("FLUKE,2625A,0,M5.5.1 A6.00 D1.0\r\n", ScanningBL());
             var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
-            Send(tab, "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-297\",\"LoggerSerial\":\"5145612\",\"Rate\":\"slow\","
-                      + "\"Interval\":\"10\",\"BatchID\":\"B\",\"BatchChannels\":\"1\"}");
+            Send(tab, "CMD:\"LoggerConfiguration\",LoggerID:\"21-297\",LoggerSerial:\"5145612\",Rate:\"slow\","
+                      + "Interval:\"10\",BatchID:\"B\",BatchChannels:\"1\"");
 
             Assert.AreEqual("21-297", ServerCore.ResolveAndRememberLoggerId(tab, host));
         }
@@ -132,10 +132,10 @@ namespace Maba.VCT.Core.Tests
             var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
             Send(ws, Configure337);
             Send(ws, Configure357);
-            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"31-98\","
-                     + "\"BatchID\":\"B1\",\"BatchChannels\":\"1\",\"Units\":\"Celsius\",\"SendData\":\"true\"}");
-            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-675\","
-                     + "\"BatchID\":\"B2\",\"BatchChannels\":\"1\",\"Units\":\"Celsius\",\"SendData\":\"true\"}");
+            Send(ws, "CMD:\"SensorsAssociation\",LoggerID:\"21-337\",LoggerSerial:\"0021337\",DeviceID:\"31-98\","
+                     + "BatchID:\"B1\",BatchChannels:\"1\",Units:\"Celsius\",SendData:\"true\"");
+            Send(ws, "CMD:\"SensorsAssociation\",LoggerID:\"21-357\",LoggerSerial:\"0021357\",DeviceID:\"21-675\","
+                     + "BatchID:\"B2\",BatchChannels:\"1\",Units:\"Celsius\",SendData:\"true\"");
 
             ServerCore.SelectLabels(ws, _host1, out var labels1, out var fallback1);
             ServerCore.SelectLabels(ws, _host2, out var labels2, out var fallback2);
@@ -151,8 +151,8 @@ namespace Maba.VCT.Core.Tests
         {
             var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
             Send(ws, Configure337);
-            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"31-98\","
-                     + "\"BatchID\":\"B1\",\"BatchChannels\":\"1\",\"SendData\":\"true\"}");
+            Send(ws, "CMD:\"SensorsAssociation\",LoggerID:\"21-337\",LoggerSerial:\"0021337\",DeviceID:\"31-98\","
+                     + "BatchID:\"B1\",BatchChannels:\"1\",SendData:\"true\"");
 
             Send(ws, Configure357);
 
@@ -247,8 +247,8 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void AConfirmForOneLoggerSetsUpItsUnitOnly()
         {
-            Send("{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"IP\":\"\",\"Rate\":\"fast\","
-                 + "\"Interval\":\"20\",\"BatchID\":\"B\",\"BatchChannels\":\"5 6\"}");
+            Send("CMD:\"LoggerConfiguration\",LoggerID:\"21-357\",LoggerSerial:\"0021357\",IP:\"\",Rate:\"fast\","
+                 + "Interval:\"20\",BatchID:\"B\",BatchChannels:\"5 6\"");
 
             Assert.IsNotNull(_host2.TakePendingReconfigureReason(), "its unit is set up again");
             Assert.IsNull(_host1.TakePendingReconfigureReason(), "the other unit keeps running");
@@ -281,8 +281,8 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void AStopWithoutSerialFollowsTheLoggersBinding()
         {
-            Send("{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"Rate\":\"slow\","
-                 + "\"Interval\":\"10\",\"BatchID\":\"B\",\"BatchChannels\":\"1 2\"}");
+            Send("CMD:\"LoggerConfiguration\",LoggerID:\"21-337\",LoggerSerial:\"0021337\",Rate:\"slow\","
+                 + "Interval:\"10\",BatchID:\"B\",BatchChannels:\"1 2\"");
 
             Send("CMD:Status,Value:Stop,DeviceID:21-337");
             Tick();
@@ -296,7 +296,7 @@ namespace Maba.VCT.Core.Tests
         {
             LoggerUnitBindings.Bind("21-337", "0021337");
 
-            Send("CMD:Status,Value:Stop,DeviceID:21-999");
+            Send("CMD:Status,Value:Stop,DeviceID:21-888");
             Tick();
 
             Assert.AreEqual(0, _bl1.StopScanningCallCount, "21-337's unit");
@@ -327,15 +327,15 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(ServerCore.ResolveAndRememberLoggerId(tab, serialLess));
         }
 
-        private const string Configure999 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-999\",\"LoggerSerial\":\"0021999\","
-                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B9\",\"BatchChannels\":\"1\"}";
+        private const string Configure888 = "CMD:\"LoggerConfiguration\",LoggerID:\"21-888\",LoggerSerial:\"0021888\","
+                                            + "Rate:\"slow\",Interval:\"10\",BatchID:\"B9\",BatchChannels:\"1\"";
 
         [TestMethod]
         public void ALoggerWhoseUnitIsNotConnectedDoesNotNameAUnitWithAnotherSerial()
         {
-            // review round 3: 21-999's unit (0021999) was never seen; the units here report other serials
+            // review round 3: 21-888's unit (0021888) was never seen; the units here report other serials
             var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
-            Send(tab, Configure999);
+            Send(tab, Configure888);
 
             Assert.IsNull(ServerCore.ResolveAndRememberLoggerId(tab, _host1));
             Assert.IsNull(_host1.LastKnownLoggerId);
@@ -345,13 +345,13 @@ namespace Maba.VCT.Core.Tests
         public void ALoggerWhoseUnitIsNotConnectedDoesNotLabelAUnitWithAnotherSerial()
         {
             var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
-            Send(tab, Configure999);
-            Send(tab, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-999\",\"LoggerSerial\":\"0021999\",\"DeviceID\":\"31-98\","
-                      + "\"BatchID\":\"B9\",\"BatchChannels\":\"1\",\"SendData\":\"true\"}");
+            Send(tab, Configure888);
+            Send(tab, "CMD:\"SensorsAssociation\",LoggerID:\"21-888\",LoggerSerial:\"0021888\",DeviceID:\"31-98\","
+                      + "BatchID:\"B9\",BatchChannels:\"1\",SendData:\"true\"");
 
             ServerCore.SelectLabels(tab, _host1, out var labels, out var fallback);
 
-            Assert.IsFalse(labels.ContainsKey(1), "31-98 is 21-999's sensor, not this unit's");
+            Assert.IsFalse(labels.ContainsKey(1), "31-98 is 21-888's sensor, not this unit's");
             Assert.IsNull(fallback.DeviceId);
             Assert.IsNull(fallback.LoggerId);
         }
@@ -359,7 +359,7 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void AStopForALoggerWhoseUnitIsNotConnectedStopsNoUnitWithAnotherSerial()
         {
-            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021999\",\"DeviceID\":\"21-999\"}");
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021888\",\"DeviceID\":\"21-888\"}");
             Tick();
 
             Assert.AreEqual(0, _bl1.StopScanningCallCount);

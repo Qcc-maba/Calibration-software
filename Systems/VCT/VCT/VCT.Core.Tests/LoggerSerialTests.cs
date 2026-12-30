@@ -34,10 +34,10 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void LoggerConfiguration_SerialBeforeBatchChannelsBelongsToThatLogger()
         {
-            _parser.OnData("{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"IP\":\"\","
-                           + "\"Rate\":\"1\",\"Interval\":\"10\",\"BatchID\":\"B1\",\"BatchChannels\":\"1,2\","
-                           + "\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"IP\":\"\",\"Rate\":\"2\",\"Interval\":\"20\","
-                           + "\"BatchID\":\"B2\",\"BatchChannels\":\"3\"}");
+            _parser.OnData("CMD:\"LoggerConfiguration\",LoggerID:\"21-337\",LoggerSerial:\"0021337\",IP:\"\","
+                           + "Rate:\"1\",Interval:\"10\",BatchID:\"B1\",BatchChannels:\"1,2\","
+                           + "LoggerID:\"21-357\",LoggerSerial:\"0021357\",IP:\"\",Rate:\"2\",Interval:\"20\","
+                           + "BatchID:\"B2\",BatchChannels:\"3\"");
 
             var msg = (LoggerConfigurationMessage)_parsed;
             Assert.AreEqual(2, msg.Loggers.Count);
@@ -78,8 +78,8 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void SensorsAssociation_ParsesTheSerial()
         {
-            _parser.OnData("{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"S1\","
-                           + "\"BatchChannels\":\"1\",\"SendData\":\"true\"}");
+            _parser.OnData("CMD:\"SensorsAssociation\",LoggerID:\"21-357\",LoggerSerial:\"0021357\",DeviceID:\"S1\","
+                           + "BatchChannels:\"1\",SendData:\"true\"");
 
             Assert.AreEqual("0021357", ((SensorsAssociationMessage)_parsed).LoggerSerial);
         }

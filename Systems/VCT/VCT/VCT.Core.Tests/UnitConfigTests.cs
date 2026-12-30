@@ -197,11 +197,11 @@ namespace Maba.VCT.Core.Tests
             HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
             HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
 
-            var summary = _s.ApplyWebSocketConfig("21-999", "0021999", "fast", "20", "7", out var routed);
+            var summary = _s.ApplyWebSocketConfig("21-888", "0021888", "fast", "20", "7", out var routed);
 
             Assert.IsNull(summary);
             Assert.IsNull(routed);
-            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-999"));
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-888"));
             CollectionAssert.AreEqual(new[] { 1, 2, 3 }, _s.Hydra2type.Channels);
         }
 
@@ -309,9 +309,9 @@ namespace Maba.VCT.Core.Tests
             _s.ApplyWebSocketConfig("21-337", "0021337", "slow", "10", "1 2", out _);
             _s.ApplyWebSocketConfig("21-357", "0021357", "slow", "10", "3", out _);
 
-            Assert.IsNull(_s.ApplyWebSocketConfig("21-999", null, "fast", "20", "7", out var routed));
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-888", null, "fast", "20", "7", out var routed));
             Assert.IsNull(routed);
-            Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-999"));
+            Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-888"));
         }
 
         [TestMethod]
