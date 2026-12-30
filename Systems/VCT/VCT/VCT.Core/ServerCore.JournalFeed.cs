@@ -853,6 +853,39 @@ namespace Maba.VCT.Core
                 if (other != null) identifiedLinks.Add(other);
             }
 
+            /*  MBA-1129: links that are up but whose device is not identified yet - identification waits for the first
+                Status:Start on a station with configured tunnels. A network logger loaded from the database is dialled
+                at startup and its tunnel names it ("DB 31-83"), so it is listed by its MABA id. A serial port that port
+                discovery heard is listed below, with its reply. */
+            var pending = new List<IDeviceHost>();
+            DeviceHost_Pending_Slim.MyReadLock(list => pending.AddRange(list.Where(p => p?.D != null && !p.Remove).Select(p => p.D)));
+            foreach (var p in pending.OfType<HardwareDeviceHost>())
+            {
+                if (!p.IsConnected) continue;
+                var com = p.InternalComLayer;
+                var link = DescribeLink(com);
+                if (link == null || identifiedLinks.Contains(link) || _discoveredIdentities.ContainsKey(link)) continue;
+                var tunnel = com?.ParentTunnel;
+                var fromDatabase = Settings.DatabaseTunnels.IsFromDatabase(tunnel);
+                devices.Add(new JObject
+                {
+                    ["sn"] = null,
+                    ["model"] = null,
+                    ["serial"] = null,
+                    ["family"] = null,
+                    ["link"] = link,
+                    ["tunnel"] = tunnel?.Name,
+                    ["connected"] = true,
+                    ["loggerId"] = fromDatabase ? Settings.DatabaseTunnels.MabaIdOf(tunnel) : null,
+                    ["identified"] = false,
+                    ["boundLoggerId"] = null,
+                    ["config"] = null,
+                    ["conflictLink"] = null,
+                    ["idn"] = null,
+                });
+                identifiedLinks.Add(link);
+            }
+
             /*  MBA-1129: units port discovery heard answer *IDN? that are not identified yet. On a station with configured
                 tunnels identification waits for the first Status:Start, so at the first Confirm the dialog would see no
                 unit at all; their discovery reply already says which model and serial they are. Only ports that still

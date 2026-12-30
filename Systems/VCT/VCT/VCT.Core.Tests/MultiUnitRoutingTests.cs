@@ -192,6 +192,28 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void GetDevices_ListsANetworkLoggerDialledButNotIdentifiedYetByItsMabaId()
+        {
+            // before the first Start on a station with tunnels: the DAQ's link is up, *IDN? not sent yet
+            var tunnel = Maba.VCT.Core.Settings.DatabaseTunnels.Replace(new Maba.VCT.ComLayer.Tunnel[0],
+                new[] { new KeyValuePair<string, string>("31-83", "10.3.3.43:3490") }).Single();
+            var com = new MockComLayer { Title = "10.3.3.43:3490" };
+            new PrivateObject(com).SetProperty("ParentTunnel", tunnel);
+            com.IsConnected = true;
+            var host = new HardwareDeviceHost(_server.MainEventsBus, com, new DeviceSettings());
+            var f = typeof(ServerCore).GetField("DeviceHost_Pending_Slim", BindingFlags.Instance | BindingFlags.NonPublic);
+            ((MyReaderWriterLockSlim<List<DeviceHostPending>>)f.GetValue(_server))
+                .MyWriteLock(list => list.Add(new DeviceHostPending { D = host }));
+
+            var pending = _server.DescribeDevices().Single(d => (string)d["link"] == "10.3.3.43:3490");
+
+            Assert.AreEqual(false, (bool)pending["identified"]);
+            Assert.AreEqual("31-83", (string)pending["loggerId"]);
+            Assert.AreEqual("DB 31-83", (string)pending["tunnel"]);
+            Assert.IsNull((string)pending["sn"]);
+        }
+
+        [TestMethod]
         public void SnFromIdentification_AsIdentificationWouldNameIt()
         {
             Assert.AreEqual("FLUKE,2625A_0021337", ServerCore.SnFromIdentification("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0"));

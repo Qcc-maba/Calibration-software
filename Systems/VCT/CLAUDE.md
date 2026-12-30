@@ -375,10 +375,11 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
 - **Sign-in DB reload** (`CalibratorDeviceConfigFromDb`) still writes the family block only. A unit with its
   own copy keeps the page's last Confirm.
 - **`{"op":"GetDevices"}`** lists each identified unit (`sn, model, serial, family, link, tunnel,
-  connected, loggerId, identified:true, boundLoggerId, config: unit|family, conflictLink`), plus serial
-  ports whose `*IDN?` reply port discovery read but that are not identified yet (`identified:false`,
-  `idn`): on a station with configured tunnels identification waits for the first Start, and the dialog
-  must still see the unit at the first Confirm.
+  connected, loggerId, identified:true, boundLoggerId, config: unit|family, conflictLink`), plus links
+  that are up but not identified yet (`identified:false`): serial ports whose `*IDN?` reply port
+  discovery read (model and serial from that reply, `idn`), and network loggers dialled from the database
+  (`loggerId` = the MABA id of their `DB 31-83` tunnel). On a station with configured tunnels
+  identification waits for the first Start, and the dialog must still see the unit at the first Confirm.
 
 ## VCT runtime: discovery, the device tick, and identification
 
