@@ -1071,15 +1071,37 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                                           IEnumerable<KeyValuePair<string, string>> sensors)
         {
             if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(loggerId)) return null;
-            var id = loggerId.Trim();
             var fam = Families().FirstOrDefault(f => string.Equals(f.Key, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
             if (fam.Value == null) return null;
 
-            ClearPendingWebSocketConfig(id);
-            var name = fam.Key + " (restored from the session journal)";
-            var summary = ApplyTo(fam.Value, name, id, rate, interval, channelsCsv);
+            return RestoreInto(fam.Key, fam.Value, fam.Key + " (restored from the session journal)", loggerId.Trim(),
+                               rate, interval, channelsCsv, sensors);
+        }
 
-            if (ChannelMasterFamilies.Contains(fam.Key))
+        /// <summary>
+        /// MBA-1129: as <see cref="RestoreFamilyConfig"/>, into the unit's own copy of its family's setup - for a session
+        /// that ran two units of the family, each restored with its own setup. Null when the family is unknown.
+        /// </summary>
+        public string RestoreUnitConfig(string familyName, string deviceSn, string loggerId, string rate, string interval,
+                                        string channelsCsv, IEnumerable<KeyValuePair<string, string>> sensors)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(loggerId) || string.IsNullOrWhiteSpace(deviceSn)) return null;
+            var fam = Families().FirstOrDefault(f => string.Equals(f.Key, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (fam.Value == null) return null;
+            var copy = EnsureUnitConfig(fam.Key, deviceSn);
+            if (copy == null) return null;
+
+            return RestoreInto(fam.Key, copy, fam.Key + " " + deviceSn.Trim() + " (restored from the session journal)", loggerId.Trim(),
+                               rate, interval, channelsCsv, sensors);
+        }
+
+        private string RestoreInto(string family, HardwareBL_DeviceType target, string name, string id, string rate, string interval,
+                                   string channelsCsv, IEnumerable<KeyValuePair<string, string>> sensors)
+        {
+            ClearPendingWebSocketConfig(id);
+            var summary = ApplyTo(target, name, id, rate, interval, channelsCsv);
+
+            if (ChannelMasterFamilies.Contains(family))
             {
                 var map = ChannelMasterMap.Empty;
                 foreach (var sensor in sensors ?? Enumerable.Empty<KeyValuePair<string, string>>())
@@ -1087,9 +1109,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                     if (string.IsNullOrWhiteSpace(sensor.Key)) continue;
                     map = map.With(ParseChannels(sensor.Value), sensor.Key.Trim(), replace: false);
                 }
-                if (!map.IsEmpty || !fam.Value.ChannelMasters.IsEmpty)
+                if (!map.IsEmpty || !target.ChannelMasters.IsEmpty)
                 {
-                    fam.Value.ChannelMasters = map;
+                    target.ChannelMasters = map;
                     summary = (summary ?? string.Format("{0} (master {1}): ", name, id)) + (summary == null ? "" : ", ") + "compensation " + map;
                 }
             }

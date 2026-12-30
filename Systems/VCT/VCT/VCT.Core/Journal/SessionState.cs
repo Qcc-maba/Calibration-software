@@ -12,10 +12,14 @@ namespace Maba.VCT.Core.Journal
         public string Serial;
         public string Family;
         public string MabaId;
+        /// <summary>MBA-1129: the MABA id was tied to this unit by its serial (<c>"by":"serial"</c>), not named by a browser.</summary>
+        public bool BySerial;
 
         public JObject ToJson()
         {
-            return new JObject { ["ref"] = Ref, ["serial"] = Serial, ["family"] = Family, ["mabaId"] = MabaId };
+            var json = new JObject { ["ref"] = Ref, ["serial"] = Serial, ["family"] = Family, ["mabaId"] = MabaId };
+            if (BySerial) json["by"] = "serial";
+            return json;
         }
     }
 
@@ -211,6 +215,7 @@ namespace Maba.VCT.Core.Journal
                     logger.Serial = (string)data["serial"];
                     logger.Family = (string)data["family"];
                     logger.MabaId = (string)data["mabaId"];
+                    logger.BySerial = data["by"]?.Type == JTokenType.String && (string)data["by"] == "serial";
                     break;
                 }
 

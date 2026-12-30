@@ -537,22 +537,30 @@ namespace Maba.VCT.Core.Journal
         /// </summary>
         public int BindLogger(string serial, string family, string mabaId)
         {
+            return BindLogger(serial, family, mabaId, bySerial: false);
+        }
+
+        /// <param name="bySerial">MBA-1129: the MABA id is the one bound to the unit by its serial.</param>
+        public int BindLogger(string serial, string family, string mabaId, bool bySerial)
+        {
             lock (_lock)
             {
                 if (_state == null) return -1;
+                bySerial = bySerial && !string.IsNullOrEmpty(mabaId);
 
                 var existing = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
                 if (existing != null)
                 {
-                    if (!string.IsNullOrEmpty(mabaId) && mabaId != existing.MabaId)
+                    if (!string.IsNullOrEmpty(mabaId) && (mabaId != existing.MabaId || bySerial != existing.BySerial))
                     {
                         existing.MabaId = mabaId;
+                        existing.BySerial = bySerial;
                         AppendEventLocked("LoggerBound", existing.ToJson());
                     }
                     return existing.Ref;
                 }
 
-                var logger = new LoggerInfo { Ref = _state.Loggers.Count, Serial = serial, Family = family, MabaId = mabaId };
+                var logger = new LoggerInfo { Ref = _state.Loggers.Count, Serial = serial, Family = family, MabaId = mabaId, BySerial = bySerial };
                 _state.Loggers.Add(logger);
                 AppendEventLocked("LoggerBound", logger.ToJson());
                 return logger.Ref;
@@ -768,6 +776,17 @@ namespace Maba.VCT.Core.Journal
         /// <param name="family">The settings family the session bound the logger under (LoggerBound), else null.</param>
         public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed, out string family)
         {
+            return TryGetLoggerSetup(serial, out mabaId, out setup, out removed, out family, out _, out _);
+        }
+
+        /// <inheritdoc cref="TryGetLoggerSetup(string, out string, out JObject, out bool, out string)"/>
+        /// <param name="bySerial">MBA-1129: the session tied the MABA id to this unit by its serial.</param>
+        /// <param name="familyLoggers">MBA-1129: how many units the session bound under the same family.</param>
+        public bool TryGetLoggerSetup(string serial, out string mabaId, out JObject setup, out bool removed, out string family,
+                                      out bool bySerial, out int familyLoggers)
+        {
+            bySerial = false;
+            familyLoggers = 0;
             mabaId = null;
             setup = null;
             removed = false;
@@ -778,6 +797,10 @@ namespace Maba.VCT.Core.Journal
                 var logger = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
                 family = logger?.Family;
                 mabaId = logger?.MabaId;
+                bySerial = logger?.BySerial ?? false;
+                var fam = family;
+                familyLoggers = fam == null ? 0 : _state.Loggers.Where(l => string.Equals(l.Family, fam, StringComparison.OrdinalIgnoreCase))
+                                                                  .Select(l => l.Serial).Distinct(StringComparer.Ordinal).Count();
                 if (string.IsNullOrWhiteSpace(mabaId)) return true;
                 mabaId = mabaId.Trim();
                 removed = _state.RemovedLoggers.Contains(mabaId);

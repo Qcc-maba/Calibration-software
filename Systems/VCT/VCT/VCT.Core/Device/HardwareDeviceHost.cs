@@ -559,7 +559,10 @@ namespace Maba.VCT.Core.Device
             string family = null;
             Newtonsoft.Json.Linq.JObject setup = null;
             bool removed = false;
-            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed, out family), false);
+            bool bySerial = false;
+            int familyLoggers = 0;
+            var sessionOpen = JournalGuarded(journal => journal.TryGetLoggerSetup(SN, out mabaId, out setup, out removed, out family,
+                                                                                 out bySerial, out familyLoggers), false);
             if (!sessionOpen)
             {
                 _journalCheckPending = true;
@@ -567,6 +570,12 @@ namespace Maba.VCT.Core.Device
             }
             _journalCheckPending = false;
             if (string.IsNullOrEmpty(mabaId)) return;
+
+            // MBA-1129: a binding the session made by serial holds again after a restart - before the browsers
+            // send their setup, the unit is that logger's.
+            var unitSerial = Maba.VCT.CommServer.BL.HydraDevices.Settings.DeviceUnitSn.SerialOf(SN);
+            if (bySerial && unitSerial != null)
+                Maba.VCT.CommServer.BL.HydraDevices.Settings.LoggerUnitBindings.Bind(mabaId, unitSerial);
 
             if (string.IsNullOrEmpty(LastKnownLoggerId))
             {
@@ -586,7 +595,11 @@ namespace Maba.VCT.Core.Device
             _setupRestored = true;
             try
             {
-                var summary = RestoreSetupToSettings(setup, family ?? BL?.SettingsFamily);
+                // MBA-1129: a session that ran two units of the family restores each into its own copy
+                var settingsFamily = family ?? BL?.SettingsFamily;
+                var ownCopy = unitSerial != null && (familyLoggers > 1
+                    || Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read().HasUnitConfig(settingsFamily, SN));
+                var summary = RestoreSetupToSettings(setup, settingsFamily, ownCopy ? SN : null);
                 Libs.Trace.Tracer.Info("[Journal] #{0} ({1}) set up again from the session: channels {2}, {3} sensor(s) - {4}",
                     SN, mabaId, (string)setup["channels"] ?? "-", (setup["sensors"] as Newtonsoft.Json.Linq.JArray)?.Count ?? 0, summary);
                 if (reinitWhenRestored) MarkPendingReconfigure("setup restored from the session journal");
@@ -605,6 +618,12 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup, string family)
         {
+            return RestoreSetupToSettings(setup, family, null);
+        }
+
+        /// <param name="unitSn">MBA-1129: restore into this unit's own copy of the family's setup; null for the family block.</param>
+        internal static string RestoreSetupToSettings(Newtonsoft.Json.Linq.JObject setup, string family, string unitSn)
+        {
             var loggerId = ((string)setup["loggerId"]).Trim();
             if (string.IsNullOrWhiteSpace(family))
             {
@@ -612,9 +631,11 @@ namespace Maba.VCT.Core.Device
             }
             var sensors = (setup["sensors"] as Newtonsoft.Json.Linq.JArray ?? new Newtonsoft.Json.Linq.JArray())
                 .Select(s => new System.Collections.Generic.KeyValuePair<string, string>((string)s["sensorId"], (string)s["channels"]));
-            return Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read().RestoreFamilyConfig(
-                       family, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors)
-                   ?? "not applied: no settings family '" + family + "'";
+            var settings = Maba.VCT.CommServer.BL.HydraDevices.Settings.HardwareBL_Settings.Read();
+            var summary = unitSn != null
+                ? settings.RestoreUnitConfig(family, unitSn, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors)
+                : settings.RestoreFamilyConfig(family, loggerId, (string)setup["rate"], (string)setup["interval"], (string)setup["channels"], sensors);
+            return summary ?? "not applied: no settings family '" + family + "'";
         }
 
         /// <summary>This logger's number in the open session, starting a session when none is open. -1 when there is none. Call under _journalLock.</summary>
@@ -635,7 +656,7 @@ namespace Maba.VCT.Core.Device
             }
             if (_journalLoggerRef < 0)
             {
-                _journalLoggerRef = journal.BindLogger(SN, JournalFamily, LastKnownLoggerId);
+                _journalLoggerRef = journal.BindLogger(SN, JournalFamily, LastKnownLoggerId, IsBoundBySerial(LastKnownLoggerId));
             }
             return _journalLoggerRef;
         }
@@ -765,9 +786,26 @@ namespace Maba.VCT.Core.Device
         {
             JournalGuarded(journal =>
             {
-                if (_journalLoggerRef >= 0) journal.BindLogger(SN, JournalFamily, mabaId);
+                if (_journalLoggerRef >= 0) journal.BindLogger(SN, JournalFamily, mabaId, IsBoundBySerial(mabaId));
                 return true;
             }, false);
+        }
+
+        /// <summary>
+        /// MBA-1129: journals the logger's binding again, now that it is made by serial - the id may have been named
+        /// by a browser before (LoggerBound without "by"). Writes nothing when the journal already says so.
+        /// </summary>
+        internal void JournalBindingBySerial()
+        {
+            var id = LastKnownLoggerId;
+            if (!string.IsNullOrEmpty(id) && IsBoundBySerial(id)) JournalLoggerId(id);
+        }
+
+        /// <summary>MBA-1129: whether <paramref name="mabaId"/> is this unit's logger by serial (LoggerBound <c>"by":"serial"</c>).</summary>
+        private bool IsBoundBySerial(string mabaId)
+        {
+            var bound = Maba.VCT.CommServer.BL.HydraDevices.Settings.LoggerUnitBindings.LoggerIdOfDevice(SN);
+            return bound != null && string.Equals(bound, (mabaId ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>What the BL programmed into the logger: channel order, sensor per channel, interval ...</summary>

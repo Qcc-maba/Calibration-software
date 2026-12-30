@@ -742,7 +742,11 @@ namespace Maba.VCT.Core
             var bound = LoggerUnitBindings.LoggerIdOfDevice(device.SN);
             if (bound != null)
             {
-                if (string.Equals(bound, device.LastKnownLoggerId, StringComparison.Ordinal)) return;
+                if (string.Equals(bound, device.LastKnownLoggerId, StringComparison.Ordinal))
+                {
+                    device.JournalBindingBySerial();
+                    return;
+                }
                 device.LastKnownLoggerId = bound;
                 Libs.Trace.Tracer.Info("[Journal] #{0} is {1} (by serial, {2})", device.SN, bound, reason);
                 return;
