@@ -1,5 +1,6 @@
 ﻿using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -497,13 +498,156 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         public static void UnregisterActiveFamily(string familyName)
         {
             if (string.IsNullOrWhiteSpace(familyName)) return;
-            lock (_activeFamiliesLock) { _activeFamilies.Remove(familyName.Trim()); }
+            lock (_activeFamiliesLock)
+            {
+                _activeFamilies.Remove(familyName.Trim());
+                _activeUnits.Remove(familyName.Trim());
+            }
         }
 
         /// <summary>A snapshot, so callers never enumerate the set while a device connects.</summary>
         public static List<string> ActiveFamilies()
         {
             lock (_activeFamiliesLock) { return _activeFamilies.ToList(); }
+        }
+
+        #endregion
+
+        #region units of one family (MBA-1129)
+
+        /*  MBA-1129: two loggers of one model on one station ("FLUKE,2625A_0021337" and "FLUKE,2625A_0021357").
+            The settings are per family, so both units used to scan one channel list at one rate. A family keeps
+            that single block while only one of its units is live - exactly as before. Once a message targets one
+            unit and another unit of the family is live, every live unit of the family gets its own copy of the
+            block ("split"), frozen at what it is running, and the message changes only its unit's copy. The
+            family block stays the template for a unit identified later. Copies are never saved to the file. */
+
+        /// <summary>The device SNs live per family. Guarded by <see cref="_activeFamiliesLock"/>.</summary>
+        private static readonly Dictionary<string, HashSet<string>> _activeUnits =
+            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Called by a BL that keeps a setup per unit, as it starts and on every re-initialisation, with the SN it
+        /// drives. Registers the family too. Idempotent.
+        /// </summary>
+        public static void RegisterActiveUnit(string familyName, string deviceSn)
+        {
+            if (string.IsNullOrWhiteSpace(familyName)) return;
+            var family = familyName.Trim();
+            lock (_activeFamiliesLock)
+            {
+                _activeFamilies.Add(family);
+                if (string.IsNullOrWhiteSpace(deviceSn)) return;
+                if (!_activeUnits.TryGetValue(family, out var units))
+                {
+                    units = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    _activeUnits[family] = units;
+                }
+                units.Add(deviceSn.Trim());
+            }
+        }
+
+        /// <summary>The SNs of the family's live units, in a stable order; empty for a family no unit registered.</summary>
+        public static List<string> UnitsOf(string familyName)
+        {
+            if (string.IsNullOrWhiteSpace(familyName)) return new List<string>();
+            lock (_activeFamiliesLock)
+            {
+                return _activeUnits.TryGetValue(familyName.Trim(), out var units)
+                    ? units.OrderBy(sn => sn, StringComparer.OrdinalIgnoreCase).ToList()
+                    : new List<string>();
+            }
+        }
+
+        /// <summary>The family of the live unit whose serial is <paramref name="serial"/> and that unit's SN, or false.</summary>
+        public static bool TryFindUnitBySerial(string serial, out string familyName, out string deviceSn)
+        {
+            familyName = null;
+            deviceSn = null;
+            if (DeviceUnitSn.NormalizeSerial(serial) == null) return false;
+            lock (_activeFamiliesLock)
+            {
+                foreach (var family in _activeUnits.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    var sn = family.Value.Where(u => DeviceUnitSn.SameSerial(DeviceUnitSn.SerialOf(u), serial))
+                                         .OrderBy(u => u, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                    if (sn == null) continue;
+                    familyName = family.Key;
+                    deviceSn = sn;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [JsonIgnore]
+        private readonly ConcurrentDictionary<string, HardwareBL_DeviceType> _unitConfigs =
+            new ConcurrentDictionary<string, HardwareBL_DeviceType>(StringComparer.OrdinalIgnoreCase);
+
+        private static string UnitKey(string familyName, string deviceSn) => familyName.Trim() + "|" + deviceSn.Trim();
+
+        /// <summary>
+        /// Raised once for each unit copy, after it is made, on the thread that made it: (family, SN, copy). A BL
+        /// listening to its family block's <see cref="HardwareBL_DeviceType.ChannelMastersChanged"/> moves to its copy.
+        /// </summary>
+        public event Action<string, string, HardwareBL_DeviceType> UnitConfigCreated;
+
+        /// <summary>The family's own block ("Hydra2" → <see cref="Hydra2type"/>), or null for an unknown family.</summary>
+        public HardwareBL_DeviceType FamilyBlock(string familyName)
+        {
+            if (string.IsNullOrWhiteSpace(familyName)) return null;
+            var name = familyName.Trim();
+            return Families().FirstOrDefault(f => string.Equals(f.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
+        }
+
+        /// <summary>
+        /// The setup a unit runs: its own copy once its family was split, else the family block. A BL reads it once
+        /// per scan or method, so one scan never mixes two objects.
+        /// </summary>
+        public HardwareBL_DeviceType ConfigFor(string familyName, string deviceSn)
+        {
+            if (!string.IsNullOrWhiteSpace(familyName) && !string.IsNullOrWhiteSpace(deviceSn)
+                && _unitConfigs.TryGetValue(UnitKey(familyName, deviceSn), out var unit))
+                return unit;
+            return FamilyBlock(familyName);
+        }
+
+        /// <summary>Whether the unit runs its own copy of the family's setup.</summary>
+        public bool HasUnitConfig(string familyName, string deviceSn)
+        {
+            return !string.IsNullOrWhiteSpace(familyName) && !string.IsNullOrWhiteSpace(deviceSn)
+                   && _unitConfigs.ContainsKey(UnitKey(familyName, deviceSn));
+        }
+
+        /// <summary>
+        /// The unit's own copy, made from the family block when it has none yet (the block's current values: what
+        /// the unit is running). Null for an unknown family or a blank SN.
+        /// </summary>
+        public HardwareBL_DeviceType EnsureUnitConfig(string familyName, string deviceSn)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(deviceSn)) return null;
+            var key = UnitKey(familyName, deviceSn);
+            if (_unitConfigs.TryGetValue(key, out var existing)) return existing;
+
+            var family = FamilyBlock(familyName);
+            if (family == null) return null;
+
+            HardwareBL_DeviceType made = null;
+            HardwareBL_DeviceType copy;
+            lock (WebConfigGate)
+            {
+                copy = _unitConfigs.GetOrAdd(key, _ => made = family.CopyForUnit());
+            }
+            if (made != null && ReferenceEquals(made, copy))
+                UnitConfigCreated?.Invoke(familyName.Trim(), deviceSn.Trim(), copy);
+            return copy;
+        }
+
+        /// <summary>Gives every live unit of the family its own copy, frozen at what it runs now.</summary>
+        private void SplitFamily(string familyName)
+        {
+            foreach (var sn in UnitsOf(familyName))
+                EnsureUnitConfig(familyName, sn);
         }
 
         #endregion
