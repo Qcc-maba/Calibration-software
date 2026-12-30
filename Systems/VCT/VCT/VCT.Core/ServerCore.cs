@@ -319,6 +319,8 @@ namespace Maba.VCT.Core
         /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
         internal int RequestStopScanning(string loggerId, string loggerSerial)
         {
+            // MBA-1129: a Start noted before the logger was identified no longer stands
+            Device.StartsBeforeIdentification.Forget(loggerId, loggerSerial);
             var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
             if (family == null)
             {
@@ -356,18 +358,32 @@ namespace Maba.VCT.Core
         internal int RequestResumeScanning(string loggerId, string loggerSerial)
         {
             var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
-            if (family == null) return 0;
 
             var resumed = 0;
-            DeviceHost_Slim.MyReadLock(list =>
+            var reached = 0;
+            if (family != null)
             {
-                foreach (var dev in list.Values)
+                DeviceHost_Slim.MyReadLock(list =>
                 {
-                    if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
-                    if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
-                        resumed++;
-                }
-            });
+                    foreach (var dev in list.Values)
+                    {
+                        if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
+                        reached++;
+                        if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
+                            resumed++;
+                    }
+                });
+            }
+
+            /*  MBA-1129 (bench, 2026-12-30): no identified device took the Start - on a station that waits for the first
+                Start before it identifies, the first Confirm's Start always comes before its unit. Noted, so the unit's
+                first init does not keep it stopped for a session that ended with it stopped. */
+            if (reached == 0 && !string.IsNullOrWhiteSpace(loggerId))
+            {
+                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial);
+                Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device yet; noted for when it is identified", loggerId);
+                return 0;
+            }
 
             if (resumed > 0)
                 Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}' ({1}): {2} stopped device(s) set up again at the next tick", loggerId, family, resumed);

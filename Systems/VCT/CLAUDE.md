@@ -401,6 +401,11 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   discovery read (model and serial from that reply, `idn`), and network loggers dialled from the database
   (`loggerId` = the MABA id of their `DB 31-83` tunnel). On a station with configured tunnels
   identification waits for the first Start, and the dialog must still see the unit at the first Confirm.
+- **A Start before identification** (bench, 2026-12-30). That first Confirm's Start reaches no device, so it
+  resumed nothing, and the unit's first init then kept it stopped when the open session ended with it stopped
+  (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no identified device is now noted
+  (`StartsBeforeIdentification`, by serial and MABA id); the first init takes it, scans, and journals
+  `ScanStarted`. A later Stop for the logger cancels the note.
 
 ## VCT runtime: discovery, the device tick, and identification
 

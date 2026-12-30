@@ -34,6 +34,7 @@ namespace Maba.VCT.Core.Tests
         public void Cleanup()
         {
             HardwareBL_Settings._settings = null;
+            StartsBeforeIdentification.Clear();
             try { Directory.Delete(_root, true); } catch { }
         }
 
@@ -449,6 +450,76 @@ namespace Maba.VCT.Core.Tests
                 Assert.IsFalse(stopped, "the session matches the logger, which is scanning");
                 Assert.IsFalse(host.ResumeJournaledStop(), "asked at the first init only: a later init leaves it running");
                 Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        /// <summary>
+        /// MBA-1129 (bench, 2026-12-30): a session that ended with 21-337 stopped, and VCT restarted on a station that
+        /// waits for the first Start before it identifies. The Start of the operator's Confirm reached no device.
+        /// </summary>
+        private string SessionThatEndedStopped()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                ConnectedHydra(journal, out var host, out _);
+                Init(new PrivateObject(host.BL));
+                journal.BindLogger(host.SN, "Hydra2", "21-337");
+                host.RequestStopScanning("stop scan from web app");
+                return journal.SessionId;
+            }
+        }
+
+        [TestMethod]
+        public void AStartBeforeTheLoggerWasIdentified_ResumesTheScanTheSessionStopped()
+        {
+            var id = SessionThatEndedStopped();
+            StartsBeforeIdentification.Add("21-337", null);
+
+            using (var journal = new SessionJournal(_root))
+            {
+                Assert.AreEqual(id, journal.OpenLatest());
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsFalse(host.ResumeJournaledStop(), "the operator's Start is newer than the session's stop");
+                Assert.IsFalse(host.ScanStopped);
+                Assert.AreEqual("confirmed again before the logger was identified",
+                    (string)Events(journal, "ScanStarted").Last()["data"]["reason"]);
+                Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
+                Assert.IsFalse(stopped, "the session says it scans");
+                Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-337"), "taken once");
+            }
+        }
+
+        [TestMethod]
+        public void AStopAfterThatStart_KeepsTheLoggerStopped()
+        {
+            SessionThatEndedStopped();
+            StartsBeforeIdentification.Add("21-337", null);
+            StartsBeforeIdentification.Forget("21-337", null);
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsTrue(host.ResumeJournaledStop());
+                Assert.IsTrue(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AStartForAnotherLogger_DoesNotResumeThisOne()
+        {
+            SessionThatEndedStopped();
+            StartsBeforeIdentification.Add("21-357", "0021357");
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsTrue(host.ResumeJournaledStop());
+                Assert.IsTrue(host.ScanStopped);
             }
         }
 

@@ -1096,6 +1096,7 @@ namespace Maba.VCT.Core.Device
             // held until the session reopens (JournalScanStartedIfMarkedStopped), so the reopened session
             // does not stop it later.
             _journaledStopChecked = true;
+            string mabaId = null;
             var stopped = JournalGuarded(journal =>
             {
                 if (journal.SessionId == null)
@@ -1103,9 +1104,22 @@ namespace Maba.VCT.Core.Device
                     _journaledStopDeferred = true;
                     return false;
                 }
-                return journal.TryGetLoggerState(SN, out var s, out _) && s;
+                if (!(journal.TryGetLoggerState(SN, out var s, out _) && s)) return false;
+                journal.TryGetLoggerSetup(SN, out mabaId, out _, out _);
+                return true;
             }, false);
             if (!stopped) return false;
+
+            /*  MBA-1129 (bench, 2026-12-30): the operator confirmed this logger before the unit was identified - its Start
+                reached no device and was noted. It is newer than the session's stop, so the unit scans; ScanStarted is
+                journaled, so the session no longer says it is stopped. */
+            var startedFor = StartsBeforeIdentification.Take(SN, mabaId);
+            if (startedFor != null)
+            {
+                Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped, but logger '{1}' was confirmed again before it was identified; scanning", SN, startedFor);
+                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = "confirmed again before the logger was identified" });
+                return false;
+            }
 
             _scanStopped = true;
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, "stopped by the operator before VCT restarted");
