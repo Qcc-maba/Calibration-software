@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /* QUOTED_IDENTIFIER / ANSI_NULLS ON, whatever client deploys this (sqlcmd defaults QUOTED_IDENTIFIER
    to OFF): the filtered unique index on dbo.CalibrationCycleMarkers needs them, and so does every
    procedure that writes the table, which keeps the settings it was created with. */
@@ -67,13 +68,13 @@ BEGIN
         BEGIN TRANSACTION;
 
         UPDATE dbo.CalibrationCycleMarkers
-        SET IsDeleted = 1, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND CalibrationCycleStartDate = @NewStartDate
           AND IsDeleted = 0;
 
         UPDATE dbo.CalibrationCycleMarkers
-        SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND CalibrationCycleStartDate = @OriginalStartDate
           AND IsDeleted = 0;

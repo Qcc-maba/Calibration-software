@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ResetStaffPasswordWithToken                                                       MBA-1130
     ---------------------------------------------------------------------------------------------
@@ -100,7 +101,7 @@ BEGIN
 
     UPDATE dbo.Users
     SET [Password]     = @NewPassword,
-        UpdatedDate    = GETDATE(),
+        UpdatedDate    = SYSUTCDATETIME(),
         UpdateUserID   = @UserId
     WHERE ID = @UserId;
 

@@ -57,12 +57,12 @@ BEGIN
         HighestDecimalPlaces       TINYINT        NULL,
         AllowMinOutOfRange         BIT            NULL,
         AllowMaxOutOfRange         BIT            NULL,
-        CalibrationDate            DATETIME2      NULL,
-        NextCalibration            DATETIME2      NULL,
+        CalibrationDate            DATE           NULL,   /* MBA-1020: a calendar day (was DATETIME2) */
+        NextCalibration            DATE           NULL,
         LegacyMabaID               NVARCHAR(50)   NULL,
         LegacyMeasurementDevicesId INT            NULL,
         CreateDate                 DATETIME2(3)   NOT NULL
-            CONSTRAINT DF_MeasurementDeviceRanges_CreateDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_MeasurementDeviceRanges_CreateDate DEFAULT (SYSUTCDATETIME()),
         UpdateDate                 DATETIME2(3)   NULL,
         UpdateUserID               INT            NULL,
         IsDeleted                  BIT            NOT NULL

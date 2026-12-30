@@ -88,7 +88,7 @@ SELECT N'3 live cycle written again keeps its id and settings',
 DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @UserEmail ORDER BY ID);
 DECLARE @OtherUserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE ID <> @UserId ORDER BY ID);
 UPDATE dbo.CalibrationCycles
-SET CreatedDate = DATEADD(DAY, -1, GETDATE()), CreatedUserID = COALESCE(@OtherUserId, CreatedUserID)
+SET CreatedDate = DATEADD(DAY, -1, SYSUTCDATETIME()), CreatedUserID = COALESCE(@OtherUserId, CreatedUserID)
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 EXEC dbo.DeleteCalibrationCycle @LoggedInUserEmail = @UserEmail, @OrderDetailsItemId = @Line,
      @CalibrationCycleStartDate = @T1;
@@ -102,7 +102,7 @@ SELECT N'4 revived row takes the new id, no old settings',
        CASE WHEN @Got = @U2 AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles WHERE OrderDetailsItemId = @Line
                                          AND CalibrationCycleStartDate = @T1 AND IsDeleted = 0 AND CycleUid = @U2
                                          AND ToleranceValue IS NULL AND SecondaryTestedValue IS NULL
-                                         AND CreatedDate >= DATEADD(MINUTE, -1, GETDATE())
+                                         AND CreatedDate >= DATEADD(MINUTE, -1, SYSUTCDATETIME())
                                          AND CreatedUserID = @UserId)
             THEN N'PASS' ELSE N'FAIL' END,
        CONCAT(N'returned ', @Got, IIF(@OtherUserId IS NULL, N' (one user only: the creator check is weaker)', N''));

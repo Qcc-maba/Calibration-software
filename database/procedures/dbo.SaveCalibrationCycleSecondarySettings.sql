@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SaveCalibrationCycleSecondarySettings                                              MBA-800
     ---------------------------------------------------------------------------------------------
@@ -196,7 +197,7 @@ BEGIN
             SecondaryIsDisplayEnabled      = @SecondaryIsDisplayEnabled,
             SecondaryIsTargetValueEnabled  = @SecondaryIsTargetValueEnabled,
             SecondaryCalculationResolution = @SecondaryCalculationResolution,
-            UpdatedDate                    = GETDATE(),
+            UpdatedDate                    = SYSUTCDATETIME(),
             UpdateUserID                   = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND CalibrationCycleStartDate = @CalibrationCycleStartDate

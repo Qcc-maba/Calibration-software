@@ -9,7 +9,7 @@
     - Malformed input is refused with 51000.
     - A device's report is linked to the loggers whose samples carry one of its sensors inside its
       cycles: one range per logger, answered with the scans and channel rows the server holds in it.
-      The range is the cycle's window in UTC (Israel time, whatever the server's zone), so scans copied
+      The range is the cycle's window, stored in UTC since MBA-1020, so scans copied
       after the Send fall inside it, and a logger whose scans arrive after the Send is linked then. Another
       sensor's logger is not linked; with no cycle left the device's set is cleared.
 
@@ -38,7 +38,8 @@ DECLARE @Line INT = (SELECT TOP (1) cc.OrderDetailsItemId FROM dbo.CalibrationCy
 DECLARE @SensorDevice INT, @SensorMaba NVARCHAR(50);
 SELECT TOP (1) @SensorDevice = ID, @SensorMaba = MabaID FROM dbo.MeasurementDevices
 WHERE IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(MabaID)), N'') IS NOT NULL ORDER BY ID;
-DECLARE @T1 DATETIME2(0) = '2099-01-01T09:59:00', @T1End DATETIME2(0) = '2099-01-01T10:00:45';
+/* MBA-1020: cycles are stored in UTC; the station's 09:59-10:00:45 (Israel, UTC+2 in January) */
+DECLARE @T1 DATETIME2(0) = '2099-01-01T07:59:00', @T1End DATETIME2(0) = '2099-01-01T08:00:45';
 DECLARE @Returned TABLE (CycleUid UNIQUEIDENTIFIER);
 DECLARE @U UNIQUEIDENTIFIER = NEWID();
 DECLARE @Error NVARCHAR(400);
@@ -115,7 +116,7 @@ EXEC dbo.AddCalibrationCycle @UserEmail = @Email, @OrderDetailsItemId = @Line,
      @UnitId = NULL, @TestedValue = NULL, @SpecificationReferenceIds = NULL, @CycleUid = @U;
 INSERT INTO dbo.MeasurmentPointsToCalibrationCycles (OrderDetailsItemId, CalibrationCycleStartDate, SensorMeasurementDeviceId,
     MeasurmentPointName, MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, CreateDate)
-VALUES (@Line, @T1, @SensorDevice, N'MBA-1012 samples test', 0, 0, 11, GETDATE());
+VALUES (@Line, @T1, @SensorDevice, N'MBA-1012 samples test', 0, 0, 11, SYSUTCDATETIME());
 /* another logger in the same minutes, carrying another sensor: not this device's */
 DECLARE @OtherSensor NVARCHAR(MAX) = REPLACE(N'[{"session":"T-2","seq":5,"logger":"@O","time":"2099-01-01T10:00:10","utc":"2099-01-01T08:00:10Z",
   "channels":[{"ch":1,"sensor":"NOT-THIS-DEVICE","raw":21.0}]}]', N'@O', @Other);
@@ -129,10 +130,9 @@ INSERT @Out SELECT N'7 dry run: one range answered, nothing saved', N'1 | WouldS
 DELETE #G;
 INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
      @MbaReportNumber = N'9999999\1', @Apply = 1;
-/* the range is the cycle's window in UTC, in the stations' zone (Israel: UTC+2 in January) */
-DECLARE @Zone SYSNAME = N'Israel Standard Time';
-DECLARE @FromUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1 AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
-DECLARE @ToUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(CAST(@T1End AS DATETIME2(3)) AT TIME ZONE @Zone AT TIME ZONE 'UTC' AS DATETIME2(3)), 121);
+/* the range is the cycle's own window: cycles are stored in UTC since MBA-1020 */
+DECLARE @FromUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(@T1 AS DATETIME2(3)), 121);
+DECLARE @ToUtc VARCHAR(23) = CONVERT(VARCHAR(23), CAST(@T1End AS DATETIME2(3)), 121);
 INSERT @Out SELECT N'7 linked: the sensor''s logger, over the cycle''s window',
     CONCAT(@Logger, N' | ', @FromUtc, N' - ', @ToUtc, N' | saved 1'),
     (SELECT CONCAT(g.LoggerKey, N' | ', CONVERT(VARCHAR(23), g.FromUtc, 121), N' - ', CONVERT(VARCHAR(23), g.ToUtc, 121), N' | saved ',
@@ -217,7 +217,8 @@ INSERT INTO #G EXEC dbo.LinkCalibrationReportSamples @LoggedInUserEmail = @Email
 INSERT @Out SELECT N'7f a device with no cycle: frozen as [] | [], nothing linked', N'[] | [] | 0',
     (SELECT CONCAT(Windows, N' | ', Sensors, N' | ', (SELECT COUNT(*) FROM #G)) FROM dbo.CalibrationReportSampleLinks WHERE OrderDetailsItemId = -1012);
 
-/* 9. a station window in UTC: the repeated hour (Israel, 25 Oct 2026 01:00-02:00) is covered at both edges */
+/* 9. a station window in UTC: the repeated hour (Israel, 25 Oct 2026 01:00-02:00) is covered at both edges.
+      MBA-1020: nothing calls dbo.fnStationWindowUtc any more (cycles are UTC); kept while the function is. */
 INSERT @Out SELECT N'9 a window that ends in the repeated hour ends on its second pass', N'2026-10-24 22:00:00.000 - 2026-10-24 23:30:00.000',
     (SELECT CONCAT(CONVERT(VARCHAR(23), FromUtc, 121), N' - ', CONVERT(VARCHAR(23), ToUtc, 121))
      FROM dbo.fnStationWindowUtc('2026-10-25T01:00:00', '2026-10-25T01:30:00'));

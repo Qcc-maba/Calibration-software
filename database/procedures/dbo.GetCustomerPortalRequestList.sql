@@ -73,8 +73,8 @@ BEGIN
         ,COALESCE(r.DeviceCount, itm.ItemCount)            AS deviceCount
         ,itm.SerialNumbers                                 AS serialNumbers
         ,r.SubmittedByEmail                                AS submittedByEmail
-        ,CONVERT(VARCHAR(10), r.CreatedDate, 104)          AS createdDate
-        ,CONVERT(VARCHAR(10), r.ResolvedDate, 104)         AS resolvedDate
+        ,CONVERT(VARCHAR(10), dbo.fnUtcToIsrael(r.CreatedDate), 104)  AS createdDate   /* MBA-1020: UTC moments, shown as the Israel day */
+        ,CONVERT(VARCHAR(10), dbo.fnUtcToIsrael(r.ResolvedDate), 104) AS resolvedDate
         ,r.ResolutionNotes                                 AS resolutionNotes
         ,mine.CustomerName                                 AS customerName
     FROM dbo.GetPortalCustomerIds(@LoggedInUserEmail) AS mine

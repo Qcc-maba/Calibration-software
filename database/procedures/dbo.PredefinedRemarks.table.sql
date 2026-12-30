@@ -39,7 +39,7 @@ BEGIN
         IsActive            BIT               NOT NULL
             CONSTRAINT DF_PredefinedRemarks_IsActive DEFAULT (1),
         CreatedDate         DATETIME2(0)      NOT NULL
-            CONSTRAINT DF_PredefinedRemarks_CreatedDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_PredefinedRemarks_CreatedDate DEFAULT (SYSUTCDATETIME()),
         CreatedByUserId     INT               NULL,
         UpdatedDate         DATETIME2(0)      NULL,
         UpdateUserID        INT               NULL,

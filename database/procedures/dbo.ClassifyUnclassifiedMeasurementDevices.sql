@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ClassifyUnclassifiedMeasurementDevices                                         MBA-902
     ---------------------------------------------------------------------------------------------
@@ -58,7 +59,7 @@ BEGIN
     BEGIN
         UPDATE md
         SET MainClassId = a.NewMainClassId,
-            UpdateDate  = GETDATE()
+            UpdateDate  = SYSUTCDATETIME()
         FROM dbo.MeasurementDevices AS md
         INNER JOIN #Apply AS a ON a.MeasurementDeviceId = md.ID
         WHERE md.MainClassId IS NULL;

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
+import { israelToday, israelYear } from "@shared/dates";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -134,8 +135,8 @@ export default function ExpensesPage() {
     setShipSyncResult(null);
     try {
       const fromDate = `${selectedYear}-01-01`;
-      const toDate = selectedYear === new Date().getFullYear()
-        ? new Date().toISOString().slice(0, 10)
+      const toDate = selectedYear === israelYear()   // MBA-1020: Israel's year and day
+        ? israelToday()
         : `${selectedYear}-12-31`;
       const resp = await fetch('/api/ship/sync-live', {
         method: 'POST',

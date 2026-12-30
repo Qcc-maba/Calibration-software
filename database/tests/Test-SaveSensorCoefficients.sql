@@ -330,7 +330,7 @@ SET @Err = NULL;
 BEGIN TRY
     BEGIN TRANSACTION;
     INSERT dbo.ConversionParameters (MeasurementDevicesId, RTP, A4, B4, A7, B7, C7, CreatedDate, IsDeleted)
-    VALUES (@D1, 0, 0, 0, 0, 0, 0, GETDATE(), 0);
+    VALUES (@D1, 0, 0, 0, 0, 0, 0, SYSUTCDATETIME(), 0);
     ROLLBACK TRANSACTION;
 END TRY
 BEGIN CATCH
@@ -345,7 +345,7 @@ SET @Err = NULL;
 BEGIN TRY
     BEGIN TRANSACTION;
     INSERT dbo.ConversionParameters (RTP, A4, B4, A7, B7, C7, CreatedDate, IsDeleted)
-    VALUES (@R1, @A41, @B41, @A71, @B71, @C71, GETDATE(), 0);
+    VALUES (@R1, @A41, @B41, @A71, @B71, @C71, SYSUTCDATETIME(), 0);
     ROLLBACK TRANSACTION;
 END TRY
 BEGIN CATCH

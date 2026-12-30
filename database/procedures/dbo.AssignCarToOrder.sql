@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.AssignCarToOrder
 -- Jira:        MBA-160 "Create SP to save the car placement"
@@ -190,7 +191,7 @@ BEGIN TRY
 			AssignQuater1 = @part1db,
 			AssignQuater2 = @part2db,
 			AssignQuater3 = @part3db,
-			UpdatedDate = GETDATE(),
+			UpdatedDate = SYSUTCDATETIME(),
 			UpdateUserID = @LoggedInUserId
 		WHERE CarId = @CarID AND OrderWorkPlanId = @OrderWorkPlanId
 				AND AssignDate = @Date AND IsDeleted = 0
@@ -227,7 +228,7 @@ BEGIN TRY
 		/* A device now on this car-day needs no order-level row any more: drop its other no-car rows. */
 		UPDATE md
 		SET IsDeleted = 1,
-			UpdatedDate = GETDATE(),
+			UpdatedDate = SYSUTCDATETIME(),
 			UpdateUserID = @LoggedInUserId
 		FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
 		WHERE md.OrderWorkPlanId = @OrderWorkPlanId AND md.CarId IS NULL AND md.IsDeleted = 0
@@ -276,7 +277,7 @@ BEGIN TRY
 		/* A calibrator now on this car-day needs no order-level row any more: drop the other no-car rows. */
 		UPDATE cal
 		SET IsDeleted = 1,
-			UpdatedDate = GETDATE(),
+			UpdatedDate = SYSUTCDATETIME(),
 			UpdateUserID = @LoggedInUserId
 		FROM [dbo].[CalibratorsToWorkPlan] as cal
 		WHERE cal.OrderWorkPlanId = @OrderWorkPlanId AND cal.CarId IS NULL AND cal.IsDeleted = 0

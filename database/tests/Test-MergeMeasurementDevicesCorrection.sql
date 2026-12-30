@@ -47,7 +47,7 @@ BEGIN TRAN;
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
-SELECT 0, 50, N'x * (0.002)  + 0.1', GETDATE(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
+SELECT 0, 50, N'x * (0.002)  + 0.1', SYSUTCDATETIME(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', @Src1, 0.1
 FROM dbo.Measurements AS m WHERE m.ID = @DegC;
 
@@ -58,14 +58,14 @@ DELETE stg.stg_MeasurementDevicesCorrections;
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
-SELECT 50, 100, N'x * (-0.001)  + 0.25', GETDATE(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
+SELECT 50, 100, N'x * (-0.001)  + 0.25', SYSUTCDATETIME(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', @Src2, 0.2
 FROM dbo.Measurements AS m WHERE m.ID = @DegC;
 /* and the first again, as a full resend would bring it */
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
-SELECT 0, 50, N'x * (0.002)  + 0.1', GETDATE(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
+SELECT 0, 50, N'x * (0.002)  + 0.1', SYSUTCDATETIME(), @SrcVer, @Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', @Src1, 0.1
 FROM dbo.Measurements AS m WHERE m.ID = @DegC;
 
@@ -99,7 +99,7 @@ DECLARE @RhId INT = (SELECT TOP (1) ID FROM dbo.Measurements WHERE LTRIM(RTRIM(N
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
-SELECT v.A, v.B, N'x * (0.002)  + 0.1', GETDATE(), v.Ver, @Maba, m.NoteEn, m.NoteHe,
+SELECT v.A, v.B, N'x * (0.002)  + 0.1', SYSUTCDATETIME(), v.Ver, @Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', v.Src, 0.1
 FROM (VALUES (0, 50, @SrcVer + 1, -950003, @DegC), (0, 50, @SrcVer + 1, -950004, @DegC),
              (-20, 10, @SrcVer + 2, -950005, @RhId)) AS v (A, B, Ver, Src, Qty)

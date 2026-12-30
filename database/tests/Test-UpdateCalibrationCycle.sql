@@ -190,7 +190,7 @@ BEGIN TRY
                                    AND CalibrationCycleName = N'MBA-1011 renamed' AND TestedValue = 25.5
                                    AND SpecificationReferenceIds = N'7' AND CalibrationCycleNameStatusId IS NULL
                                    AND ToleranceValue = 51 AND UpdateUserID = @UserId
-                                   AND UpdatedDate >= DATEADD(MINUTE, -1, GETDATE()))
+                                   AND UpdatedDate >= DATEADD(MINUTE, -1, SYSUTCDATETIME()))
                      AND (SELECT COUNT(*) FROM #R) = 1
                      AND (SELECT COUNT(*) FROM dbo.CalibrationCycles
                           WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate >= '2099-01-01') = 1, 1, 0),
@@ -223,7 +223,7 @@ BEGIN TRY
                                    AND CycleUid = @Uid AND CalibrationCycleStatusId = @OtherStatusId AND UnitId = @OtherUnitId AND CalibrationCycleEndDate = '2099-02-01T11:30:00'
                                    AND CalibrationCycleName = N'MBA-1011 moved' AND TestedValue = 30
                                    AND SpecificationReferenceIds = N'1,2' AND CalibrationCycleNameStatusId = @StatusId
-                                   AND UpdateUserID = @UserId AND UpdatedDate >= DATEADD(MINUTE, -1, GETDATE()))
+                                   AND UpdateUserID = @UserId AND UpdatedDate >= DATEADD(MINUTE, -1, SYSUTCDATETIME()))
                      AND EXISTS (SELECT 1 FROM dbo.CalibrationCycles
                                  WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1 AND IsDeleted = 1
                                    AND CycleUid <> @Uid AND UpdateUserID = @UserId), 1, 0),

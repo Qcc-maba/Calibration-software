@@ -24,7 +24,7 @@ CREATE OR ALTER PROCEDURE [dbo].[GetCustomerUpcommingCalibrationInfo]
 @LoggedInUserEmail NVARCHAR(100)
 AS
 
-DECLARE @CurrentDate DATETIME2(0) = CAST(GETDATE() AS DATE)
+DECLARE @CurrentDate DATE = dbo.fnIsraelToday()  /* MBA-1020: Israel's today; AssigmentDate is a calendar date */
 
 SELECT TOP 1 WITH TIES
  u.FirstName

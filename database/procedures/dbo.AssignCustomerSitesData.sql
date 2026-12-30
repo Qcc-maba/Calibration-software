@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignCustomerSitesData                                                         MBA-627
     ---------------------------------------------------------------------------------------------
@@ -130,7 +131,7 @@ BEGIN
         BEGIN TRAN;
             UPDATE cs
             SET  cs.IsDeleted    = 1
-                ,cs.UpdatedDate  = GETDATE()
+                ,cs.UpdatedDate  = SYSUTCDATETIME()
                 ,cs.UpdateUserID = NULL
             OUTPUT inserted.CustomerSiteId INTO @Written (CustomerSiteId)
             FROM dbo.CustomerSites AS cs
@@ -166,7 +167,7 @@ BEGIN
                 ,cs.CustomerSiteAddressENG     = IIF(@CustomerSiteAddressENG     IS NULL, cs.CustomerSiteAddressENG,     @AddressEng)
                 ,cs.CustomerSiteStateENG       = IIF(@CustomerSiteStateENG       IS NULL, cs.CustomerSiteStateENG,       @StateEng)
                 ,cs.CustomerSiteDescriptionENG = IIF(@CustomerSiteDescriptionENG IS NULL, cs.CustomerSiteDescriptionENG, @DescriptionEng)
-                ,cs.UpdatedDate                = GETDATE()
+                ,cs.UpdatedDate                = SYSUTCDATETIME()
                 ,cs.UpdateUserID               = NULL
             OUTPUT inserted.CustomerSiteId INTO @Written (CustomerSiteId)
             FROM dbo.CustomerSites AS cs
@@ -192,7 +193,7 @@ BEGIN
                  CustomerSiteAddressENG, CustomerSiteStateENG, CustomerSiteDescriptionENG)
             OUTPUT inserted.CustomerSiteId INTO @Written (CustomerSiteId)
             SELECT @PrimaryCustomerId, @Address, @State, @Zip, @Phone,
-                   @Description, NULL /* code: Priority's, see header */, GETDATE(), NULL, 0, c.SourceId,
+                   @Description, NULL /* code: Priority's, see header */, SYSUTCDATETIME(), NULL, 0, c.SourceId,
                    @AddressEng, @StateEng, @DescriptionEng
             FROM dbo.Customers AS c
             WHERE c.CustomerId = @PrimaryCustomerId;

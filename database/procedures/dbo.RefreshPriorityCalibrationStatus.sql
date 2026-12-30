@@ -40,6 +40,9 @@
     MBA-1074: each step also carries its conclusion (MBA_STATUSNAME -> Conclusion), so the portal and
     calibration history can show the result of a MABA 2000 calibration (dbo.fnCalibrationConclusion).
     Rows fetched before that change get it on the next full refresh.
+
+    MBA-918: an applied run ends with dbo.ApplyReceivedDeviceStatus @Apply = 1, which sets received
+    devices to AwaitingCalibration. Deploy that procedure first.
 */
 /*
     QUOTED_IDENTIFIER / ANSI_NULLS must be ON: set explicitly so the object does not depend on the client that deploys it (sqlcmd defaults
@@ -61,7 +64,8 @@ BEGIN
     IF @BatchSize NOT BETWEEN 1 AND 800
         THROW 51000, '@BatchSize must be between 1 and 800 (OPENQUERY text is limited to 8,000 characters).', 1;
 
-    DECLARE @Epoch DATETIME2(0) = '1988-01-01';   /* Priority stores dates as minutes since this */
+    /* MBA-1020: Priority's minutes-since-1988 are local time; dbo.fnPriorityMinutesToUtc and
+   dbo.fnUtcToPriorityMinutes convert them. StatusDate and LoadedAt are stored in UTC. */
 
     /* ------------------------------------------------------------------------------------
        1. The code list. 23 rows; row 0 is Priority's empty placeholder.
@@ -131,7 +135,7 @@ BEGIN
        Doc range so Priority filters it; rows of Docs we do not hold are dropped in step 4.
        ------------------------------------------------------------------------------------ */
     DECLARE @Watermark INT =
-        (SELECT DATEDIFF(MINUTE, @Epoch, MAX(LoadedAt)) - 60 FROM dbo.PriorityCalibrationStatusLog);
+        (SELECT dbo.fnUtcToPriorityMinutes(MAX(LoadedAt)) - 60 FROM dbo.PriorityCalibrationStatusLog);
 
     IF @FullRefresh = 0 AND @Watermark IS NOT NULL AND @MinDoc IS NOT NULL
     BEGIN
@@ -204,8 +208,8 @@ BEGIN
 
     INSERT INTO #Shaped (Doc, Kline, StatusCode, StatusDate, LoadedAt, StatusByUserName, UpdateReportNumber, Conclusion)
     SELECT d.Doc, d.Kline, d.StatusCode,
-           CASE WHEN d.CDATE > 0 THEN DATEADD(MINUTE, d.CDATE, @Epoch) END,
-           CASE WHEN d.UDATE > 0 THEN DATEADD(MINUTE, d.UDATE, @Epoch) END,
+           CASE WHEN d.CDATE > 0 THEN dbo.fnPriorityMinutesToUtc(d.CDATE) END,
+           CASE WHEN d.UDATE > 0 THEN dbo.fnPriorityMinutesToUtc(d.UDATE) END,
            NULLIF(LTRIM(RTRIM(d.StatusByUserName)), N''),
            NULLIF(LTRIM(RTRIM(d.UpdateReportNumber)), N''),
            NULLIF(LTRIM(RTRIM(d.Conclusion)), '')
@@ -332,6 +336,11 @@ BEGIN
 
     SELECT LoggedDocs = COUNT(DISTINCT Doc), LoggedRows = COUNT(*), NewestLoadedAt = MAX(LoadedAt)
     FROM dbo.PriorityCalibrationStatusLog;
+
+    /* MBA-918: received devices -> AwaitingCalibration, and back to no status once MABA 2000 takes
+       them. Here rather than as a job step so the hourly job needs no change; it reads the steps
+       just written above. */
+    EXEC dbo.ApplyReceivedDeviceStatus @Apply = 1;
 END
 GO
 

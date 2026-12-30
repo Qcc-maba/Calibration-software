@@ -44,7 +44,7 @@ BEGIN
         CalibrationCycleStatusId      INT            NULL,
         CreatedUserID                 INT            NOT NULL,
         CreatedDate                   DATETIME2(0)   NOT NULL
-            CONSTRAINT DF_CalibrationCycles_CreatedDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_CalibrationCycles_CreatedDate DEFAULT (SYSUTCDATETIME()),
         UpdatedDate                   DATETIME2(0)   NULL,
         IsDeleted                     BIT            NOT NULL
             CONSTRAINT DF_CalibrationCycles_IsDeleted DEFAULT (0),

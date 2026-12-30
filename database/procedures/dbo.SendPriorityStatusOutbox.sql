@@ -48,7 +48,8 @@
         DOC            Priority's calibration   STATCODE       the code
         USERLOGIN      the user's first + last name, Hebrew, at most 20 characters (Priority's own
         AUTHNAME       user names are spelled that way on the workstations); '' / ' ' without a user
-        CDATE / UDATE  EventAt, in Priority's minutes since 1988-01-01 (local time, like the lab's)
+        CDATE / UDATE  EventAt (stored in UTC, MBA-1020) as Priority's minutes since 1988-01-01 in local
+                   time, like the lab's
         FDATE 0, LSTATCODE ''                      as the workstations leave them
         MBA_STATUSNAME the calibration conclusion (outbox Conclusion: 99 / 37 / 38 / 39 / 40 / 45, MBA-1074) on GR, UG and the
                        H1 / H2 after them, '' otherwise. Priority checks it is a customer number;
@@ -112,7 +113,6 @@ BEGIN
         EXEC dbo.GetPriorityLinkedServer @QuotedName = @Link OUTPUT;   /* throws 51020 / 51021 */
 
         DECLARE @Computer VARCHAR(50) = 'CalibratorApp-' + DB_NAME(),
-                @Epoch    DATETIME2(0) = '1988-01-01',
                 @Sql      NVARCHAR(MAX), @Remote NVARCHAR(MAX), @List NVARCHAR(MAX);
 
         /* ====================================================================================
@@ -255,11 +255,12 @@ BEGIN
                        COALESCE(NULLIF(LTRIM(RTRIM(o.MbaReportNumber)), N''), NULLIF(LTRIM(RTRIM(i.MbaReportNumber)), N'')) AS MbaNum,
                        o.UpdateReportNumber AS UpdNum,
                        LEFT(LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))), 20) AS UserName,
-                       DATEDIFF(MINUTE, @Epoch, o.EventAt) AS CDate,
+                       /* MBA-1020: EventAt is UTC; Priority gets local minutes. NextCalibrationDate is a day. */
+                       dbo.fnUtcToPriorityMinutes(o.EventAt) AS CDate,
                        CASE o.StatusCode
-                           WHEN 'AC' THEN DATEDIFF(MINUTE, @Epoch, o.EventAt) + 732 * 1440
-                           WHEN 'GR' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
-                           WHEN 'CD' THEN ISNULL(DATEDIFF(MINUTE, @Epoch, CAST(i.NextCalibrationDate AS DATETIME2(0))), 0)
+                           WHEN 'AC' THEN dbo.fnUtcToPriorityMinutes(o.EventAt) + 732 * 1440
+                           WHEN 'GR' THEN ISNULL(dbo.fnDateToPriorityMinutes(CAST(i.NextCalibrationDate AS DATE)), 0)
+                           WHEN 'CD' THEN ISNULL(dbo.fnDateToPriorityMinutes(CAST(i.NextCalibrationDate AS DATE)), 0)
                            ELSE 0
                        END AS NextCal,
                        ISNULL(o.Conclusion, '') AS Conclusion

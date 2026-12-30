@@ -28,7 +28,7 @@ BEGIN
         MeasurmentPointCoordY                DECIMAL(10,4)     NOT NULL,
         ChannelNumber                        INT               NOT NULL,
         CreateDate                           DATETIME2(0)      NOT NULL
-            CONSTRAINT DF_MeasurmentPointsToCalibrationCycles_CreateDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_MeasurmentPointsToCalibrationCycles_CreateDate DEFAULT (SYSUTCDATETIME()),
         UpdatedDate                          DATETIME2(0)      NULL,
         UpdateUserID                         INT               NULL,
         IsDeleted                            BIT               NOT NULL
@@ -46,6 +46,10 @@ BEGIN
         PairId                               UNIQUEIDENTIFIER  NULL,
         ValueRole                            TINYINT           NULL
             CONSTRAINT CK_MeasurmentPointsToCalibrationCycles_ValueRole CHECK (ValueRole IN (1, 2)),
+        /* MBA-1132: added on an existing table by
+           database/schema/dbo.MeasurmentPointsToCalibrationCycles.MinMaxValue.sql */
+        MinValue                             DECIMAL(18,6)     NULL,
+        MaxValue                             DECIMAL(18,6)     NULL,
 
         CONSTRAINT PK_MeasurmentPointsToCalibrationCycles PRIMARY KEY CLUSTERED
             (OrderDetailsItemId, CalibrationCycleStartDate, SensorMeasurementDeviceId, ChannelNumber,

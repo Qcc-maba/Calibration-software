@@ -62,11 +62,11 @@ DECLARE @Bad INT, @Total INT;
 BEGIN TRAN;
 
 INSERT dbo.MeasurementDevices (MabaID, MainClassId, Connection, IsDeleted, DisplayToCoordinator, CreateDate)
-VALUES (N'ZZ-1019S', 2, NULL,   0, 1, GETDATE()),
-       (N'ZZ-1019M', 7, NULL,   0, 1, GETDATE()),
-       (N'ZZ-1019L', 7, NULL,   0, 1, GETDATE()),
-       (N'ZZ-1019C', 7, N'USB', 0, 1, GETDATE()),
-       (N'ZZ-1019X', 7, NULL,   0, 1, GETDATE());
+VALUES (N'ZZ-1019S', 2, NULL,   0, 1, SYSUTCDATETIME()),
+       (N'ZZ-1019M', 7, NULL,   0, 1, SYSUTCDATETIME()),
+       (N'ZZ-1019L', 7, NULL,   0, 1, SYSUTCDATETIME()),
+       (N'ZZ-1019C', 7, N'USB', 0, 1, SYSUTCDATETIME()),
+       (N'ZZ-1019X', 7, NULL,   0, 1, SYSUTCDATETIME());
 
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId, IsDeleted)
 SELECT md.ID, @DegC, -30, 60, @UnitC, IIF(md.MabaID = N'ZZ-1019X', 1, 0)

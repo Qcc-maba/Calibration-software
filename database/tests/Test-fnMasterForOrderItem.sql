@@ -83,14 +83,14 @@ INSERT @Items (Label, Serial, Cust) VALUES
 BEGIN TRANSACTION;
 
 INSERT dbo.OrderWorkPlans (CustomerId, OrderNumber, WorkPlanOpenDate, CreatedDate, IsCancelled)
-VALUES (@QCC, N'TEST-MBA-816-QCC', GETDATE(), GETDATE(), 0);
+VALUES (@QCC, N'TEST-MBA-816-QCC', SYSUTCDATETIME(), SYSUTCDATETIME(), 0);
 SET @WpQ = SCOPE_IDENTITY();
 INSERT dbo.OrderWorkPlans (CustomerId, OrderNumber, WorkPlanOpenDate, CreatedDate, IsCancelled)
-VALUES (@OtherCust, N'TEST-MBA-816-OTHER', GETDATE(), GETDATE(), 0);
+VALUES (@OtherCust, N'TEST-MBA-816-OTHER', SYSUTCDATETIME(), SYSUTCDATETIME(), 0);
 SET @WpO = SCOPE_IDENTITY();
-INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpQ, GETDATE(), 0, 0);
+INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpQ, SYSUTCDATETIME(), 0, 0);
 SET @OdQ = SCOPE_IDENTITY();
-INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpO, GETDATE(), 0, 0);
+INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpO, SYSUTCDATETIME(), 0, 0);
 SET @OdO = SCOPE_IDENTITY();
 
 DECLARE @L NVARCHAR(20), @S NVARCHAR(100), @Cu NVARCHAR(5);
@@ -99,7 +99,7 @@ OPEN f; FETCH f INTO @L, @S, @Cu;
 WHILE @@FETCH_STATUS = 0
 BEGIN
     INSERT dbo.OrderDetailsItems (OrderDetailId, SerialNumber, CreatedDate, IsDeleted, IsCancelled, IsManuallyAdded)
-    VALUES (CASE WHEN @Cu = N'QCC' THEN @OdQ ELSE @OdO END, @S, GETDATE(), 0, 0, 0);
+    VALUES (CASE WHEN @Cu = N'QCC' THEN @OdQ ELSE @OdO END, @S, SYSUTCDATETIME(), 0, 0, 0);
     UPDATE @Items SET ItemId = SCOPE_IDENTITY() WHERE Label = @L;
     FETCH f INTO @L, @S, @Cu;
 END;
@@ -221,12 +221,12 @@ IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
 /* the same refusal from the ranges procedure needs the fixture again */
 BEGIN TRANSACTION;
 INSERT dbo.OrderWorkPlans (CustomerId, OrderNumber, WorkPlanOpenDate, CreatedDate, IsCancelled)
-VALUES (@QCC, N'TEST-MBA-816-QCC', GETDATE(), GETDATE(), 0);
+VALUES (@QCC, N'TEST-MBA-816-QCC', SYSUTCDATETIME(), SYSUTCDATETIME(), 0);
 SET @WpQ = SCOPE_IDENTITY();
-INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpQ, GETDATE(), 0, 0);
+INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpQ, SYSUTCDATETIME(), 0, 0);
 SET @OdQ = SCOPE_IDENTITY();
 INSERT dbo.OrderDetailsItems (OrderDetailId, SerialNumber, CreatedDate, IsDeleted, IsCancelled, IsManuallyAdded)
-VALUES (@OdQ, N'1-#001', GETDATE(), 0, 0, 0);
+VALUES (@OdQ, N'1-#001', SYSUTCDATETIME(), 0, 0, 0);
 SET @Id = SCOPE_IDENTITY();
 
 SET @Err = NULL;
@@ -255,12 +255,12 @@ WHILE @@FETCH_STATUS = 0
 BEGIN
     BEGIN TRANSACTION;
     INSERT dbo.OrderWorkPlans (CustomerId, OrderNumber, WorkPlanOpenDate, CreatedDate, IsCancelled)
-    VALUES (@OtherCust, N'TEST-MBA-816-OTHER', GETDATE(), GETDATE(), 0);
+    VALUES (@OtherCust, N'TEST-MBA-816-OTHER', SYSUTCDATETIME(), SYSUTCDATETIME(), 0);
     SET @WpO = SCOPE_IDENTITY();
-    INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpO, GETDATE(), 0, 0);
+    INSERT dbo.OrderDetails (OrderWorkPlanId, CreatedDate, IsDeleted, IsCancelled) VALUES (@WpO, SYSUTCDATETIME(), 0, 0);
     SET @OdO = SCOPE_IDENTITY();
     INSERT dbo.OrderDetailsItems (OrderDetailId, SerialNumber, CreatedDate, IsDeleted, IsCancelled, IsManuallyAdded)
-    VALUES (@OdO, @OtherCode + N'-' + @M1, GETDATE(), 0, 0, 0);
+    VALUES (@OdO, @OtherCode + N'-' + @M1, SYSUTCDATETIME(), 0, 0, 0);
     SET @Id = SCOPE_IDENTITY();
 
     SET @Err = NULL;

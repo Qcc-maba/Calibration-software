@@ -3,10 +3,9 @@
     database, in UTC, deleted cycles included.                             Writes and rolls back.
 
     - A new cycle is returned with its id, not deleted, changed just now (UTC, with a Z).
-    - The server's local time is converted to UTC with daylight saving (on STAGE and PROD, Israel:
-      winter UTC+2, summer UTC+3). Steps 2-7 expect Israel and are skipped on a server in another
-      zone (a local Docker copy runs on UTC); steps 1 and 8 hold everywhere. A stamp in the hour
-      that repeats when daylight saving ends reads as the later pass.
+    - MBA-1020: the stamps are stored in UTC, so a stored stamp is returned as it is, with a Z, in
+      winter, in summer and in the hour that repeats when the clocks go back; no zone is guessed and
+      every step holds on any server.
     - The latest change wins, whichever row holds it: the cycle, its markers, its remarks or its
       measurement points (live or soft-deleted); rows of another cycle on the line do not count.
     - A deleted cycle is returned with IsDeleted = 1 and its id.
@@ -47,7 +46,7 @@ BEGIN
     RETURN;
 END
 
-DECLARE @IsIsrael BIT = CASE WHEN CURRENT_TIMEZONE_ID() = N'Israel Standard Time' THEN 1 ELSE 0 END;
+/* MBA-1020: no zone check any more - the stamps are UTC on every server */
 
 BEGIN TRANSACTION;
 
@@ -67,41 +66,41 @@ SET @Skew = ABS(DATEDIFF(SECOND, SYSUTCDATETIME(), CAST(REPLACE(@Got, 'Z', '') A
 INSERT @Out SELECT N'1 a new cycle: not deleted, changed now, UTC with a Z', N'0 | Z | <= 10 s',
     CONCAT(@Deleted, N' | ', RIGHT(@Got, 1), N' | ', CASE WHEN @Skew <= 10 THEN N'<= 10 s' ELSE CONCAT(@Skew, N' s') END), NULL;
 
-/* 2. Israel time to UTC, winter and summer */
+/* 2. a stored UTC stamp comes back as it is, winter and summer */
 UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-01-15T12:00:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'2 winter: Israel 12:00 is 10:00 UTC', '2026-01-15T10:00:00Z',
+INSERT @Out SELECT N'2 winter: 12:00 UTC is returned as 12:00Z', '2026-01-15T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 UPDATE dbo.CalibrationCycles SET UpdatedDate = '2026-07-01T12:00:00'
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'2 summer: Israel 12:00 is 09:00 UTC (UpdatedDate after CreatedDate)', '2026-07-01T09:00:00Z',
+INSERT @Out SELECT N'2 summer: 12:00 UTC is returned as 12:00Z (UpdatedDate after CreatedDate)', '2026-07-01T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* 3. A later marker change counts: saved now, then dated */
 INSERT #S EXEC dbo.SaveCalibrationCycleMarkers @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Line,
     @CalibrationCycleStartDate = @T1,
-    @Markers = N'[{"Type":"General","Time1":"2099-01-01T10:05:00"}]', @Apply = 1;
+    @Markers = N'[{"Type":"General","Time1":"2099-01-01T10:05:00Z"}]', @Apply = 1;
 UPDATE dbo.CalibrationCycleMarkers SET CreatedDate = '2026-08-01T12:00:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'3 a later marker change counts', '2026-08-01T09:00:00Z',
+INSERT @Out SELECT N'3 a later marker change counts', '2026-08-01T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* a soft-deleted marker's UpdatedDate counts too */
 UPDATE dbo.CalibrationCycleMarkers SET IsDeleted = 1, UpdatedDate = '2026-08-02T12:00:00'
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'3 a soft-deleted marker counts', '2026-08-02T09:00:00Z',
+INSERT @Out SELECT N'3 a soft-deleted marker counts', '2026-08-02T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* 4. A later remark counts */
 INSERT INTO dbo.CalibrationRemarks (OrderDetailsItemId, Scope, CalibrationCycleStartDate, DisplayOrder, TextHEB, CreatedDate)
 VALUES (@Line, N'Cycle', @T1, 1, N'MBA-1012 test', '2026-09-01T12:00:00');
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'4 a later remark counts', '2026-09-01T09:00:00Z',
+INSERT @Out SELECT N'4 a later remark counts', '2026-09-01T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* 5. A later measurement point counts (its column is CreateDate) */
@@ -109,21 +108,21 @@ INSERT INTO dbo.MeasurmentPointsToCalibrationCycles (OrderDetailsItemId, Calibra
     MeasurmentPointName, MeasurmentPointCoordX, MeasurmentPointCoordY, ChannelNumber, CreateDate)
 VALUES (@Line, @T1, @Sensor, N'MBA-1012 test', 0, 0, 1, '2026-10-01T12:00:00');
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'5 a later measurement point counts (UTC+3 until late October)', '2026-10-01T09:00:00Z',
+INSERT @Out SELECT N'5 a later measurement point counts (its column is CreateDate)', '2026-10-01T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* 6. Another cycle's rows do not count: the second cycle, dated back, keeps its own date */
 UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-02-01T12:00:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'6 another cycle''s rows do not count', '2026-02-01T10:00:00Z',
+INSERT @Out SELECT N'6 another cycle''s rows do not count', '2026-02-01T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
-/* 7. The hour that repeats when daylight saving ends reads as its second pass (UTC+2), the later one */
+/* 7. A stamp inside the hour that repeats in Israel is just a UTC instant: nothing to guess */
 UPDATE dbo.CalibrationCycles SET CreatedDate = '2026-10-25T01:30:00', UpdatedDate = NULL
 WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T2;
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
-INSERT @Out SELECT N'7 repeated hour (25 Oct 2026 01:30): the second pass, 23:30 UTC', '2026-10-24T23:30:00Z',
+INSERT @Out SELECT N'7 a UTC stamp at 01:30 on 25 Oct 2026 is returned as it is', '2026-10-25T01:30:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U2), NULL;
 
 /* 8. A deleted cycle is returned, with its id, deleted */
@@ -137,7 +136,5 @@ INSERT @Out SELECT N'8 one row per cycle', N'1', CAST((SELECT COUNT(*) FROM #C W
 
 ROLLBACK TRANSACTION;
 
-UPDATE @Out SET Result = CASE WHEN Expected = Actual THEN N'PASS'
-                              WHEN @IsIsrael = 0 AND LEFT(Test, 1) IN (N'2', N'3', N'4', N'5', N'6', N'7') THEN N'SKIP'
-                              ELSE N'FAIL' END;
+UPDATE @Out SET Result = CASE WHEN Expected = Actual THEN N'PASS' ELSE N'FAIL' END;
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

@@ -53,7 +53,7 @@ BEGIN
         IsDeleted                 BIT               NOT NULL
             CONSTRAINT DF_CalibrationRemarks_IsDeleted DEFAULT (0),
         CreatedDate               DATETIME2(0)      NOT NULL
-            CONSTRAINT DF_CalibrationRemarks_CreatedDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_CalibrationRemarks_CreatedDate DEFAULT (SYSUTCDATETIME()),
         CreatedByUserId           INT               NULL,
         UpdatedDate               DATETIME2(0)      NULL,
         UpdateUserID              INT               NULL,

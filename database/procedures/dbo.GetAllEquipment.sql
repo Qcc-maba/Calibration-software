@@ -51,7 +51,7 @@ CREATE OR ALTER PROCEDURE [dbo].[GetAllEquipment]
 @IncludeAssigned BIT = 0
 AS
 
-IF @CheckDate IS NULL SET @CheckDate = GETDATE()
+IF @CheckDate IS NULL SET @CheckDate = dbo.fnIsraelToday()  /* MBA-1020: the lab's day, not the server's */
 IF @IncludeAssigned IS NULL SET @IncludeAssigned = 0
 
 SELECT c.[ID]

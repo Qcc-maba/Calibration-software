@@ -158,6 +158,9 @@ WHERE COALESCE(mdc.MeasurementDevicesId,0) <> COALESCE(md.ID,0)
     equation evaluated there.
 
     The old table above MUST keep being written: the SSIS package reads it as its watermark.
+    MBA-1020: for the same reason its CreatedDate stays kyulan's DateAdded in kyulan's local time -
+    it is the package's watermark, compared with kyulan values, not a moment of ours. Every other
+    stamp here is UTC; DeviceCorrectionSets.CreatedDate gets DateAdded converted to UTC.
     Query Store on PROD (2026-12-02, 310 hourly runs) shows the package's own statement
         SELECT @CreatedDate = COALESCE((SELECT MAX(CreatedDate) FROM [dbo].[MeasurementDevicesCorrections]),'1900-01-01')
     and it sends only MABA 2000 rows newer than that. Dropping or emptying the table would make it
@@ -219,7 +222,7 @@ BEGIN
            CASE WHEN g.SrcVer > ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) - 1
                 THEN g.SrcVer
                 ELSE ISNULL(t.Top1, 0) + ROW_NUMBER() OVER (PARTITION BY g.Dev ORDER BY g.SrcVer, g.Qty) END,
-           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, ISNULL(g.DateAdded, GETDATE()), 0
+           N'MABA2000', g.SrcVer, g.MainCategoryId, 0, ISNULL(dbo.fnIsraelToUtc(g.DateAdded), SYSUTCDATETIME()), 0  /* MBA-1020: kyulan's local DateAdded as a UTC moment */
     FROM (SELECT Dev, Qty, SrcVer, MainCategoryId = MAX(MainCategoryId), DateAdded = MIN(DateAdded)
           FROM #NewRng GROUP BY Dev, Qty, SrcVer) as g
     OUTER APPLY (SELECT Top1 = MAX(s.CorVersion) FROM [dbo].[DeviceCorrectionSets] as s WITH (UPDLOCK, HOLDLOCK)

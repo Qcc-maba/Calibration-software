@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /* QUOTED_IDENTIFIER / ANSI_NULLS ON, whatever client deploys this (sqlcmd defaults QUOTED_IDENTIFIER
    to OFF): the filtered unique index on dbo.CalibrationCycleMarkers needs them, and so does every
    procedure that writes the table (through dbo.MoveCalibrationCycleMarkers here). */
@@ -116,7 +117,7 @@ BEGIN
             TestedValue = @TestedValue,
             SpecificationReferenceIds = @SpecificationReferenceIds,
             CalibrationCycleNameStatusId = @CalibrationCycleNameStatusId,
-            UpdatedDate = GETDATE(),
+            UpdatedDate = SYSUTCDATETIME(),
             UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId AND CalibrationCycleStartDate = @OriginalStartDate
           AND IsDeleted = 0;
@@ -176,7 +177,7 @@ BEGIN
                 target.SecondaryCalculationResolution = source.SecondaryCalculationResolution,
                 target.CycleUid = @CycleUid,
                 target.IsDeleted = 0,
-                target.UpdatedDate = GETDATE(),
+                target.UpdatedDate = SYSUTCDATETIME(),
                 target.UpdateUserID = @UserId
             FROM dbo.CalibrationCycles AS target
             JOIN dbo.CalibrationCycles AS source
@@ -204,7 +205,7 @@ BEGIN
                  CycleUid)
             SELECT OrderDetailsItemId, @CalibrationCycleStartDate, @CalibrationCycleEndDate, @CalibrationCycleStatusId,
                    @CalibrationCycleName, @UnitId, @TestedValue, @SpecificationReferenceIds, @CalibrationCycleNameStatusId,
-                   CreatedUserID, CreatedDate, GETDATE(), @UserId,
+                   CreatedUserID, CreatedDate, SYSUTCDATETIME(), @UserId,
                    ToleranceValue, ToleranceStart, ToleranceEnd, Resolution, Uncertainty, StabilityThreshold,
                    UniformityThreshold, DisplayValue, DisplayResolution, IsDisplayEnabled, IsTargetValueEnabled,
                    ControllerTypeStatusId, ControllerManufacturer, ControllerModel, CalculationResolution,
@@ -221,13 +222,13 @@ BEGIN
         END
 
         UPDATE dbo.MeasurmentPointsToCalibrationCycles
-        SET CalibrationCycleStartDate = @CalibrationCycleStartDate, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET CalibrationCycleStartDate = @CalibrationCycleStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId AND CalibrationCycleStartDate = @OriginalStartDate
           AND IsDeleted = 0;
         SET @MovedPoints = @@ROWCOUNT;
 
         UPDATE dbo.CalibrationCycles
-        SET IsDeleted = 1, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId AND CalibrationCycleStartDate = @OriginalStartDate
           AND IsDeleted = 0;
 

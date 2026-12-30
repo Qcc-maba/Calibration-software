@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.RemoveCarAssignment
 -- Jira:        MABA-567 (Eduard Kudlaiev, 21/01/2026): cancel the car, calibrator and
@@ -96,7 +97,7 @@ BEGIN
 			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
 				CarId = IIF(p.Keep = 1, NULL, ca.CarId),
 				AssigmentDate = IIF(p.Keep = 1, NULL, ca.AssigmentDate),
-			    UpdatedDate = GETDATE(),
+			    UpdatedDate = SYSUTCDATETIME(),
 				UpdateUserID = @LoggedInUserId
 			OUTPUT inserted.CalibratorId INTO @Removed(CalibratorId)
 			FROM [dbo].[CalibratorsToWorkPlan] as ca
@@ -104,7 +105,7 @@ BEGIN
 
 			UPDATE [dbo].[CarsToOrder]
 			SET IsDeleted = 1,
-				UpdatedDate = GETDATE(),
+				UpdatedDate = SYSUTCDATETIME(),
 				UpdateUserID = @LoggedInUserId
 			WHERE OrderWorkPlanId = @OrderWorkPlanId AND CarId = @CarId AND AssignDate = @AssigmentDate
 				AND IsDeleted = 0
@@ -126,7 +127,7 @@ BEGIN
 			SET IsDeleted = IIF(p.Keep = 1, 0, 1),
 				CarId = IIF(p.Keep = 1, NULL, md.CarId),
 				AssigmentDate = IIF(p.Keep = 1, NULL, md.AssigmentDate),
-				UpdatedDate = GETDATE(),
+				UpdatedDate = SYSUTCDATETIME(),
 				UpdateUserID = @LoggedInUserId
 			FROM [dbo].[MeasurementDevicesToOrderHeaders] as md
 			JOIN @Plan as p ON p.Id = md.MeasurementDevicesToOrderHeadersId
@@ -143,7 +144,7 @@ BEGIN
 					r.CalibratorId
 					,@OrderWorkPlanId
 					,@NotificationText
-					,GETDATE()
+					,SYSUTCDATETIME()
 					,@LoggedInUserId
 					,0
 					,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG='CancelOrderNotification')

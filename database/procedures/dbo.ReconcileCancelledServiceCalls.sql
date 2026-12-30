@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ReconcileCancelledServiceCalls                                                 MBA-1073
     ---------------------------------------------------------------------------------------------
@@ -171,7 +172,16 @@ BEGIN
               header. */
            CASE WHEN ISNULL(i.UpdateUserID, 0) <> 0
                   OR i.MainCalibratorId IS NOT NULL OR i.SecondCalibratorId IS NOT NULL
-                  OR i.CalibrationStatusId IS NOT NULL OR i.CalibrationReportStatusId IS NOT NULL
+                  /* MBA-918: AwaitingCalibration with no history row is the hourly
+                     dbo.ApplyReceivedDeviceStatus, not a person (a person's has a history row,
+                     counted below) */
+                  OR (i.CalibrationStatusId IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM dbo.Statuses AS st
+                                      JOIN dbo.StatusesCategories AS sc ON sc.StatusCategoryId = st.StatusCategoryId
+                                      WHERE st.StatusId = i.CalibrationStatusId
+                                        AND st.StatusDescriptionENG = 'AwaitingCalibration'
+                                        AND sc.StatusDescriptionENG = 'CalibrationStatuses'))
+                  OR i.CalibrationReportStatusId IS NOT NULL
                   OR i.ActualCalibrationDate IS NOT NULL
                   OR ISNULL(i.IsChecked, 0) = 1 OR ISNULL(i.IsManuallyAdded, 0) = 1
                   OR EXISTS (SELECT 1 FROM dbo.ClientAccessoryOrderDetailsItems x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId AND ISNULL(x.UpdateUserID, 0) <> 0)
@@ -324,7 +334,7 @@ BEGIN
         SET Doc             = st.NewDoc,
             DOC_N           = COALESCE(st.NewDocN, i.DOC_N),
             MbaReportNumber = COALESCE(st.Mba, st.NewMba, i.MbaReportNumber),
-            UpdatedDate     = GETDATE()
+            UpdatedDate     = SYSUTCDATETIME()
         FROM dbo.OrderDetailsItems AS i
         INNER JOIN #Stale AS st ON st.OrderDetailId = i.OrderDetailId AND st.OrderDetailsItemId = i.OrderDetailsItemId
         WHERE st.Action = 'Repoint' AND i.Doc = st.Doc AND i.IsDeleted = 0;
@@ -333,7 +343,7 @@ BEGIN
         UPDATE i
         SET IsCancelled = 1,
             IsDeleted   = 1,
-            UpdatedDate = GETDATE()
+            UpdatedDate = SYSUTCDATETIME()
         FROM dbo.OrderDetailsItems AS i
         INNER JOIN #Stale AS st ON st.OrderDetailId = i.OrderDetailId AND st.OrderDetailsItemId = i.OrderDetailsItemId
         WHERE st.Action IN ('Retire-Imported', 'Retire-NoReplacement') AND i.Doc = st.Doc AND i.IsDeleted = 0;

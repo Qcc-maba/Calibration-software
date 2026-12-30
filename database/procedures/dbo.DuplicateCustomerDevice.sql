@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.DuplicateCustomerDevice                                                         MBA-903
     ---------------------------------------------------------------------------------------------
@@ -121,7 +122,7 @@ BEGIN
          src.CalibrationIntervalMonths, src.ReportLanguage, src.IsThirdPartyCalibration,
          src.BatteriesReplacement, src.CalibrationMethod, src.SpecificationReferenceId,
          src.MeasurementsSpecificationId, src.PrimaryMeasurmentUnitId, src.SecondaryMeasurmentUnitId,
-         src.GuardBand, GETDATE(), 0
+         src.GuardBand, SYSUTCDATETIME(), 0
     FROM dbo.CustomerDevices AS src
     CROSS JOIN #Serials AS s
     WHERE src.CustomerDeviceID = @CustomerDeviceId;

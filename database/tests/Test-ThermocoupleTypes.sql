@@ -161,7 +161,7 @@ INSERT @Out SELECT N'4 save', N'an unsupported type (N) is refused and nothing i
 SET @Err = NULL;
 BEGIN TRY
     BEGIN TRANSACTION;
-    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = GETDATE()
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = SYSUTCDATETIME()
     WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
     INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'K', @VisualCheck = N'MBA-1038 test';
@@ -181,7 +181,7 @@ INSERT @Out SELECT N'4 save', N'signed report: changing K to J is refused', N're
 SET @Err = NULL;
 BEGIN TRY
     BEGIN TRANSACTION;
-    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = GETDATE()
+    UPDATE dbo.OrderDetailsItems SET ThermocoupleType = 'K', RemarksLockedDate = SYSUTCDATETIME()
     WHERE OrderDetailId = @OdId AND OrderDetailsItemId = @ItemId;
     INSERT @Ret EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @OdId,
          @OrderDetailsItemId = @ItemId, @ThermocoupleType = N'';

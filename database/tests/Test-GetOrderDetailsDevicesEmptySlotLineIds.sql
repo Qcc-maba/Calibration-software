@@ -29,7 +29,7 @@
             such line of its own): every device still comes back (the slot recursion used to stop at one)
     Every row must also carry its own line's categories (they came from r, which a slot after a line's
     devices, or on all but one item-less line, did not have). The ActualCalibrationDate half of that check
-    cannot fail today (the procedure returns GETDATE() on every row); it only guards a revert to r's value.
+    cannot fail today (the procedure returns dbo.fnIsraelToday() on every row); it only guards a revert to r's value.
     Refuses to run on CalibratorProd.
 */
 SET NOCOUNT ON;
@@ -135,7 +135,7 @@ BEGIN
     got AS (
         SELECT f.OrderDetailId, COUNT(*) AS Rows, SUM(f.Bad) AS BadValues, SUM(f.NoLineCols) AS RowsWithoutLineCols
         FROM (SELECT o.OrderDetailId,
-                     -- every slot carries its line's categories. ActualCalibrationDate is GETDATE() on every
+                     -- every slot carries its line's categories. ActualCalibrationDate is dbo.fnIsraelToday() on every
                      -- row, so that half only guards a revert to r.[ActualCalibrationDate].
                      NoLineCols = CASE WHEN o.ActualCalibrationDate IS NOT NULL
                                         AND EXISTS (SELECT o.OrdersMainCategoryId, o.OrdersSecondaryCategoryId

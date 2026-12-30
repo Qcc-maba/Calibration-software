@@ -126,7 +126,7 @@ BEGIN TRY
 
     /* What dbo.AssignCalibratorsToOrder writes: the start date, no car. */
     INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId, CreatedDate, IsDeleted)
-    VALUES (@Wp, @Cal, @D0, NULL, NULL, GETDATE(), 0);
+    VALUES (@Wp, @Cal, @D0, NULL, NULL, SYSUTCDATETIME(), 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, CreatedByUserId, AssigmentDate, CarId)
     VALUES (@Wp, @Device, 0, @D0, NULL);
 
@@ -207,7 +207,7 @@ BEGIN TRY
 
     /* 11. two no-car rows of one calibrator: one is taken onto the car-day, the other dropped */
     INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId, CreatedDate, IsDeleted)
-    VALUES (@Wp, @Cal, @D0, NULL, NULL, GETDATE(), 0), (@Wp, @Cal, @D2, NULL, NULL, GETDATE(), 0);
+    VALUES (@Wp, @Cal, @D0, NULL, NULL, SYSUTCDATETIME(), 0), (@Wp, @Cal, @D2, NULL, NULL, SYSUTCDATETIME(), 0);
     EXEC dbo.AssignCarToOrder @CarID = @CarB, @OrderNumber = @Order, @Date = @D2, @QuartersOfDay = N'2,3', @LoggedInUserEmail = @Email;
     SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0 AND CalibratorId = @Cal AND CarId = @CarB AND AssigmentDate = @D2;
     DECLARE @NoCarLeft INT = (SELECT COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0 AND CalibratorId = @Cal AND CarId IS NULL);
@@ -219,9 +219,9 @@ BEGIN TRY
     UPDATE dbo.CarsToOrder SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp2 AND IsDeleted = 0;
     UPDATE dbo.CalibratorsToWorkPlan SET IsDeleted = 1 WHERE OrderWorkPlanId = @Wp2 AND IsDeleted = 0;
     INSERT dbo.CarsToOrder (CarId, OrderWorkPlanId, AssignDate, AssignQuater0, CreatedDate, IsDeleted)
-    VALUES (@CarC, @Wp2, @D3, 1, GETDATE(), 0);
+    VALUES (@CarC, @Wp2, @D3, 1, SYSUTCDATETIME(), 0);
     INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId, CreatedDate, IsDeleted)
-    VALUES (@Wp2, @Cal, @D3, NULL, @CarC, GETDATE(), 0), (@Wp, @Cal, @D0, NULL, NULL, GETDATE(), 0);
+    VALUES (@Wp2, @Cal, @D3, NULL, @CarC, SYSUTCDATETIME(), 0), (@Wp, @Cal, @D0, NULL, NULL, SYSUTCDATETIME(), 0);
     EXEC dbo.AssignCarToOrder @CarID = @CarB, @OrderNumber = @Order, @Date = @D3, @QuartersOfDay = N'1', @LoggedInUserEmail = @Email;
     SELECT @N = COUNT(*) FROM dbo.CalibratorsToWorkPlan WHERE OrderWorkPlanId = @Wp AND IsDeleted = 0 AND CalibratorId = @Cal AND AssigmentDate = @D3;
     DELETE #WP;

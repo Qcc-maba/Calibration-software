@@ -1,0 +1,14 @@
+# Files that Check-TimeZoneUsage.ps1 does not flag (MBA-1020).
+# One line per file: <file name>  <reason and ticket>. Keep it short; every entry is a known exception.
+
+dbo.fnPriorityMinutesToUtc.sql   the Priority epoch lives here (MBA-1020)
+dbo.fnPriorityMinutesToDate.sql  the Priority epoch lives here (MBA-1020)
+dbo.fnUtcToPriorityMinutes.sql   the Priority epoch lives here (MBA-1020)
+dbo.fnDateToPriorityMinutes.sql   the Priority epoch lives here (MBA-1020)
+dbo.GetCustomerInvoicesFromPriority.sql  invoice date is a day, formatted inside the remote query on Priority (no zone involved; our helpers do not exist there) (MBA-1020)
+dbo.OrderDetails.DropSpecialCare.sql     one-off, already applied: backup table name and BackedUpAt only (MBA-940)
+dbo.OrderDetailsItems.DropControllerType.sql  one-off, already applied: backup table name and BackedUpAt only (MBA-940)
+DF_UtcDefaults.sql               searches for the old defaults by their text (MBA-1020)
+00_step0_investigation.sql       read-only investigation from the etl audit, never installed (MBA-1020)
+01_fix_MergeOrdersData.sql       historical fix, superseded by procedures/stg.MergeOrdersData.sql (MBA-1020)
+03_etl_logging_framework.sql     etl logging framework, retired with the etl schema (MBA-1001, MBA-1020)

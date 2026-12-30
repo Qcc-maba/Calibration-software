@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /* QUOTED_IDENTIFIER / ANSI_NULLS ON, whatever client deploys this (sqlcmd defaults QUOTED_IDENTIFIER
    to OFF): the filtered unique index on dbo.CalibrationCycleMarkers needs them, and so does every
    procedure that writes the table, which keeps the settings it was created with. */
@@ -43,7 +44,7 @@ BEGIN
     -- Soft delete the cycle
     UPDATE [dbo].[CalibrationCycles]
     SET IsDeleted = 1,
-        UpdatedDate = GETDATE(),
+        UpdatedDate = SYSUTCDATETIME(),
         UpdateUserID = @LoggedInUserId
     WHERE OrderDetailsItemId = @OrderDetailsItemId
       AND CalibrationCycleStartDate = @CalibrationCycleStartDate
@@ -52,7 +53,7 @@ BEGIN
     -- Soft delete associated points
     UPDATE [dbo].[MeasurmentPointsToCalibrationCycles]
     SET IsDeleted = 1,
-        UpdatedDate = GETDATE(),
+        UpdatedDate = SYSUTCDATETIME(),
         UpdateUserID = @LoggedInUserId
     WHERE OrderDetailsItemId = @OrderDetailsItemId
       AND CalibrationCycleStartDate = @CalibrationCycleStartDate
@@ -61,7 +62,7 @@ BEGIN
     -- Soft delete its remarks (MBA-848)
     UPDATE [dbo].[CalibrationRemarks]
     SET IsDeleted = 1,
-        UpdatedDate = GETDATE(),
+        UpdatedDate = SYSUTCDATETIME(),
         UpdateUserID = @LoggedInUserId
     WHERE OrderDetailsItemId = @OrderDetailsItemId
       AND Scope = N'Cycle'
@@ -71,7 +72,7 @@ BEGIN
     -- Soft delete its markers (MBA-983), for the same reason as the remarks
     UPDATE [dbo].[CalibrationCycleMarkers]
     SET IsDeleted = 1,
-        UpdatedDate = GETDATE(),
+        UpdatedDate = SYSUTCDATETIME(),
         UpdateUserID = @LoggedInUserId
     WHERE OrderDetailsItemId = @OrderDetailsItemId
       AND CalibrationCycleStartDate = @CalibrationCycleStartDate

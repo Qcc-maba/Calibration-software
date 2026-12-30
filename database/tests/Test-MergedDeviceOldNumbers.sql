@@ -77,13 +77,13 @@ BEGIN TRAN;
 
 INSERT dbo.MeasurementDevices (MabaID, MeasurementId, WorkRangeMin, WorkRangeMax, WorkRangeUnitId, CalibrationDate,
                                NextCalibration, IsDeleted, DisplayToCoordinator, CreateDate)
-VALUES (N'ZZ-1019', @DegC, -30, 60, @UnitC, '2026-03-01', '2027-03-31', 0, 1, GETDATE());
+VALUES (N'ZZ-1019', @DegC, -30, 60, @UnitC, '2026-03-01', '2027-03-31', 0, 1, SYSUTCDATETIME());
 SET @Dev = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate, RemoveDate)
-VALUES (N'ZZ-1019-2', @Rh, 1, 1, GETDATE(), GETDATE());
+VALUES (N'ZZ-1019-2', @Rh, 1, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
 SET @Old = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate)
-VALUES (N'ZZ-1019-OTHER', 0, 1, GETDATE());
+VALUES (N'ZZ-1019-OTHER', 0, 1, SYSUTCDATETIME());
 SET @Other = SCOPE_IDENTITY();
 
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId,
@@ -92,30 +92,30 @@ VALUES (@Dev, @DegC, -30, 60, @UnitC, '2026-03-01', '2027-03-31', N'ZZ-1019-1', 
        (@Dev, @Rh,    10, 90, @UnitRH, NULL, NULL, N'ZZ-1019-2', @Old);
 
 INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
-VALUES (@Dev, @DegC, 1, 1, N'Manual', GETDATE());
+VALUES (@Dev, @DegC, 1, 1, N'Manual', SYSUTCDATETIME());
 SET @Set = SCOPE_IDENTITY();
 INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 0, 0.1), (@Set, 50, 50.1);
 INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
-VALUES (@Dev, @Rh, 1, 2, N'Manual', GETDATE());
+VALUES (@Dev, @Rh, 1, 2, N'Manual', SYSUTCDATETIME());
 SET @Set = SCOPE_IDENTITY();
 INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 10, 10.5), (@Set, 90, 90.5);
 
 /* the probe that keeps its number (PR #167 review) */
 INSERT dbo.MeasurementDevices (MabaID, MeasurementId, WorkRangeMin, WorkRangeMax, WorkRangeUnitId, IsDeleted, DisplayToCoordinator, CreateDate)
-VALUES (N'ZZ-1019P-1', @DegC, 0, 100, @UnitC, 0, 1, GETDATE());
+VALUES (N'ZZ-1019P-1', @DegC, 0, 100, @UnitC, 0, 1, SYSUTCDATETIME());
 SET @PDev = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDevices (MabaID, MeasurementId, IsDeleted, DisplayToCoordinator, CreateDate, RemoveDate)
-VALUES (N'ZZ-1019P-2', @Rh, 1, 1, GETDATE(), GETDATE());
+VALUES (N'ZZ-1019P-2', @Rh, 1, 1, SYSUTCDATETIME(), SYSUTCDATETIME());
 SET @POld = SCOPE_IDENTITY();
 INSERT dbo.MeasurementDeviceRanges (MeasurementDevicesId, MeasurementId, RangeMin, RangeMax, UnitId, LegacyMabaID, LegacyMeasurementDevicesId)
 VALUES (@PDev, @DegC, 0, 100, @UnitC, NULL, @PDev),
        (@PDev, @Rh,   0, 100, @UnitRH, N'ZZ-1019P-2', @POld);
 INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
-VALUES (@PDev, @DegC, 1, 1, N'Manual', GETDATE());
+VALUES (@PDev, @DegC, 1, 1, N'Manual', SYSUTCDATETIME());
 SET @Set = SCOPE_IDENTITY();
 INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 0, 0.2), (@Set, 50, 50.2);
 INSERT dbo.DeviceCorrectionSets (MeasurementDevicesId, MeasurementId, CorrectionMethodId, CorVersion, SourceSystem, CreatedDate)
-VALUES (@PDev, @Rh, 1, 2, N'Manual', GETDATE());
+VALUES (@PDev, @Rh, 1, 2, N'Manual', SYSUTCDATETIME());
 SET @Set = SCOPE_IDENTITY();
 INSERT dbo.DeviceCorrectionPoints (DeviceCorrectionSetId, Reference, Reading) VALUES (@Set, 10, 10.6), (@Set, 90, 90.6);
 
@@ -178,7 +178,7 @@ UPDATE dbo.DeviceCorrectionSets SET IsDeleted = 0 WHERE MeasurementDevicesId = @
 INSERT stg.stg_MeasurementDevicesCorrections
       (RangeStart, RangeStop, Value, DateAdded, CorVersion, MabaID, MeasurementNameEn, MeasurementNameHe,
        ShortNameEn, LongNameEn, ShortNameHe, LongNameHe, DepartmentHeb, MeasurementDevicesCorrectionsSourceId, Deviation)
-SELECT 10, 90, N'x * (0)  + 0.7', GETDATE(), 77, v.Maba, m.NoteEn, m.NoteHe,
+SELECT 10, 90, N'x * (0)  + 0.7', SYSUTCDATETIME(), 77, v.Maba, m.NoteEn, m.NoteHe,
        m.NameEn, m.NoteEn, m.NameHe, m.NoteHe, N'טמפרטורה', v.Src, 0.7
 FROM (VALUES (N'ZZ-1019-2', -1019001), (N'ZZ-1019', -1019002), (N'ZZ-1019P-2', -1019003)) AS v (Maba, Src)
 JOIN dbo.Measurements AS m ON m.ID = @Rh;
@@ -223,7 +223,7 @@ INSERT @Snap SELECT 10, ISNULL(CAST(@Err AS NVARCHAR(10)), N'saved'), IIF(@Err =
 /* 14-18: "Save to DB" on a merged device (SaveMasterSensorCorrectionsBatch, points per quantity).
    The two that write come first, while the transaction is still writable; the refusals last. */
 DECLARE @Email NVARCHAR(255) = (SELECT TOP (1) Email FROM dbo.Users WHERE Email IS NOT NULL ORDER BY ID);
-DECLARE @Today DATE = CAST(GETDATE() AS DATE);
+DECLARE @Today DATE = dbo.fnIsraelToday();
 DECLARE @Saved TABLE (Outcome NVARCHAR(10), CorVersion INT, Source NVARCHAR(20), MeasurementId INT,
                       Value1 DECIMAL(25,15), Value2 DECIMAL(25,15), Deviation DECIMAL(35,15), Equation NVARCHAR(300));
 DECLARE @Pts NVARCHAR(MAX);
@@ -331,7 +331,7 @@ END
 IF XACT_STATE() = 1
 BEGIN
     INSERT dbo.MeasurementDevices (MabaID, IsDeleted, DisplayToCoordinator, CreateDate)
-    VALUES (N'ZZ-1019-1', 0, 1, GETDATE());
+    VALUES (N'ZZ-1019-1', 0, 1, SYSUTCDATETIME());
     INSERT @Snap SELECT 13, IIF(MeasurementDevicesId = @Dev, N'ZZ-1019', N'the stray record'),
            IIF(MeasurementDevicesId = @Dev AND MeasurementId = @DegC, 1, 0)
     FROM dbo.fnDeviceForMabaId(N'ZZ-1019-1');

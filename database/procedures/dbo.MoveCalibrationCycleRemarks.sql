@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /* QUOTED_IDENTIFIER / ANSI_NULLS ON, whatever client deploys this (sqlcmd defaults QUOTED_IDENTIFIER to OFF):
    dbo.CalibrationRemarks has a filtered index (IX_CalibrationRemarks_Item) whose key the UPDATE below changes, and
    a procedure keeps the settings it was created with - OFF fails every move with remarks (1934), and since MBA-1011
@@ -63,7 +64,7 @@ BEGIN
             THROW 51000, 'No calibration cycle at the new start time yet - insert it before moving its remarks.', 1;
 
         UPDATE dbo.CalibrationRemarks
-        SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND Scope = N'Cycle'
           AND CalibrationCycleStartDate = @OriginalStartDate
