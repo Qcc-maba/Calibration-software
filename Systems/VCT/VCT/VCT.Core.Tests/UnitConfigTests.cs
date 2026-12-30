@@ -260,6 +260,113 @@ namespace Maba.VCT.Core.Tests
             Assert.IsTrue(_s.HasUnitConfig("Daq9600", "DAQ-9600_GEY140706"), "the other unit is frozen in its own copy");
         }
 
+        #region review of #181
+
+        [TestMethod]
+        public void NoSerial_WithAUnitWithoutSerialStillWritesTheFamilyBlock()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, "FLUKE,2625A");
+
+            _s.ApplyWebSocketConfig("21-337", "fast", "20", "6");
+
+            Assert.IsFalse(_s.HasUnitConfig(Family, "FLUKE,2625A"), "not routed to the serial-less unit");
+            CollectionAssert.AreEqual(new[] { 6 }, _s.Hydra2type.Channels);
+        }
+
+        [TestMethod]
+        public void NoSerial_AfterASplitGoesToTheOneUnitNotBoundToAnotherLogger()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
+            _s.ApplyWebSocketConfig("21-337", "0021337", "slow", "10", "1 2", out _);
+
+            var summary = _s.ApplyWebSocketConfig("21-357", null, "fast", "20", "7", out var routed);
+
+            Assert.IsNotNull(summary);
+            Assert.AreEqual(Unit2, routed.UnitSn);
+            CollectionAssert.AreEqual(new[] { 7 }, _s.ConfigFor(Family, Unit2).Channels);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, _s.ConfigFor(Family, Unit1).Channels);
+        }
+
+        [TestMethod]
+        public void NoSerial_AfterASplitWithNoFreeUnitIsNeitherAppliedNorHeld()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
+            _s.ApplyWebSocketConfig("21-337", "0021337", "slow", "10", "1 2", out _);
+            _s.ApplyWebSocketConfig("21-357", "0021357", "slow", "10", "3", out _);
+
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-999", null, "fast", "20", "7", out var routed));
+            Assert.IsNull(routed);
+            Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-999"));
+        }
+
+        [TestMethod]
+        public void ASerialWhoseUnitDiscoveryHeardWaitsForItInsteadOfTheOtherUnit()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            _s.ApplyWebSocketConfig("21-337", "0021337", "slow", "10", "1 2", out _);
+            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(Unit2);
+
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-357", "0021357", "fast", "20", "7", out _));
+
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-357"));
+            CollectionAssert.AreEqual(new[] { 1, 2 }, _s.Hydra2type.Channels, "21-337's unit keeps its setup");
+
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
+            _s.ApplyPendingWebSocketConfig(Family, Unit2, DateTime.UtcNow, out _);
+            CollectionAssert.AreEqual(new[] { 7 }, _s.ConfigFor(Family, Unit2).Channels);
+            CollectionAssert.AreEqual(new[] { 1, 2 }, _s.ConfigFor(Family, Unit1).Channels);
+        }
+
+        [TestMethod]
+        public void Held_ASecondUnitWithoutSerialGetsItsOwnCopy()
+        {
+            _s.ApplyWebSocketConfig("21-297", "5145612", "fast", "20", "9", out _);
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, "FLUKE,2625A");
+
+            _s.ApplyPendingWebSocketConfig(Family, "FLUKE,2625A", DateTime.UtcNow, out _);
+
+            CollectionAssert.AreEqual(new[] { 9 }, _s.ConfigFor(Family, "FLUKE,2625A").Channels);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, _s.ConfigFor(Family, Unit1).Channels, "the scanning unit's list is unchanged");
+        }
+
+        [TestMethod]
+        public void Held_AmbiguousKeepsTheSetupsThatNameASerial()
+        {
+            _s.ApplyWebSocketConfig("21-337", "0021337", "fast", "20", "4", out _);
+            _s.ApplyWebSocketConfig("21-297", "5145612", "fast", "20", "9", out _);
+
+            HardwareBL_Settings.RegisterActiveUnit(Family, "FLUKE,2625A");
+            Assert.IsNull(_s.ApplyPendingWebSocketConfig(Family, "FLUKE,2625A", DateTime.UtcNow, out var ambiguous));
+            Assert.IsNotNull(ambiguous);
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "kept for its unit");
+
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            Assert.IsNotNull(_s.ApplyPendingWebSocketConfig(Family, Unit1, DateTime.UtcNow, out _));
+            CollectionAssert.AreEqual(new[] { 4 }, _s.ConfigFor(Family, Unit1).Channels);
+        }
+
+        [TestMethod]
+        public void AnUnpluggedUnitIsNotLiveUntilItIsBack()
+        {
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit2);
+
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit2);
+            CollectionAssert.AreEqual(new[] { Unit1 }, HardwareBL_Settings.UnitsOf(Family));
+
+            HardwareBL_Settings.ReactivateUnit(Family, Unit2);
+            CollectionAssert.AreEqual(new[] { Unit1, Unit2 }, HardwareBL_Settings.UnitsOf(Family));
+
+            HardwareBL_Settings.ReactivateUnit(Family, "FLUKE,2625A_0099999");
+            Assert.AreEqual(2, HardwareBL_Settings.UnitsOf(Family).Count, "only a unit that was dropped comes back");
+        }
+
+        #endregion
+
         #region held until the unit is identified
 
         [TestMethod]

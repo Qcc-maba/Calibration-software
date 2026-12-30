@@ -502,6 +502,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             {
                 _activeFamilies.Remove(familyName.Trim());
                 _activeUnits.Remove(familyName.Trim());
+                _droppedUnits.Remove(familyName.Trim());
+                _seenSerials.Clear();
             }
         }
 
@@ -538,6 +540,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             {
                 _activeFamilies.Add(family);
                 if (string.IsNullOrWhiteSpace(deviceSn)) return;
+                if (_droppedUnits.TryGetValue(family, out var dropped)) dropped.Remove(deviceSn.Trim());
+                var seen = DeviceUnitSn.NormalizeSerial(DeviceUnitSn.SerialOf(deviceSn));
+                if (seen != null) _seenSerials.Remove(seen);
                 if (!_activeUnits.TryGetValue(family, out var units))
                 {
                     units = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -545,6 +550,73 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 }
                 units.Add(deviceSn.Trim());
             }
+        }
+
+        /// <summary>
+        /// Review of #181: a unit whose link dropped is no longer live - an unplugged logger must not count as a unit
+        /// the setup could go to. Its own copy of the setup is kept; it is live again when it registers.
+        /// </summary>
+        public static void UnregisterActiveUnit(string familyName, string deviceSn)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(deviceSn)) return;
+            lock (_activeFamiliesLock)
+            {
+                if (_activeUnits.TryGetValue(familyName.Trim(), out var units) && units.Remove(deviceSn.Trim()))
+                {
+                    if (!_droppedUnits.TryGetValue(familyName.Trim(), out var dropped))
+                    {
+                        dropped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        _droppedUnits[familyName.Trim()] = dropped;
+                    }
+                    dropped.Add(deviceSn.Trim());
+                }
+            }
+        }
+
+        /// <summary>
+        /// Review of #181: a unit that was live and dropped is live again when its link is back - before its BL
+        /// registers it at the next init. Only a unit dropped by <see cref="UnregisterActiveUnit"/>.
+        /// </summary>
+        public static void ReactivateUnit(string familyName, string deviceSn)
+        {
+            if (string.IsNullOrWhiteSpace(familyName) || string.IsNullOrWhiteSpace(deviceSn)) return;
+            bool wasDropped;
+            lock (_activeFamiliesLock)
+            {
+                wasDropped = _droppedUnits.TryGetValue(familyName.Trim(), out var dropped) && dropped.Contains(deviceSn.Trim());
+            }
+            if (wasDropped) RegisterActiveUnit(familyName, deviceSn);
+        }
+
+        private static readonly Dictionary<string, HashSet<string>> _droppedUnits =
+            new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        /*  Review of #181: serials of units port discovery heard answer *IDN? that are not identified yet - on a station
+            with configured tunnels identification waits for the first Start. A setup for such a serial waits for its
+            unit rather than go to another logger's. Fed by ServerCore; a unit leaves it when it registers. */
+        private static readonly HashSet<string> _seenSerials = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>Review of #181: port discovery heard a unit with this SN, not identified yet.</summary>
+        public static void NoteUnitSeenBeforeIdentification(string deviceSn)
+        {
+            var serial = DeviceUnitSn.NormalizeSerial(DeviceUnitSn.SerialOf(deviceSn));
+            if (serial == null) return;
+            lock (_activeFamiliesLock) { _seenSerials.Add(serial); }
+        }
+
+        /// <summary>Review of #181: the unit port discovery heard is gone (no reply, or its port went away).</summary>
+        public static void ForgetUnitSeenBeforeIdentification(string deviceSn)
+        {
+            var serial = DeviceUnitSn.NormalizeSerial(DeviceUnitSn.SerialOf(deviceSn));
+            if (serial == null) return;
+            lock (_activeFamiliesLock) { _seenSerials.Remove(serial); }
+        }
+
+        private static bool IsUnitSeenBeforeIdentification(string serial)
+        {
+            var s = DeviceUnitSn.NormalizeSerial(serial);
+            if (s == null) return false;
+            lock (_activeFamiliesLock) { return _seenSerials.Contains(s); }
         }
 
         /// <summary>The SNs of the family's live units, in a stable order; empty for a family no unit registered.</summary>
@@ -788,7 +860,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
 
             if (!TryRoute(id, loggerSerial, out routed))
             {
-                HoldPendingWebSocketConfig(id, rate, interval, channelsCsv, DateTime.UtcNow, addChannels, routed?.Serial);
+                // review of #181: a setup no unit can be told to take is reported as not applied, not held
+                if (routed?.Ambiguous != true)
+                    HoldPendingWebSocketConfig(id, rate, interval, channelsCsv, DateTime.UtcNow, addChannels, routed?.Serial);
                 routed = null;
                 return null;
             }
@@ -812,6 +886,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             internal string Name;
             /// <summary>The serial the message named or the logger is bound to; kept with a held setup.</summary>
             internal string Serial;
+            /// <summary>Not routed and not to be held: several units could be the logger's (review of #181).</summary>
+            internal bool Ambiguous;
         }
 
         /*  MBA-1129: which setup a message for logger M goes to. Its serial - from the message, else the one M was
@@ -853,6 +929,11 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 return RouteToFamily(routed, unitFamily, null);
             }
 
+            // review of #181: its unit is plugged in but not identified yet (port discovery heard it) - wait for it
+            // rather than set up another logger's unit
+            if (serial != null && IsUnitSeenBeforeIdentification(serial))
+                return false;
+
             var family = ResolveLiveFamilyKey(id);
             if (family == null) return false;
 
@@ -865,12 +946,27 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                     : RouteToFamily(routed, family, how);
             }
 
-            var noSerial = units.Where(u => DeviceUnitSn.SerialOf(u) == null).ToList();
-            if (noSerial.Count == 1)
-                return RouteToUnit(routed, family, noSerial[0], "the one unit with no serial");
             if (serial != null)
-                return false;
-            return RouteToFamily(routed, family, null);
+            {
+                var noSerial = units.Where(u => DeviceUnitSn.SerialOf(u) == null).ToList();
+                return noSerial.Count == 1 && RouteToUnit(routed, family, noSerial[0], "the one unit with no serial");
+            }
+
+            // No serial at all: the family block, as before - while no unit of the family has a copy of its own.
+            if (!units.Any(u => HasUnitConfig(family, u)))
+                return RouteToFamily(routed, family, null);
+
+            // Split already (review of #181): the family block reaches no unit, so the one unit not bound to another
+            // logger takes it; with none or several, nothing is applied.
+            var free = units.Where(u =>
+            {
+                var bound = LoggerUnitBindings.LoggerIdOfDevice(u);
+                return bound == null || string.Equals(bound, id, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+            if (free.Count == 1)
+                return RouteToUnit(routed, family, free[0], "the one unit not bound to another logger");
+            routed.Ambiguous = true;
+            return false;
         }
 
         private bool RouteToFamily(WebConfigTarget routed, string family, string how)
@@ -1058,6 +1154,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             var routable = TryRoute(loggerId, loggerSerial, out var routed);
             serial = routed?.Serial;
             key = routable ? routed.Family : null;
+            // review of #181: an ambiguous one is neither applied nor held - a non-null key says "do not hold"
+            if (!routable && routed?.Ambiguous == true) key = "";
             target = null;
             if (key == null || !ChannelMasterFamilies.Contains(key)) return false;
             key = key + (routed.UnitSn == null ? "" : " " + routed.UnitSn);
@@ -1295,10 +1393,15 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 else
                 {
                     // a setup that names a serial no live unit reports may be this unit's when it reports none
-                    candidates = live.Where(c => c.Serial == null || (unitSerial == null && !IsLiveSerialUnlocked(c.Serial))).ToList();
+                    // (review of #181: nor when its own unit was heard by port discovery and is about to be identified)
+                    candidates = live.Where(c => c.Serial == null
+                                                 || (unitSerial == null && !IsLiveSerialUnlocked(c.Serial)
+                                                     && !_seenSerials.Contains(DeviceUnitSn.NormalizeSerial(c.Serial) ?? ""))).ToList();
                 }
 
-                foreach (var c in candidates) _pendingConfigs.Remove(c.LoggerId);
+                // review of #181: ambiguous - drop the setups that name no serial; one held for a serial waits for its unit
+                foreach (var c in candidates.Where(c => candidates.Count == 1 || c.Serial == null))
+                    _pendingConfigs.Remove(c.LoggerId);
                 foreach (var key in _pendingConfigs.Where(kv => nowUtc - kv.Value.ReceivedUtc > PendingConfigLifetime).Select(kv => kv.Key).ToList())
                     _pendingConfigs.Remove(key);
             }
@@ -1342,9 +1445,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 var fam = Families().FirstOrDefault(f => string.Equals(f.Key, familyName, StringComparison.OrdinalIgnoreCase));
                 if (fam.Value == null) return null;
                 family = fam.Key;
-                var hasCopy = HasUnitConfig(fam.Key, deviceSn);
-                target = hasCopy ? ConfigFor(fam.Key, deviceSn) : fam.Value;
-                name = fam.Key + (hasCopy ? " " + deviceSn : "") + " (held until the logger was identified)";
+                // review of #181: with another unit of the family live, this setup is this unit's only - written to its
+                // own copy, so the other unit's channel list does not change under it
+                var ownCopy = deviceSn != null && (HasUnitConfig(fam.Key, deviceSn) || UnitsOf(fam.Key).Count > 1);
+                if (ownCopy) SplitFamily(fam.Key);
+                target = ownCopy ? EnsureUnitConfig(fam.Key, deviceSn) : fam.Value;
+                name = fam.Key + (ownCopy ? " " + deviceSn : "") + " (held until the logger was identified)";
                 if (p.Serial != null) LoggerUnitBindings.Bind(p.LoggerId, p.Serial);
             }
 

@@ -925,6 +925,19 @@ namespace Maba.VCT.Core
         {
             if (string.IsNullOrWhiteSpace(port) || string.IsNullOrWhiteSpace(identification)) return;
             _discoveredIdentities[port.Trim()] = identification.Trim();
+            // review of #181: a setup for this unit's serial waits for it instead of going to another logger's unit
+            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(SnFromIdentification(identification));
+        }
+
+        /// <summary>
+        /// Review of #181: forgets the reply port discovery read on <paramref name="port"/> - its link closed, or a later
+        /// probe of the port got no reply - so GetDevices no longer lists a unit that stopped answering.
+        /// </summary>
+        internal void ForgetDiscoveredIdentity(string port)
+        {
+            if (string.IsNullOrWhiteSpace(port)) return;
+            if (_discoveredIdentities.TryRemove(port.Trim(), out var reply))
+                HardwareBL_Settings.ForgetUnitSeenBeforeIdentification(SnFromIdentification(reply));
         }
 
         /// <summary>

@@ -97,6 +97,7 @@ namespace Maba.VCT.Core
             this.MainEventsBus = new Events.EventsBus();
             this.MainEventsBus.DeviceOnIncomingEvent += MainEventsBus_DeviceOnIncomingEvent;
             this.MainEventsBus.DeviceConnnection += MainEventsBus_DeviceConnectionForAlerts;
+            this.MainEventsBus.DeviceConnnection += MainEventsBus_DeviceConnectionForUnits;
             this.MainEventsBus.DeviceAlert += MainEventsBus_DeviceAlert;
             this.MainEventsBus.LiveHardwareReconfigured += MainEventsBus_LiveHardwareReconfigured;
             CurrentServerSettings = new Settings.VCTSettings();
@@ -161,6 +162,23 @@ namespace Maba.VCT.Core
                 BroadcastAlertToWebSockets(hw, "ChannelDisconnected",
                     string.Format("Logger {0} disconnected - no data received", Events.DeviceAlertEventArgs.LoggerNameToken));
             }
+        }
+
+        /// <summary>
+        /// Review of #181: an unplugged logger is not a unit a setup can go to. A unit whose link drops stops being
+        /// live (its own setup kept) and its port's discovery reply is forgotten; it is live again when its link is back.
+        /// </summary>
+        private void MainEventsBus_DeviceConnectionForUnits(object o, Events.DeviceConnectionEventArgs e)
+        {
+            if (!(e?.Device is Device.HardwareDeviceHost hw) || string.IsNullOrEmpty(hw.SN)) return;
+            var family = hw.BL?.SettingsFamily;
+            if (hw.IsConnected)
+            {
+                HardwareBL_Settings.ReactivateUnit(family, hw.SN);
+                return;
+            }
+            HardwareBL_Settings.UnregisterActiveUnit(family, hw.SN);
+            ForgetDiscoveredIdentity(DescribeLink(hw.InternalComLayer));
         }
 
         private void MainEventsBus_DeviceOnIncomingEvent(object o, Events.DeviceEventArgs e)
@@ -697,7 +715,7 @@ namespace Maba.VCT.Core
 
             var named = wsHost.KnownLoggerIds;
             if (named.Count == 0) return device.LastKnownLoggerId;
-            var known = UnboundLoggerIds(named);
+            var known = UnboundLoggerIds(named, device);
             if (known.Count == 0) return null;
 
             var loggerId = ResolveAlertLoggerId(known, device.BL?.SettingsFamily,
@@ -761,7 +779,7 @@ namespace Maba.VCT.Core
                     {
                         var com = wsHost.InternalComLayer;
                         if (com == null || !com.IsConnected) continue;
-                        var id = ResolveLoggerIdForFamily(UnboundLoggerIds(wsHost.KnownLoggerIds), family,
+                        var id = ResolveLoggerIdForFamily(UnboundLoggerIds(wsHost.KnownLoggerIds, device), family,
                             loggerId => HardwareBL_Settings.Read().ResolveLiveFamilyKey(loggerId));
                         if (id != null) named.Add(id);
                     }
@@ -841,10 +859,18 @@ namespace Maba.VCT.Core
         /// MBA-1129: the ids a client names that may be this device's logger - all of them, less any bound by serial
         /// to another unit (one tab per logger: 21-337's tab must not name 21-357's unit).
         /// </summary>
-        private static IReadOnlyList<string> UnboundLoggerIds(IReadOnlyList<string> known)
+        private static IReadOnlyList<string> UnboundLoggerIds(IReadOnlyList<string> known, Device.HardwareDeviceHost device)
         {
             if (known == null || known.Count == 0 || !LoggerUnitBindings.Any) return known;
-            return known.Where(id => LoggerUnitBindings.SerialOf(id) == null).ToList();
+            // review of #181: only an id whose serial is ANOTHER live unit's - a logger bound to a serial no live unit
+            // reports (a unit with serial 0, or a database serial that differs) is still this device's candidate
+            return known.Where(id =>
+            {
+                var serial = LoggerUnitBindings.SerialOf(id);
+                return serial == null
+                       || !HardwareBL_Settings.TryFindUnitBySerial(serial, out _, out var sn)
+                       || string.Equals(sn, device?.SN, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
         }
 
         /// <summary>
@@ -2164,9 +2190,12 @@ namespace Maba.VCT.Core
                     discovered.Add(new ComLayer.Tunnel { Name = gpib.Name, GpibPrimaryAddress = gpib.GpibPrimaryAddress });
                 }
 
-                foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, ListProbeableSerialPorts()))
+                var probeable = ListProbeableSerialPorts();
+                var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, probeable))
                 {
                     RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification);
+                    if (serial.SerialPortName != null) answered.Add(serial.SerialPortName);
                     discovered.Add(new ComLayer.Tunnel
                     {
                         Name = serial.Name,
@@ -2174,6 +2203,14 @@ namespace Maba.VCT.Core
                         SerialBaudRate = serial.SerialBaudRate,
                         SerialTimeout = 100
                     });
+                }
+
+                // review of #181: a port probed this pass that did not answer no longer holds the unit it held
+                if (probeable != null)
+                {
+                    var claimedPorts = new HashSet<string>(claimedSerial ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                    foreach (var port in probeable.Where(p => !claimedPorts.Contains(p) && !answered.Contains(p)))
+                        ForgetDiscoveredIdentity(port);
                 }
 
                 Libs.Trace.Tracer.Info("[{0}] Discovery added {1} tunnel(s).", phase, discovered.Count);

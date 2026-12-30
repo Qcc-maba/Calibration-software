@@ -99,6 +99,43 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ASessionFromBeforeTheUpgradeKnowsTheUnitByItsModel()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.EnsureSession("test");
+                var oldRef = journal.BindLogger("FLUKE,2625A", "Hydra2", "21-337");
+                MarkLegacy(journal);
+
+                Assert.IsTrue(journal.TryGetLoggerSetup(Unit1, out var mabaId, out _, out _, out _));
+                Assert.AreEqual("21-337", mabaId);
+                Assert.AreEqual(oldRef, journal.BindLogger(Unit1, "Hydra2", "21-337"), "the same logger, now under its full SN");
+            }
+        }
+
+        [TestMethod]
+        public void InANewSessionAModelOnlyUnitIsAnotherDevice()
+        {
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.EnsureSession("test");
+                var serialLess = journal.BindLogger("FLUKE,2625A", "Hydra2", "21-297");
+
+                Assert.IsTrue(journal.TryGetLoggerSetup(Unit1, out var mabaId, out _, out _, out _));
+                Assert.IsNull(mabaId);
+                Assert.AreNotEqual(serialLess, journal.BindLogger(Unit1, "Hydra2", "21-337"));
+            }
+        }
+
+        /// <summary>As if the open session was written by the version before MBA-1129.</summary>
+        private static void MarkLegacy(SessionJournal journal)
+        {
+            var state = (SessionState)typeof(SessionJournal)
+                .GetField("_state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(journal);
+            foreach (var logger in state.Loggers) logger.LegacySn = true;
+        }
+
+        [TestMethod]
         public void Restore_IntoTheUnitsOwnCopy()
         {
             HardwareDeviceHost.RestoreSetupToSettings(Setup("21-337", "11,12", "31-98"), "Hydra2", Unit1);

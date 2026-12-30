@@ -291,7 +291,7 @@ namespace Maba.VCT.Core.Journal
                     try { Directory.Delete(dir, true); } catch { }
                     return null;
                 }
-                var started = new JObject { ["schema"] = SchemaVersion, ["reason"] = reason };
+                var started = new JObject { ["schema"] = SchemaVersion, ["reason"] = reason, ["unitSn"] = true };
                 if (DatabaseTarget != null) started["db"] = DatabaseTarget;
                 AppendEventLocked("SessionStarted", started);
                 _lastScanAt = _clock.Now;
@@ -548,13 +548,20 @@ namespace Maba.VCT.Core.Journal
                 if (_state == null) return -1;
                 bySerial = bySerial && !string.IsNullOrEmpty(mabaId);
 
-                var existing = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
+                var existing = FindLoggerLocked(serial);
                 if (existing != null)
                 {
-                    if (!string.IsNullOrEmpty(mabaId) && (mabaId != existing.MabaId || bySerial != existing.BySerial))
+                    // review of #181: a session from before MBA-1129 knows the unit by its model only - it takes its full SN
+                    var renamed = existing.Serial != serial;
+                    if (renamed)
                     {
-                        existing.MabaId = mabaId;
-                        existing.BySerial = bySerial;
+                        existing.Serial = serial;
+                        existing.LegacySn = false;
+                    }
+                    if (renamed || (!string.IsNullOrEmpty(mabaId) && (mabaId != existing.MabaId || bySerial != existing.BySerial)))
+                    {
+                        if (!string.IsNullOrEmpty(mabaId)) existing.MabaId = mabaId;
+                        if (!string.IsNullOrEmpty(mabaId)) existing.BySerial = bySerial;
                         AppendEventLocked("LoggerBound", existing.ToJson());
                     }
                     return existing.Ref;
@@ -565,6 +572,25 @@ namespace Maba.VCT.Core.Journal
                 AppendEventLocked("LoggerBound", logger.ToJson());
                 return logger.Ref;
             }
+        }
+
+        /// <summary>
+        /// The session's logger with this SN. Review of #181: a session journaled before MBA-1129 named a Fluke unit by
+        /// its model only ("FLUKE,2625A"); the same unit now has its serial in its SN ("FLUKE,2625A_0021337"). When no
+        /// logger has the full SN, the one logger of that model named by the model only is taken - never when several
+        /// loggers of the model are in the session, and only for a logger bound by an older version (LegacySn): in a
+        /// newer session a model-only logger is a unit that reports no serial, another device. Under _lock.
+        /// </summary>
+        private LoggerInfo FindLoggerLocked(string serial)
+        {
+            var exact = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
+            if (exact != null || serial == null) return exact;
+
+            var model = Maba.VCT.CommServer.BL.HydraDevices.Settings.DeviceUnitSn.ModelOf(serial);
+            if (string.Equals(model, serial, StringComparison.Ordinal)) return null;
+            var ofModel = _state.Loggers.Where(l => string.Equals(
+                Maba.VCT.CommServer.BL.HydraDevices.Settings.DeviceUnitSn.ModelOf(l.Serial), model, StringComparison.Ordinal)).ToList();
+            return ofModel.Count == 1 && ofModel[0].Serial == model && ofModel[0].LegacySn ? ofModel[0] : null;
         }
 
         /// <summary>What became of a browser's event (<see cref="RecordBrowserEvent"/>).</summary>
@@ -794,7 +820,7 @@ namespace Maba.VCT.Core.Journal
             lock (_lock)
             {
                 if (_state == null) return false;
-                var logger = _state.Loggers.FirstOrDefault(l => l.Serial == serial);
+                var logger = FindLoggerLocked(serial);
                 family = logger?.Family;
                 mabaId = logger?.MabaId;
                 bySerial = logger?.BySerial ?? false;
@@ -870,7 +896,7 @@ namespace Maba.VCT.Core.Journal
             programmedChannels = null;
             lock (_lock)
             {
-                var logger = _state?.Loggers.FirstOrDefault(l => l.Serial == serial);
+                var logger = _state == null ? null : FindLoggerLocked(serial);
                 if (logger == null) return false;
 
                 scanStopped = _state.Stopped.Contains(logger.Ref);

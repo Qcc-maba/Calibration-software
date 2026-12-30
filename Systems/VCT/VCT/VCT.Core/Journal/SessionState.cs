@@ -14,11 +14,17 @@ namespace Maba.VCT.Core.Journal
         public string MabaId;
         /// <summary>MBA-1129: the MABA id was tied to this unit by its serial (<c>"by":"serial"</c>), not named by a browser.</summary>
         public bool BySerial;
+        /// <summary>
+        /// Review of #181: bound by a version from before MBA-1129, which named a Fluke unit by its model only
+        /// (<c>"legacySn":true</c> once carried into a newer session). Only such a logger may be found by its model.
+        /// </summary>
+        public bool LegacySn;
 
         public JObject ToJson()
         {
             var json = new JObject { ["ref"] = Ref, ["serial"] = Serial, ["family"] = Family, ["mabaId"] = MabaId };
             if (BySerial) json["by"] = "serial";
+            if (LegacySn) json["legacySn"] = true;
             return json;
         }
     }
@@ -32,6 +38,8 @@ namespace Maba.VCT.Core.Journal
     {
         public string SessionId;
         public bool Closed;
+        /// <summary>Review of #181: written by a version that names a unit by model + serial (MBA-1129, <c>"unitSn":true</c>).</summary>
+        public bool UnitSns;
         public long LastSeq;
 
         public readonly List<LoggerInfo> Loggers = new List<LoggerInfo>();
@@ -127,6 +135,7 @@ namespace Maba.VCT.Core.Journal
             {
                 case "SessionStarted":
                     Db = data?["db"]?.Type == JTokenType.String ? (string)data["db"] : null;
+                    UnitSns = data?["unitSn"]?.Type == JTokenType.Boolean && (bool)data["unitSn"];
                     break;
 
                 case "SessionClosed":
@@ -216,6 +225,7 @@ namespace Maba.VCT.Core.Journal
                     logger.Family = (string)data["family"];
                     logger.MabaId = (string)data["mabaId"];
                     logger.BySerial = data["by"]?.Type == JTokenType.String && (string)data["by"] == "serial";
+                    logger.LegacySn = !UnitSns || (data["legacySn"]?.Type == JTokenType.Boolean && (bool)data["legacySn"]);
                     break;
                 }
 

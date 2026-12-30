@@ -115,6 +115,18 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void ALoggerBoundToASerialNoLiveUnitReportsKeepsNamingItsUnit()
+        {
+            // review of #181: 21-297's database serial is 5145612; its unit reports serial 0
+            var host = Logger("FLUKE,2625A,0,M5.5.1 A6.00 D1.0\r\n", ScanningBL());
+            var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(tab, "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-297\",\"LoggerSerial\":\"5145612\",\"Rate\":\"slow\","
+                      + "\"Interval\":\"10\",\"BatchID\":\"B\",\"BatchChannels\":\"1\"}");
+
+            Assert.AreEqual("21-297", ServerCore.ResolveAndRememberLoggerId(tab, host));
+        }
+
+        [TestMethod]
         public void TwoLoggersOnTheSameChannelNumbersKeepTheirOwnLabels()
         {
             var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");

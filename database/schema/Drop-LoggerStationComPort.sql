@@ -11,8 +11,12 @@
     Rows when written (2026-12-29): STAGE 2, both from the NOFAR bench test (21-337 COM6, 21-297 COM1);
     PROD has neither object (MBA-1122 had not reached PROD). They are listed below before the drop.
 
-    ORDER: deploy the new dbo.AssignMeasurmentDevicesToCalibrator, dbo.GetLogersConfiguredByCalibrator
-    and dbo.GetLoggerStationConnections first. This script refuses (51129) while any module other than
+    ORDER: run this LAST - only once the app version without the logger dialog's port picker (MBA-1129 app
+    PR) is deployed. The app before it calls dbo.GetLoggerStationComPorts whenever it knows the station name,
+    and keeps Confirm disabled for a COM logger until that call succeeds; dropping the procedure first
+    blocks Confirm for every USB logger (review of #181). The 51129 check below sees only SQL modules, so it
+    cannot catch that. Before this, deploy the new dbo.AssignMeasurmentDevicesToCalibrator,
+    dbo.GetLogersConfiguredByCalibrator and dbo.GetLoggerStationConnections. This script refuses (51129) while any module other than
     dbo.GetLoggerStationComPorts still references the table in code (sys.sql_expression_dependencies,
     which ignores comments), so an old app's COM save can't hit a missing table.
 
