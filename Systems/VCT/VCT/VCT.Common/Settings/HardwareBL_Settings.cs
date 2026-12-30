@@ -930,8 +930,11 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             the family block, as before; with another unit of the family live, every unit of the family gets its
             own copy and only M's changes. Without a live unit of that serial, the family is routed as before
             (Masters, else the one live family, see below):
-              - one unit of it live: that unit, whatever serial it reports - the app warns the operator, who may
-                still confirm (Jira MBA-1129 39457);
+              - one unit of it live: that unit only when it reports no serial (it cannot be told apart; the app
+                warns the operator). A unit reporting a different serial is another device: the setup is held for
+                M's own unit and the app blocks Confirm (Jira MBA-1129 39466);
+              - none live, in a family that keeps units (UnitFamilies): held for M's unit, not written into the
+                family block;
               - several: only a unit that reports no serial can be M's; with none, M's unit is not identified
                 yet and the setup is held for it;
               - a message with no serial at all keeps today's rule: the family block.
