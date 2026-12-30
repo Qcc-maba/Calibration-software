@@ -63,6 +63,17 @@ GO
     varchar literal, which this database's Latin collation turns into ?? ???? ????? when the
     procedure parses it. It is now spliced in as its own N'' literal, the way the other Hebrew
     strings in the query already are. No item on STAGE or PROD reached that branch on 2026-11-29.
+
+    2026-12-29 - MBA-918: the waiting-for-calibration card also counts AwaitingCalibration.
+    2026-12-29 - MBA-918 (review of #179): the four counts and ItemsCount are grand totals - OVER(),
+                 not OVER(ORDER BY DeviceStatus), a running total by status text. The app reads them
+                 from the first row, which held the full total only while every device shared one
+                 label; the waiting card's two labels split them.
+    ---------------------------------------------------------------------------------
+    A received device is now set to AwaitingCalibration (dbo.ApplyReceivedDeviceStatus), whose
+    label differs from WaitingForCalibration's, the text this card counted, and which a device
+    with no status still falls back to. The card counts both labels, so a device does not drop
+    out of it when the hourly sync gives it a status.
 */
 -- =============================================
 -- Author:		Eduard Kudlaiev
@@ -163,10 +174,10 @@ COALESCE(NULLIF(d.DeviceStatus,N''''),N'''+N'לא ניתן לקבוע'+''') as D
 ,d.CalibratorAssigmentDate
 ,d.CustomerName
 ,d.IsLatestOrder
-,SUM(IIF(d.IsLatestOrder = 1,1,NULL)) OVER( ORDER BY d.DeviceStatus) as OverallDevicesCount
-,SUM(IIF(d.IsLatestOrder = 1 AND COALESCE(d.CalibratioinDate,''1900-01-01'') <= @Today,1,NULL)) OVER( ORDER BY d.DeviceStatus) as ExpiredevicesCount
-,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.CalibratioinDate > @Today,1,NULL)) OVER( ORDER BY d.DeviceStatus),0) as CalibratedDevicesCount
-,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.DeviceStatus=N'''+N'מחכה לכיול'+''',1,NULL)) OVER( ORDER BY d.DeviceStatus),0) as DevicesWaitingForCalibrationCount
+,SUM(IIF(d.IsLatestOrder = 1,1,NULL)) OVER() as OverallDevicesCount
+,SUM(IIF(d.IsLatestOrder = 1 AND COALESCE(d.CalibratioinDate,''1900-01-01'') <= @Today,1,NULL)) OVER() as ExpiredevicesCount
+,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.CalibratioinDate > @Today,1,NULL)) OVER(),0) as CalibratedDevicesCount
+,COALESCE(SUM(IIF(d.IsLatestOrder = 1 AND d.DeviceStatus IN (N'''+N'מחכה לכיול'+''',N'''+N'ממתין לכיול'+'''),1,NULL)) OVER(),0) as DevicesWaitingForCalibrationCount
 FROM ds as d
 )
 /* MBA-1016: adding or renaming an output column? Update the @SortColumn allow-list too. */
@@ -188,7 +199,7 @@ SELECT
 ,ds.ExpiredevicesCount
 ,ds.CalibratedDevicesCount
 ,ds.DevicesWaitingForCalibrationCount
-,SUM(IsLatestOrder) OVER( ORDER BY ds.DeviceStatus) as ItemsCount
+,SUM(IsLatestOrder) OVER() as ItemsCount
 FROM devices_cnt as ds
 WHERE ds.IsLatestOrder = 1'
 ,CASE WHEN @GlobalSearch IS NOT NULL THEN ' AND CONCAT(ds.DeviceDescription,ds.SerialNumber,ds.CalibratorFirstName,ds.CalibratorLastName,ds.CalibratorPhoneNumber) LIKE N''%'' + @GlobalSearch + N''%'' ' ELSE ' ' END
