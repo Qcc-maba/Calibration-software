@@ -13,7 +13,7 @@
 
     Written only by dbo.AssignMeasurmentDevicesToCalibrator, when the app names the station it runs on
     (@WorkstationName, which ComServer reports as Environment.MachineName - the same name MBA-1122's
-    dbo.LoggerStationComPort uses). A save with no station name (a page not on a station, an older
+    dbo.LoggerStationComPort used; that table was dropped in MBA-1129). A save with no station name (a page not on a station, an older
     installer) leaves the row as it was. Read by dbo.GetStationNetworkLoggers, which each station's
     ComServer calls for the network loggers to dial.
 

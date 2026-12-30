@@ -75,13 +75,21 @@ namespace Maba.VCT.Core
                     RecordBrowserEvent(client, message);
                     return;
                 }
-                /*  MBA-1122: which station PC this is. A serial logger's COM port is kept per station
-                    (dbo.LoggerStationComPort), and the browser has no other way to learn the PC's name.
-                    Read-only, nothing journaled. An older VCT answers "unknown op", and the app then
-                    saves and reads the port on the logger row, as before. */
+                /*  MBA-1122: which station PC this is. The browser has no other way to learn the PC's name,
+                    and saves send it so the USB/network choice is kept per station (MBA-1071 / MBA-1126;
+                    MBA-1129 dropped the per-station COM port it was first added for). Read-only, nothing
+                    journaled. An older VCT answers "unknown op", and the app then saves with no station. */
                 if (string.Equals(op, "GetStation", StringComparison.OrdinalIgnoreCase))
                 {
                     Reply(client, new JObject { ["op"] = "Station", ["name"] = Environment.MachineName });
+                    return;
+                }
+                /*  MBA-1129: the instruments this station has identified, so the logger dialog can say whether the
+                    chosen logger is connected and pre-select the one that is (matching the serial to the database).
+                    Read-only, nothing journaled. An older VCT answers "unknown op"; the app then shows no status. */
+                if (string.Equals(op, "GetDevices", StringComparison.OrdinalIgnoreCase))
+                {
+                    Reply(client, new JObject { ["op"] = "Devices", ["devices"] = DescribeDevices() });
                     return;
                 }
                 // MBA-634 (review of #143, round 3): these read or change what the events wrote, so they wait for the
@@ -805,6 +813,175 @@ namespace Maba.VCT.Core
         }
 
         /// <summary>
+        /// MBA-1129: one entry per identified device, for <c>{"op":"GetDevices"}</c>:
+        /// <c>{"sn","model","serial","family","link","tunnel","connected","loggerId"}</c>. <c>serial</c> is the unit serial
+        /// in the SN (<see cref="DeviceUnitSn"/>; null when the instrument reports none, e.g. a 2625A whose serial was
+        /// never written, or the 34401A), <c>link</c> the port or address it is on, <c>tunnel</c> the tunnel's name
+        /// ("DB 31-83" for a network logger loaded from the database), <c>loggerId</c> the MABA id the station has
+        /// learnt for it, if any. A device whose link dropped stays listed, not connected, until it is identified again.
+        /// </summary>
+        internal JArray DescribeDevices()
+        {
+            var hosts = new List<HardwareDeviceHost>();
+            DeviceHost_Slim.MyReadLock(list => hosts.AddRange(list.Values));
+
+            var devices = new JArray();
+            var settings = HardwareBL_Settings.Read();
+            var identifiedLinks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var h in hosts.Where(h => h != null && !string.IsNullOrEmpty(h.SN)).OrderBy(h => h.SN, StringComparer.Ordinal))
+            {
+                var com = h.InternalComLayer;
+                devices.Add(new JObject
+                {
+                    ["sn"] = h.SN,
+                    ["model"] = DeviceUnitSn.ModelOf(h.SN),
+                    ["serial"] = DeviceUnitSn.SerialOf(h.SN),
+                    ["family"] = h.BL?.SettingsFamily,
+                    ["link"] = DescribeLink(com),
+                    ["tunnel"] = com?.ParentTunnel?.Name,
+                    ["connected"] = h.IsConnected,
+                    ["loggerId"] = h.LastKnownLoggerId,
+                    // MBA-1129
+                    ["identified"] = true,
+                    ["boundLoggerId"] = LoggerUnitBindings.LoggerIdOfDevice(h.SN),
+                    ["config"] = settings.HasUnitConfig(h.BL?.SettingsFamily, h.SN) ? "unit" : "family",
+                    ["conflictLink"] = DescribeLink(h.OtherLiveLink),
+                });
+                var link = DescribeLink(com);
+                if (link != null) identifiedLinks.Add(link);
+                var other = DescribeLink(h.OtherLiveLink);
+                if (other != null) identifiedLinks.Add(other);
+            }
+
+            /*  MBA-1129: links that are up but whose device is not identified yet - identification waits for the first
+                Status:Start on a station with configured tunnels. A network logger loaded from the database is dialled
+                at startup and its tunnel names it ("DB 31-83"), so it is listed by its MABA id. A serial port that port
+                discovery heard is listed below, with its reply. */
+            var pending = new List<IDeviceHost>();
+            DeviceHost_Pending_Slim.MyReadLock(list => pending.AddRange(list.Where(p => p?.D != null && !p.Remove).Select(p => p.D)));
+            foreach (var p in pending.OfType<HardwareDeviceHost>())
+            {
+                if (!p.IsConnected) continue;
+                var com = p.InternalComLayer;
+                var link = DescribeLink(com);
+                if (link == null || identifiedLinks.Contains(link) || _discoveredIdentities.ContainsKey(link)) continue;
+                var tunnel = com?.ParentTunnel;
+                var fromDatabase = Settings.DatabaseTunnels.IsFromDatabase(tunnel);
+                devices.Add(new JObject
+                {
+                    ["sn"] = null,
+                    ["model"] = null,
+                    ["serial"] = null,
+                    ["family"] = null,
+                    ["link"] = link,
+                    ["tunnel"] = tunnel?.Name,
+                    ["connected"] = true,
+                    ["loggerId"] = fromDatabase ? Settings.DatabaseTunnels.MabaIdOf(tunnel) : null,
+                    ["identified"] = false,
+                    ["boundLoggerId"] = null,
+                    ["config"] = null,
+                    ["conflictLink"] = null,
+                    ["idn"] = null,
+                });
+                identifiedLinks.Add(link);
+            }
+
+            /*  MBA-1129: units port discovery heard answer *IDN? that are not identified yet. On a station with configured
+                tunnels identification waits for the first Status:Start, so at the first Confirm the dialog would see no
+                unit at all; their discovery reply already says which model and serial they are. Only ports that still
+                exist and that no identified device uses. */
+            var present = ListPresentSerialPorts?.Invoke();
+            foreach (var found in _discoveredIdentities.ToArray().OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (identifiedLinks.Contains(found.Key)) continue;
+                if (present != null && !present.Contains(found.Key)) continue;
+                var sn = SnFromIdentification(found.Value);
+                devices.Add(new JObject
+                {
+                    ["sn"] = sn,
+                    ["model"] = sn != null ? DeviceUnitSn.ModelOf(sn) : null,
+                    ["serial"] = sn != null ? DeviceUnitSn.SerialOf(sn) : null,
+                    ["family"] = sn != null ? settings.FamilyKeyBySN(sn) : null,
+                    ["link"] = found.Key,
+                    ["tunnel"] = null,
+                    ["connected"] = true,
+                    ["loggerId"] = null,
+                    ["identified"] = false,
+                    ["boundLoggerId"] = sn != null ? LoggerUnitBindings.LoggerIdOfDevice(sn) : null,
+                    ["config"] = null,
+                    ["conflictLink"] = null,
+                    ["idn"] = found.Value,
+                });
+            }
+            return devices;
+        }
+
+        /// <summary>MBA-1129: the *IDN? reply port discovery read on each serial port, by port name.</summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _discoveredIdentities =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>MBA-1129: keeps the reply port discovery read on <paramref name="port"/>, for GetDevices.</summary>
+        internal void RememberDiscoveredIdentity(string port, string identification)
+        {
+            if (string.IsNullOrWhiteSpace(port) || string.IsNullOrWhiteSpace(identification)) return;
+            _discoveredIdentities[port.Trim()] = identification.Trim();
+            // review of #181: a setup for this unit's serial waits for it instead of going to another logger's unit
+            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(SnFromIdentification(identification));
+        }
+
+        /// <summary>
+        /// Review of #181: forgets the reply port discovery read on <paramref name="port"/> - its link closed, or a later
+        /// probe of the port got no reply - so GetDevices no longer lists a unit that stopped answering.
+        /// </summary>
+        internal void ForgetDiscoveredIdentity(string port)
+        {
+            if (string.IsNullOrWhiteSpace(port)) return;
+            if (_discoveredIdentities.TryRemove(port.Trim(), out var reply))
+                HardwareBL_Settings.ForgetUnitSeenBeforeIdentification(SnFromIdentification(reply));
+        }
+
+        /// <summary>
+        /// MBA-1129: the SN identification would give a discovery reply - "FLUKE,2625A_0021337", "DAQ-9600_GEY150853" -
+        /// for the families that carry a unit serial; otherwise the reply's first two fields (vendor and model), or null.
+        /// </summary>
+        internal static string SnFromIdentification(string reply)
+        {
+            if (string.IsNullOrWhiteSpace(reply)) return null;
+            var text = reply.Trim();
+            if (text.IndexOf("DAQ-9600", StringComparison.OrdinalIgnoreCase) >= 0)
+                return HardwareDeviceHost.Daq9600Sn(text);
+            var fluke = text.IndexOf("FLUKE", StringComparison.Ordinal);
+            if (fluke >= 0)
+                return DeviceUnitSn.FlukeSn(text.Substring(fluke));
+            var parts = text.Split(',');
+            return parts.Length >= 2 ? parts[0].Trim() + "," + parts[1].Trim() : null;
+        }
+
+        /// <summary>MBA-1129: the COM ports present now, for GetDevices; replaceable in tests.</summary>
+        internal Func<HashSet<string>> ListPresentSerialPorts = PresentSerialPorts;
+
+        /// <summary>The COM ports Windows lists now, or null when they cannot be read (then none is filtered out).</summary>
+        private static HashSet<string> PresentSerialPorts()
+        {
+            try
+            {
+                return new HashSet<string>(System.IO.Ports.SerialPort.GetPortNames(), StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>The port ("COM4") or address ("10.3.3.43:3490") a device is on, else the link's title.</summary>
+        private static string DescribeLink(ComLayer.IComLayer com)
+        {
+            if (com == null) return null;
+            if (com is ComLayer.SerialCom serial) return serial.PortName;
+            return com.Title;
+        }
+
+        /// <summary>
         /// The LoggerData lines for one journal reading, labelled for <paramref name="client"/> exactly
         /// as <see cref="BroadcastToWebSockets"/> labels a live one, with Seq and Session added.
         /// </summary>
@@ -820,14 +997,25 @@ namespace Maba.VCT.Core
             var serial = reading.Serial ?? string.Empty;
             var defaults = new ChannelLabel(serial, serial, "LIVE",
                 HardwareBL_Settings.Read().DefaultUnitsForDeviceSN(serial), "2");
-            var fallback = new ChannelLabel(client.AssociatedDeviceId, client.AssociatedLoggerId,
-                client.AssociatedBatchId, client.AssociatedUnits, client.AssociatedResolution);
-
             Device.HardwareDeviceHost device = null;
             DeviceHost_Slim.MyReadLock(list => list.TryGetValue(serial, out device));
             if (device != null)
             {
                 ResolveAndRememberLoggerId(client, device);
+            }
+
+            // MBA-1129: the live labels exactly as the broadcast picks them (a unit bound by serial: its logger's)
+            IReadOnlyDictionary<int, ChannelLabel> liveLabels;
+            ChannelLabel fallback;
+            if (device != null)
+            {
+                SelectLabels(client, device, out liveLabels, out fallback);
+            }
+            else
+            {
+                liveLabels = client.ChannelLabels;
+                fallback = new ChannelLabel(client.AssociatedDeviceId, client.AssociatedLoggerId,
+                    client.AssociatedBatchId, client.AssociatedUnits, client.AssociatedResolution);
             }
 
             var suffix = string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", reading.Seq, reading.SessionId);
@@ -842,7 +1030,7 @@ namespace Maba.VCT.Core
             // setup of that time gave no sensor goes out under the logger itself, never under the sensor this
             // connection associated last, which may be another logger's (review of #123).
             if (reading.Labels != null) fallback = new ChannelLabel(null, reading.MabaId, null, null, null);
-            var lines = BuildLoggerDataLines(parts, reading.Labels ?? client.ChannelLabels, fallback, defaults,
+            var lines = BuildLoggerDataLines(parts, reading.Labels ?? liveLabels, fallback, defaults,
                 FormatLoggerDataTime(reading.Time, DateTime.Now));
             for (int i = 0; i < lines.Count; i++)
             {

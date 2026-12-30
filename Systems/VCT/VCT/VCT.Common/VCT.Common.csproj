@@ -77,7 +77,7 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="CalibratorSession.cs" />
+    <Compile Include="CalibratorSession.cs" />
     <Compile Include="API\BaseRequest.cs" />
     <Compile Include="API\BaseResponse.cs" />
     <Compile Include="API\RemoteProtocolService\InitChannelsRequest.cs" />
@@ -112,6 +112,8 @@
     <Compile Include="Protocol Parser\WebSocketMessage\SensorsAssociationMessage.cs" />
     <Compile Include="Protocol Parser\WebSocketMessage\StatusMessage.cs" />
     <Compile Include="Protocol Parser\WebSocketProtocolParaser.cs" />
+    <Compile Include="Settings\DeviceUnitSn.cs" />
+    <Compile Include="Settings\LoggerUnitBindings.cs" />
     <Compile Include="Settings\HardwareBL_DeviceType.cs" />
     <Compile Include="Settings\HardwareBL_Settings.cs" />
     <Compile Include="Settings\SensorType.cs" />

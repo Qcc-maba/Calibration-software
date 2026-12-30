@@ -31,8 +31,7 @@ DROP TABLE IF EXISTS #Configured;
 CREATE TABLE #Configured (LoggerMeasurementDeviceId INT, FlowRate NVARCHAR(20), Interval INT,
                           CommunicationProtocol NVARCHAR(100), CommunicationDetails NVARCHAR(100),
                           MabaID NVARCHAR(100), Model NVARCHAR(200), Manufacturer NVARCHAR(200),
-                          ConnectionPoints INT, CountAssignedLoggers INT,
-                          PortSavedOnStation BIT);   /* MBA-1122 */
+                          ConnectionPoints INT, CountAssignedLoggers INT);   /* MBA-1129: PortSavedOnStation gone */
 DROP TABLE IF EXISTS #Others;
 CREATE TABLE #Others (UserId INT, FullName NVARCHAR(200), OwnedSince DATETIME2);
 DROP TABLE IF EXISTS #Taken;

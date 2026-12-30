@@ -93,7 +93,39 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             Action<string, string, string> alert = (type, message, channel) => HW_Device?.RaiseAlert(type, message, channel);
             _certificates = new ChannelCertificates(HC, Tag, alert);
             _disconnects = new ChannelDisconnects(Tag, alert);
-            settings.Daq9600.ChannelMastersChanged += _certificates.OnAssociated;
+            // MBA-1129: listens to its unit's setup - the family block until the unit gets its own copy
+            settings.UnitConfigCreated += OnUnitConfigCreated;
+            FollowChannelMasters();
+        }
+
+        /// <summary>
+        /// MBA-1129: the setup this unit runs - its own copy once a second unit was configured on this station, else
+        /// the family block (HardwareBL_Settings.ConfigFor). Read once per method.
+        /// </summary>
+        private HardwareBL_DeviceType Cfg => settings.ConfigFor(SETTINGS_FAMILY, UnitSn);
+
+        private readonly object _mastersSourceLock = new object();
+        private HardwareBL_DeviceType _mastersSource;
+
+        /// <summary>MBA-1129: moves the ChannelMastersChanged subscription to the setup the unit runs now.</summary>
+        private void FollowChannelMasters()
+        {
+            var target = Cfg;
+            if (target == null) return;
+            lock (_mastersSourceLock)
+            {
+                if (ReferenceEquals(_mastersSource, target)) return;
+                if (_mastersSource != null) _mastersSource.ChannelMastersChanged -= _certificates.OnAssociated;
+                target.ChannelMastersChanged += _certificates.OnAssociated;
+                _mastersSource = target;
+            }
+        }
+
+        private void OnUnitConfigCreated(string family, string deviceSn, HardwareBL_DeviceType copy)
+        {
+            if (string.Equals(family, SETTINGS_FAMILY, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(deviceSn, UnitSn, StringComparison.OrdinalIgnoreCase))
+                FollowChannelMasters();
         }
 
         /// <summary>The log prefix for a unit: its SN, or "DAQ-9600" when there is none.</summary>
@@ -111,18 +143,20 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             Interlocked.Increment(ref _generation);
             _consecutiveFailures = 0;
 
-            HardwareBL_Settings.RegisterActiveFamily(SETTINGS_FAMILY);
+            // MBA-1129: and which unit, so two units can each keep their own setup.
+            HardwareBL_Settings.RegisterActiveUnit(SETTINGS_FAMILY, UnitSn);
 
             // MBA-967: the operator's first Confirm arrives before this BL exists and is held; applied here, before
             // the setup reads the settings, so the first init already scans the operator's channels.
-            var held = settings.ApplyPendingWebSocketConfig(SETTINGS_FAMILY, DateTime.UtcNow, out var ambiguous);
+            var held = settings.ApplyPendingWebSocketConfig(SETTINGS_FAMILY, UnitSn, DateTime.UtcNow, out var ambiguous);
+            FollowChannelMasters();
             if (held != null)
                 Libs.Trace.Tracer.Info("[WS->HW] Applied the configuration received before the logger was identified: {0}", held);
             else if (ambiguous != null)
                 Libs.Trace.Tracer.Info("[WS->HW] Configurations for loggers {0} were held before any logger was identified; " +
                                        "cannot tell which is this one, so none was applied. Using the current settings until the next Confirm.", ambiguous);
 
-            var family = FillMissingFromDefaults(settings.Daq9600);
+            var family = FillMissingFromDefaults(Cfg);
             _function = Daq9600Readings.FunctionFor(family.Sensor);
             _scan = Daq9600Readings.ScanOrder(family.Channels, _function, out var rejected);
             if (rejected.Count > 0)
@@ -218,7 +252,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             switch (singleState.CurrentStep)
             {
                 case 0:
-                    var commands = Daq9600Readings.SetupCommands(_function, settings.Daq9600.Sensor, _scan, settings.Daq9600.MeasurementRate);
+                    var cfg = Cfg;
+                    var commands = Daq9600Readings.SetupCommands(_function, cfg.Sensor, _scan, cfg.MeasurementRate);
                     if (commands == null)
                     {
                         Libs.Trace.Tracer.Info("[{0}] Nothing to set up: function {1}, {2} channel(s) - no readings until the settings name " +
@@ -285,7 +320,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         private TimeSpan Interval()
         {
-            var requested = settings.Daq9600.Interval;
+            var requested = Cfg.Interval;
             var interval = ClampInterval(requested);
             if (interval.TotalSeconds < requested && _cappedIntervalLogged != requested)
             {
@@ -370,7 +405,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             if (HW_Device == null) return;
 
-            var family = settings.Daq9600;
+            var family = Cfg;
             var sensors = family.ChannelMasters ?? ChannelMasterMap.Empty;
             var channels = new Newtonsoft.Json.Linq.JArray();
             var raw = new List<double?>(scan.Count);
@@ -452,7 +487,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 Libs.Trace.Tracer.Info("[Journal] DAQ-9600 sweep not journaled: {0}", ex.Message);
             }
 
-            var family = settings.Daq9600;
+            var family = Cfg;
             var sensors = family.ChannelMasters ?? ChannelMasterMap.Empty;
             var channels = new List<int>();
             var sent = new List<double>();

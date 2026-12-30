@@ -55,7 +55,6 @@ JOIN dbo.MeasurementDevicesMainClasses AS mc ON md.MainClassId = mc.Id
 WHERE mc.NameEnglish = 'Data logger' AND md.IsDeleted = 0 AND md.MabaID IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM dbo.SensorToLoggerRelation AS r WHERE r.LoggerMeasurementDeviceId = md.ID)
   AND NOT EXISTS (SELECT 1 FROM dbo.ChannelsToSensorRelation AS c WHERE c.LoggerMeasurementDeviceId = md.ID)
-  AND NOT EXISTS (SELECT 1 FROM dbo.LoggerStationComPort AS p WHERE p.LoggerMeasurementDeviceId = md.ID)
   AND NOT EXISTS (SELECT 1 FROM dbo.LoggerLastStation AS s WHERE s.LoggerMeasurementDeviceId = md.ID)
 ORDER BY md.ID;
 
@@ -256,7 +255,6 @@ INSERT @Out (Test, Expected, Actual, Result) VALUES
    --------------------------------------------------------------------------------------------- */
 DECLARE @Left INT = (SELECT COUNT(*) FROM dbo.SensorToLoggerRelation WHERE LoggerMeasurementDeviceId = @L)
                   + (SELECT COUNT(*) FROM dbo.ChannelsToSensorRelation WHERE LoggerMeasurementDeviceId = @L)
-                  + (SELECT COUNT(*) FROM dbo.LoggerStationComPort WHERE LoggerMeasurementDeviceId = @L)
                   + (SELECT COUNT(*) FROM dbo.LoggerLastStation WHERE LoggerMeasurementDeviceId = @L)
                   + IIF(EXISTS (SELECT 1 FROM dbo.MeasurementDevices WHERE ID = @L
                                 AND (ISNULL(IP, N'') <> ISNULL(@IpBefore, N'')
