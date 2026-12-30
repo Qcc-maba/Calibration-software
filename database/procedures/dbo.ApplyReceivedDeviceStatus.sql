@@ -28,6 +28,12 @@
          taken goes back to no status, which is what it would have had without this procedure.
          Only step 1's: an AwaitingCalibration a person set has a history row and is kept. Its progress and result
          are then read from Priority (dbo.fnCalibrationConclusion, dbo.vwOrderDetailsItemsPriorityStatus).
+      3. NOT THE APP'S OWN DOCS, NOR OLD ONES (STAGE pre-flight, 2026-12-30): step 1 also skips a Doc the app
+         has sent anything to Priority for (any row in dbo.PriorityStatusOutbox, whatever its state) - the app
+         already worked on that device, so "awaiting" would move it backward (on STAGE: a Doc the app took
+         through PI and UG, and one whose AC was Loaded before Priority's log showed it) - and a device received
+         more than @MaxAgeDays ago (default 90): a receipt months old with only AA in the log is a leftover,
+         not a device waiting at the bench (STAGE: 7 such Docs from May to August 2026).
     It never touches any other status, so it can never move a device backward from a step the app
     or a person set. A device calibrated in the app gets its AC into the outbox when the calibration
     opens, so step 2 never applies to it.
@@ -41,6 +47,7 @@
 
         @Apply = 0 : dry run (default). Counts what would change and lists a sample. Writes nothing.
         @Apply = 1 : writes.
+        @MaxAgeDays : how far back a receipt counts (default 90 days).
 
     Idempotent: a second run reports zero. Run hourly after dbo.RefreshPriorityCalibrationStatus,
     which calls it (the AC/GR steps that decide step 2 arrive there).
@@ -50,7 +57,8 @@ SET ANSI_NULLS ON;
 GO
 
 CREATE OR ALTER PROCEDURE dbo.ApplyReceivedDeviceStatus
-    @Apply BIT = 0
+    @Apply BIT = 0,
+    @MaxAgeDays INT = 90
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -95,7 +103,11 @@ BEGIN
     WHERE i.IsDeleted = 0
       AND i.CalibrationStatusId IS NULL
       AND ISNULL(i.DOC_N, 0) <> 0
-      AND NOT EXISTS (SELECT 1 FROM #TakenByMaba2000 AS t WHERE t.Doc = i.Doc);
+      AND NOT EXISTS (SELECT 1 FROM #TakenByMaba2000 AS t WHERE t.Doc = i.Doc)
+      /* the app's own Docs: the app already worked on the device */
+      AND NOT EXISTS (SELECT 1 FROM dbo.PriorityStatusOutbox AS o WHERE o.Doc = i.Doc)
+      /* nor a receipt months old: a leftover, not a device at the bench */
+      AND COALESCE(i.CustomerReceivingDate, i.CreatedDate) >= DATEADD(DAY, -@MaxAgeDays, CAST(SYSUTCDATETIME() AS DATE));
 
     INSERT INTO #Change (OrderDetailId, OrderDetailsItemId, Doc, Action_)
     SELECT i.OrderDetailId, i.OrderDetailsItemId, i.Doc, 'release'
