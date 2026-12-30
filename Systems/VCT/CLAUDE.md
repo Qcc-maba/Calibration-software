@@ -311,7 +311,8 @@ legacy       CMD:"Alert", DeviceID:"FLUKE,2625A", LoggerID:"FLUKE,2625A", BatchI
   USB replug, sensor out  Channel 14 disconnected ... → Logger 21-337 disconnected → Logger 21-337 reconnected → nothing more about 14
   ```
 - Same limit as LoggerData: labels are per socket and per channel number, so two loggers on one socket
-  with overlapping channel numbers would share a label.
+  with overlapping channel numbers would share a label - except a unit bound to its logger by serial,
+  which is labelled from its own logger's labels (MBA-1129, below).
 
 ## Several sensors on one logger: channels add up, readings carry their own sensor (MBA-967)
 
@@ -334,8 +335,50 @@ and every reading labelled as B's:
   `ServerCore.BuildLoggerDataLines` sends **one `LoggerData` line per distinct label**, same `Time`, in
   the unchanged line format; unlabelled channels go under `Associated*` (the last association) as
   before. With no labels the output is byte-identical to the old single line. Labels are keyed by
-  channel number only, per socket — with two loggers on one socket using the same channel numbers they
-  would collide (as the single association always did).
+  channel number, per socket — with two loggers on one socket using the same channel numbers they
+  would collide (as the single association always did). The host also keeps them per logger
+  (`ChannelLabelsFor` / `FallbackFor`); a unit bound by serial uses those (MBA-1129).
+
+## Two units of one model on one station (MBA-1129)
+
+Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 comment 39457.
+
+- **Identity.** A unit that reports a serial in `*IDN?` gets its own SN: `FLUKE,2625A_0021337`,
+  `DAQ-9600_GEY150853` (`DeviceUnitSn`). A 2625A reports serial 0 until `SERIAL` is written once on the
+  bench (write-once EEPROM); then it is model-only (`FLUKE,2625A`), as before. Family matching looks at the
+  model part only (`DeviceUnitSn.ModelOf`). Two units with no serial share one SN and cannot share a
+  station: the second link takes the host over and `GetDevices` reports `conflictLink`.
+- **Which logger is which unit.** The app sends `LoggerSerial` (the logger's
+  `MeasurementDevices.SerialNumber`) in LoggerConfiguration - after `LoggerID`, **before `BatchChannels`**,
+  which closes the entry - and in SensorsAssociation and Status, never last. `LoggerUnitBindings` keeps
+  MABA id ↔ serial, one to one, compared without spaces, case or leading zeros.
+- **Setup per unit, only when needed.** `HardwareBL_Settings.ConfigFor(family, sn)` is the family block
+  until a message for one unit arrives while another unit of the family is live (`RegisterActiveUnit`).
+  Then every live unit of the family gets its own copy (`EnsureUnitConfig`, frozen at what it runs) and the
+  message changes only its unit. A lone unit, a model-only SN and a message without a serial keep the
+  family block - byte-for-byte the old behaviour. Hydra2 and DAQ-9600 read `ConfigFor`; Hydra3 and the
+  rest still read their family block.
+- **Routing** (`TryRoute`): the serial finds the live unit; with none, the family as before (Masters,
+  else the one live family) - one unit of it takes the setup whatever serial it reports (the app warns);
+  with several, only a unit without a serial can be the logger's, else the setup is held for the serial.
+  `ApplyPendingWebSocketConfig(family, sn, …)` applies a setup held for that unit's serial first; setups
+  held for other serials stay.
+- **Re-init, Stop/Start.** `LiveHardwareReconfiguredEventArgs.UnitSn` marks only that unit; a family-block
+  change marks the units without a copy. Status reaches the logger's unit by serial or binding; without
+  one, the family less any unit bound to another logger.
+- **Names and labels.** A bound unit is named by its own logger (`ResolveAndRememberLoggerId`,
+  `LearnLoggerIdFromClients`), never by a tab that configured another logger, and is labelled from
+  that logger's labels (`ServerCore.SelectLabels`) in LoggerData, alerts and the journal feed.
+- **Journal.** `LoggerBound` carries `"by":"serial"` for a binding made by serial. After a restart that
+  binding holds again, and a session that bound two or more units of a family restores each into its own
+  copy (`RestoreUnitConfig`); a one-unit session restores into the family block.
+- **Sign-in DB reload** (`CalibratorDeviceConfigFromDb`) still writes the family block only. A unit with its
+  own copy keeps the page's last Confirm.
+- **`{"op":"GetDevices"}`** lists each identified unit (`sn, model, serial, family, link, tunnel,
+  connected, loggerId, identified:true, boundLoggerId, config: unit|family, conflictLink`), plus serial
+  ports whose `*IDN?` reply port discovery read but that are not identified yet (`identified:false`,
+  `idn`): on a station with configured tunnels identification waits for the first Start, and the dialog
+  must still see the unit at the first Confirm.
 
 ## VCT runtime: discovery, the device tick, and identification
 
