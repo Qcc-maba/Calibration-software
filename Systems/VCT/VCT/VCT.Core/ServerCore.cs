@@ -282,9 +282,26 @@ namespace Maba.VCT.Core
         {
             if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) return false;
             if (unitSn != null) return string.Equals(dev.SN, unitSn, StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(loggerId)) return true;
             var boundTo = LoggerUnitBindings.LoggerIdOfDevice(dev.SN);
-            return boundTo == null || string.IsNullOrWhiteSpace(loggerId)
-                   || string.Equals(boundTo, loggerId.Trim(), StringComparison.OrdinalIgnoreCase);
+            if (boundTo != null) return string.Equals(boundTo, loggerId.Trim(), StringComparison.OrdinalIgnoreCase);
+            return CouldBeLoggerOf(loggerId, dev);
+        }
+
+        /// <summary>
+        /// MBA-1129: whether logger <paramref name="loggerId"/> may be the one <paramref name="device"/> is, judged by the
+        /// serial the logger is bound to. Not when that serial is another known unit's (live or unplugged); not when the
+        /// device reports a serial of its own that differs - another device (decision 2026-12-30, Jira 39466). A device
+        /// that reports no serial cannot be told apart and stays a candidate, as does a logger bound to no serial.
+        /// </summary>
+        internal static bool CouldBeLoggerOf(string loggerId, Device.HardwareDeviceHost device)
+        {
+            var serial = LoggerUnitBindings.SerialOf(loggerId);
+            if (serial == null) return true;
+            var ownSerial = DeviceUnitSn.SerialOf(device?.SN);
+            if (ownSerial != null) return DeviceUnitSn.SameSerial(serial, ownSerial);
+            return !HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out _, out var sn, out _)
+                   || string.Equals(sn, device?.SN, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -854,6 +871,18 @@ namespace Maba.VCT.Core
             labels = wsHost.ChannelLabels;
             fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
                 wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
+
+            // Review of #181 (round 3): a label of a logger that cannot be this device (bound to another unit's serial,
+            // or to a serial other than the one this device reports) does not label its readings.
+            if (!LoggerUnitBindings.Any || device == null) return;
+            if (labels.Values.Any(l => l != null && !string.IsNullOrWhiteSpace(l.LoggerId) && !CouldBeLoggerOf(l.LoggerId, device)))
+            {
+                labels = labels.Where(kv => kv.Value == null || string.IsNullOrWhiteSpace(kv.Value.LoggerId)
+                                            || CouldBeLoggerOf(kv.Value.LoggerId, device))
+                               .ToDictionary(kv => kv.Key, kv => kv.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(fallback.LoggerId) && !CouldBeLoggerOf(fallback.LoggerId, device))
+                fallback = new ChannelLabel(null, null, null, null, null);
         }
 
         /// <summary>
@@ -865,13 +894,8 @@ namespace Maba.VCT.Core
             if (known == null || known.Count == 0 || !LoggerUnitBindings.Any) return known;
             // review of #181: only an id whose serial is ANOTHER known unit's (live or unplugged) - a logger bound to a serial no live unit
             // reports (a unit with serial 0, or a database serial that differs) is still this device's candidate
-            return known.Where(id =>
-            {
-                var serial = LoggerUnitBindings.SerialOf(id);
-                return serial == null
-                       || !HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out _, out var sn, out _)
-                       || string.Equals(sn, device?.SN, StringComparison.OrdinalIgnoreCase);
-            }).ToList();
+            // round 3: and not one bound to a serial other than the one this device reports (CouldBeLoggerOf)
+            return known.Where(id => CouldBeLoggerOf(id, device)).ToList();
         }
 
         /// <summary>

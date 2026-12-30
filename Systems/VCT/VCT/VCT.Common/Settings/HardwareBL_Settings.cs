@@ -601,6 +601,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
         {
             var serial = DeviceUnitSn.NormalizeSerial(DeviceUnitSn.SerialOf(deviceSn));
             if (serial == null) return;
+            // only a unit of a family that registers its units, or the setup would wait for one that never registers
+            var family = Read().FamilyKeyBySN(deviceSn);
+            if (family == null || !UnitFamilies.Contains(family)) return;
             lock (_activeFamiliesLock) { _seenSerials.Add(serial); }
         }
 
@@ -618,6 +621,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             if (s == null) return false;
             lock (_activeFamiliesLock) { return _seenSerials.Contains(s); }
         }
+
+        /// <summary>
+        /// MBA-1129: the families whose BL registers the unit it drives (Hydra2DeviceBL, Daq9600BL) and so can keep a
+        /// setup per unit. The rest keep one setup per family and never register a unit.
+        /// </summary>
+        public static readonly IReadOnlyCollection<string> UnitFamilies =
+            new HashSet<string>(new[] { "Hydra2", "Daq9600" }, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The SNs of the family's live units, in a stable order; empty for a family no unit registered.</summary>
         public static List<string> UnitsOf(string familyName)
@@ -977,6 +987,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
             // it is another device. The setup waits for the logger's own unit; the dialog blocks Confirm and names the
             // device that is connected. Only a unit with no serial cannot be told apart, and still takes it.
             if (serial != null && units.Count == 1 && DeviceUnitSn.SerialOf(units[0]) != null)
+                return false;
+
+            // Review of #181 (round 3): the same decision with no unit of the family connected - the setup waits for
+            // the logger's unit rather than go into the family block every unit identified later would run. Only for
+            // the families that keep units (UnitFamilies); the others never register one and are routed as before.
+            if (serial != null && units.Count == 0 && UnitFamilies.Contains(family))
                 return false;
 
             if (units.Count <= 1)

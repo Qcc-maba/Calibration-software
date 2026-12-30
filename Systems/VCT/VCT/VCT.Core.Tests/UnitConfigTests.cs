@@ -378,6 +378,39 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void NoUnitConnected_ASerialSetupWaitsInsteadOfTheFamilyBlock()
+        {
+            // review round 3: 21-337 ran alone (no copy) and is unplugged; the page re-sends 21-357's setup
+            HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);
+            HardwareBL_Settings.UnregisterActiveUnit(Family, Unit1);
+            LoggerUnitBindings.Clear();
+
+            Assert.IsNull(_s.ApplyWebSocketConfig("21-357", "0021357", "fast", "20", "7", out _));
+
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-357"));
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, _s.Hydra2type.Channels, "21-337 comes back to its own setup");
+        }
+
+        [TestMethod]
+        public void AFamilyThatKeepsNoUnitsIsRoutedAsBeforeWithASerial()
+        {
+            // the 34401A and the rest never register a unit; a Confirm with a serial must not wait forever
+            HardwareBL_Settings.RegisterActiveFamily("Agilent");
+            try
+            {
+                var summary = _s.ApplyWebSocketConfig("21-500", "MY12345", "fast", "20", "1", out var routed);
+
+                Assert.IsNotNull(routed);
+                Assert.AreEqual("Agilent", routed.Family);
+                Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-500"));
+            }
+            finally
+            {
+                HardwareBL_Settings.UnregisterActiveFamily("Agilent");
+            }
+        }
+
+        [TestMethod]
         public void AnUnpluggedUnitsSetupGoesToItsOwnCopy_NotTheOtherUnit()
         {
             HardwareBL_Settings.RegisterActiveUnit(Family, Unit1);

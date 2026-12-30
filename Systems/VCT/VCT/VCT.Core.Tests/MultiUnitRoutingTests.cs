@@ -327,6 +327,45 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(ServerCore.ResolveAndRememberLoggerId(tab, serialLess));
         }
 
+        private const string Configure999 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-999\",\"LoggerSerial\":\"0021999\","
+                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B9\",\"BatchChannels\":\"1\"}";
+
+        [TestMethod]
+        public void ALoggerWhoseUnitIsNotConnectedDoesNotNameAUnitWithAnotherSerial()
+        {
+            // review round 3: 21-999's unit (0021999) was never seen; the units here report other serials
+            var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(tab, Configure999);
+
+            Assert.IsNull(ServerCore.ResolveAndRememberLoggerId(tab, _host1));
+            Assert.IsNull(_host1.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void ALoggerWhoseUnitIsNotConnectedDoesNotLabelAUnitWithAnotherSerial()
+        {
+            var tab = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(tab, Configure999);
+            Send(tab, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-999\",\"LoggerSerial\":\"0021999\",\"DeviceID\":\"31-98\","
+                      + "\"BatchID\":\"B9\",\"BatchChannels\":\"1\",\"SendData\":\"true\"}");
+
+            ServerCore.SelectLabels(tab, _host1, out var labels, out var fallback);
+
+            Assert.IsFalse(labels.ContainsKey(1), "31-98 is 21-999's sensor, not this unit's");
+            Assert.IsNull(fallback.DeviceId);
+            Assert.IsNull(fallback.LoggerId);
+        }
+
+        [TestMethod]
+        public void AStopForALoggerWhoseUnitIsNotConnectedStopsNoUnitWithAnotherSerial()
+        {
+            Send("{\"CMD\":\"Status\",\"Value\":\"Stop\",\"LoggerSerial\":\"0021999\",\"DeviceID\":\"21-999\"}");
+            Tick();
+
+            Assert.AreEqual(0, _bl1.StopScanningCallCount);
+            Assert.AreEqual(0, _bl2.StopScanningCallCount);
+        }
+
         [TestMethod]
         public void AStartResumesOnlyTheStoppedUnitOfThatLogger()
         {
