@@ -367,7 +367,11 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   - else the family as before (Masters, else the one live family). One unit of it that reports a
     different serial is another device: the setup waits and the dialog blocks Confirm (decision
     2026-12-30). One unit with no serial cannot be told apart and takes it (the app warns). Several:
-    only a unit without a serial can be the logger's, else the setup waits.
+    only a unit without a serial can be the logger's, else the setup waits. None: the setup waits - for
+    `UnitFamilies` (Hydra2, Daq9600) only; the other families never register a unit and are routed as before.
+- **Which logger a device can be** (`ServerCore.CouldBeLoggerOf`, for names, labels and Status): a logger
+  bound to a serial is not a device that reports a different serial, nor another known unit. A device
+  that reports no serial stays a candidate.
 - **A message with no serial** (an older app) writes the family block while no unit of the family has a
   copy, as before. After a split it goes to the one unit not bound to another logger; with none or
   several it is neither applied nor held.
