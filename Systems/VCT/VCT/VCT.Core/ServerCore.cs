@@ -408,13 +408,14 @@ namespace Maba.VCT.Core
                         // instrument actually measures rather than assuming temperature.
                         var defaults = new ChannelLabel(device.SN, device.SN, "LIVE",
                             HardwareBL_Settings.Read().DefaultUnitsForDeviceSN(device.SN), "2");
-                        var fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
-                            wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
-
                         // MBA-967 (review of #30): a configured client teaches the device its MABA id
                         // with every scan, so a browser that reconnects later is told about this logger
                         // by that id, not by the serial, before it has sent its setup again.
                         ResolveAndRememberLoggerId(wsHost, device);
+
+                        // MBA-1129: a unit bound to its logger by serial is labelled with that logger's own
+                        // associations - another unit's on the same channel numbers must not label it.
+                        SelectLabels(wsHost, device, out var labels, out var fallback);
 
                         // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
                         // too, so a browser fed from the journal can tell a replay from a reading it has.
@@ -429,7 +430,7 @@ namespace Maba.VCT.Core
                         }
 
                         // MBA-967: one line per sensor, each labelled with its own association.
-                        foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        foreach (var line in BuildLoggerDataLines(parts, labels, fallback, defaults, timeStr))
                         {
                             var wsMessage = line + position;
                             com.SendString(wsMessage);
@@ -686,8 +687,18 @@ namespace Maba.VCT.Core
         /// </summary>
         internal static string ResolveAndRememberLoggerId(WebSocketDeviceHost wsHost, Device.HardwareDeviceHost device)
         {
-            var known = wsHost.KnownLoggerIds;
-            if (known.Count == 0) return device.LastKnownLoggerId;
+            // MBA-1129: a unit bound to its logger by serial is that logger, whatever the client names
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device.SN);
+            if (bound != null)
+            {
+                device.LastKnownLoggerId = bound;
+                return bound;
+            }
+
+            var named = wsHost.KnownLoggerIds;
+            if (named.Count == 0) return device.LastKnownLoggerId;
+            var known = UnboundLoggerIds(named);
+            if (known.Count == 0) return null;
 
             var loggerId = ResolveAlertLoggerId(known, device.BL?.SettingsFamily,
                 known.Count > 1 ? (Func<string, string>)(id => HardwareBL_Settings.Read().ResolveLiveFamilyKey(id)) : null);
@@ -727,6 +738,16 @@ namespace Maba.VCT.Core
             var family = device?.BL?.SettingsFamily;
             if (string.IsNullOrWhiteSpace(family)) return;
 
+            // MBA-1129: a unit bound to its logger by serial needs no client to name it
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device.SN);
+            if (bound != null)
+            {
+                if (string.Equals(bound, device.LastKnownLoggerId, StringComparison.Ordinal)) return;
+                device.LastKnownLoggerId = bound;
+                Libs.Trace.Tracer.Info("[Journal] #{0} is {1} (by serial, {2})", device.SN, bound, reason);
+                return;
+            }
+
             var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             WSDeviceHost_Slim.MyReadLock(list =>
             {
@@ -736,7 +757,7 @@ namespace Maba.VCT.Core
                     {
                         var com = wsHost.InternalComLayer;
                         if (com == null || !com.IsConnected) continue;
-                        var id = ResolveLoggerIdForFamily(wsHost.KnownLoggerIds, family,
+                        var id = ResolveLoggerIdForFamily(UnboundLoggerIds(wsHost.KnownLoggerIds), family,
                             loggerId => HardwareBL_Settings.Read().ResolveLiveFamilyKey(loggerId));
                         if (id != null) named.Add(id);
                     }
@@ -773,15 +794,14 @@ namespace Maba.VCT.Core
         {
             var loggerId = ResolveAndRememberLoggerId(wsHost, device);
 
-            var fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
-                wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
+            SelectLabels(wsHost, device, out var labels, out var fallback);
 
             ChannelLabel channelIds = null;
             if (!IsLoggerWideAlert(channel))
             {
                 if (string.Equals(alertType, "ChannelDisconnected", StringComparison.Ordinal))
                 {
-                    channelIds = ResolveAlertChannelIds(device.SN, wsHost.ChannelLabels, fallback, channel);
+                    channelIds = ResolveAlertChannelIds(device.SN, labels, fallback, channel);
                     wsHost.NoteChannelReportedDown(device.SN, channel, channelIds);
                 }
                 else if (string.Equals(alertType, "DataRestored", StringComparison.Ordinal))
@@ -790,7 +810,37 @@ namespace Maba.VCT.Core
                 }
             }
 
-            return BuildAlertLine(device.SN, loggerId, wsHost.ChannelLabels, fallback, alertType, message, localTime, channel, channelIds);
+            return BuildAlertLine(device.SN, loggerId, labels, fallback, alertType, message, localTime, channel, channelIds);
+        }
+
+        /// <summary>
+        /// MBA-1129: the labels for <paramref name="device"/>'s readings and alerts on one client. A unit bound to its
+        /// logger by serial gets that logger's own labels (<see cref="WebSocketDeviceHost.ChannelLabelsFor"/>); any
+        /// other device the client's labels as before.
+        /// </summary>
+        internal static void SelectLabels(WebSocketDeviceHost wsHost, Device.HardwareDeviceHost device,
+                                          out IReadOnlyDictionary<int, ChannelLabel> labels, out ChannelLabel fallback)
+        {
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device?.SN);
+            if (bound != null)
+            {
+                labels = wsHost.ChannelLabelsFor(bound);
+                fallback = wsHost.FallbackFor(bound);
+                return;
+            }
+            labels = wsHost.ChannelLabels;
+            fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
+                wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
+        }
+
+        /// <summary>
+        /// MBA-1129: the ids a client names that may be this device's logger - all of them, less any bound by serial
+        /// to another unit (one tab per logger: 21-337's tab must not name 21-357's unit).
+        /// </summary>
+        private static IReadOnlyList<string> UnboundLoggerIds(IReadOnlyList<string> known)
+        {
+            if (known == null || known.Count == 0 || !LoggerUnitBindings.Any) return known;
+            return known.Where(id => LoggerUnitBindings.SerialOf(id) == null).ToList();
         }
 
         /// <summary>

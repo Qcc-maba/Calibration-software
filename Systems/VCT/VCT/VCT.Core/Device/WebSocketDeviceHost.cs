@@ -98,6 +98,36 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public IReadOnlyDictionary<int, ChannelLabel> ChannelLabels => _channelLabels;
 
+        /*  MBA-1129: the same labels kept per logger. Two units of one model on one station both scan channels
+            1-3, say, and ChannelLabels has one label per channel number: the second logger's associations took
+            the first's channels over. A unit bound to its logger by serial is labelled from its own logger's
+            map instead. Swapped whole under _channelLabelsLock, like _channelLabels. */
+        private volatile IReadOnlyDictionary<string, IReadOnlyDictionary<int, ChannelLabel>> _labelsByLogger =
+            new Dictionary<string, IReadOnlyDictionary<int, ChannelLabel>>(StringComparer.OrdinalIgnoreCase);
+        private volatile IReadOnlyDictionary<string, ChannelLabel> _lastAssociationByLogger =
+            new Dictionary<string, ChannelLabel>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly IReadOnlyDictionary<int, ChannelLabel> NoLabels = new Dictionary<int, ChannelLabel>();
+
+        /// <summary>MBA-1129: the channel labels of logger <paramref name="loggerId"/> on this connection; empty when it named none.</summary>
+        public IReadOnlyDictionary<int, ChannelLabel> ChannelLabelsFor(string loggerId)
+        {
+            var id = (loggerId ?? "").Trim();
+            return id.Length > 0 && _labelsByLogger.TryGetValue(id, out var labels) ? labels : NoLabels;
+        }
+
+        /// <summary>
+        /// MBA-1129: the label of a channel of logger <paramref name="loggerId"/> that no association named - its last
+        /// association on this connection, else the logger's id alone (the rest from the device's defaults).
+        /// </summary>
+        public ChannelLabel FallbackFor(string loggerId)
+        {
+            var id = (loggerId ?? "").Trim();
+            return id.Length > 0 && _lastAssociationByLogger.TryGetValue(id, out var last)
+                ? last
+                : new ChannelLabel(null, id.Length > 0 ? id : null, null, null, null);
+        }
+
         /// <summary>
         /// MBA-967: every logger MABA id this connection has named - in a LoggerConfiguration, in a
         /// channel's label, or in the last SensorsAssociation. Lets an alert about a whole logger name
@@ -195,6 +225,8 @@ namespace Maba.VCT.Core.Device
                 // Celsius or Volt. ServerCore resolves it per broadcasting device instead.
                 AssociatedUnits = association.Units;
                 AssociatedResolution = !string.IsNullOrEmpty(association.Resolution) ? association.Resolution : "2";
+                RememberLastAssociation(new ChannelLabel(AssociatedDeviceId, AssociatedLoggerId, AssociatedBatchId,
+                    AssociatedUnits, AssociatedResolution));
                 Libs.Trace.Tracer.Info("[WS] SensorsAssociation: DeviceID={0}, LoggerID={1}, BatchID={2}, Units={3}, Resolution={4}",
                     AssociatedDeviceId, AssociatedLoggerId, AssociatedBatchId, AssociatedUnits, AssociatedResolution);
 
@@ -304,6 +336,29 @@ namespace Maba.VCT.Core.Device
                 foreach (var kv in _channelLabels) next[kv.Key] = kv.Value;
                 foreach (var ch in channels) next[ch] = label;
                 _channelLabels = next;
+
+                var id = (label?.LoggerId ?? "").Trim();
+                if (id.Length == 0) return;
+                var mine = new Dictionary<int, ChannelLabel>();
+                if (_labelsByLogger.TryGetValue(id, out var current))
+                    foreach (var kv in current) mine[kv.Key] = kv.Value;
+                foreach (var ch in channels) mine[ch] = label;
+                var byLogger = _labelsByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                byLogger[id] = mine;
+                _labelsByLogger = byLogger;
+            }
+        }
+
+        /// <summary>MBA-1129: the last association naming each logger, for its channels no association named.</summary>
+        private void RememberLastAssociation(ChannelLabel label)
+        {
+            var id = (label?.LoggerId ?? "").Trim();
+            if (id.Length == 0) return;
+            lock (_channelLabelsLock)
+            {
+                var next = _lastAssociationByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                next[id] = label;
+                _lastAssociationByLogger = next;
             }
         }
 
@@ -326,6 +381,14 @@ namespace Maba.VCT.Core.Device
                     if (!sameLogger && !channels.Contains(kv.Key)) next[kv.Key] = kv.Value;
                 }
                 if (next.Count != _channelLabels.Count) _channelLabels = next;
+
+                // MBA-1129: the logger's own labels start over too; other loggers keep theirs
+                if (id.Length > 0 && _labelsByLogger.ContainsKey(id))
+                {
+                    var byLogger = _labelsByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                    byLogger.Remove(id);
+                    _labelsByLogger = byLogger;
+                }
             }
         }
 

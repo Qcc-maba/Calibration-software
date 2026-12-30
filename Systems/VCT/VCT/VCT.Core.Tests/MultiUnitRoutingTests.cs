@@ -74,9 +74,77 @@ namespace Maba.VCT.Core.Tests
 
         private void Send(string wire)
         {
-            var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS"), wire);
+        }
+
+        private static void Send(WebSocketDeviceHost ws, string wire)
+        {
             var parser = new PrivateObject(ws).GetField("ProtocolParser") as WebSocketProtocolParaser;
             parser.OnData(wire);
+        }
+
+        private const string Configure337 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\","
+                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B1\",\"BatchChannels\":\"1 2\"}";
+        private const string Configure357 = "{\"CMD\":\"LoggerConfiguration\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\","
+                                            + "\"Rate\":\"slow\",\"Interval\":\"10\",\"BatchID\":\"B2\",\"BatchChannels\":\"1 2\"}";
+
+        [TestMethod]
+        public void AClientOfOneLoggerDoesNotNameTheOtherUnit()
+        {
+            Send(Configure357);
+            var tab337 = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(tab337, Configure337);
+
+            Assert.AreEqual("21-337", ServerCore.ResolveAndRememberLoggerId(tab337, _host1));
+            Assert.AreEqual("21-357", ServerCore.ResolveAndRememberLoggerId(tab337, _host2), "bound by serial, not the tab's logger");
+            Assert.AreEqual("21-357", _host2.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void TheConfirmTeachesEachUnitItsLoggerBeforeItsNextScan()
+        {
+            Send(Configure337);
+            Send(Configure357);
+
+            _server.LearnLoggerIdFromClients(_host1, "test");
+            _server.LearnLoggerIdFromClients(_host2, "test");
+
+            Assert.AreEqual("21-337", _host1.LastKnownLoggerId);
+            Assert.AreEqual("21-357", _host2.LastKnownLoggerId);
+        }
+
+        [TestMethod]
+        public void TwoLoggersOnTheSameChannelNumbersKeepTheirOwnLabels()
+        {
+            var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(ws, Configure337);
+            Send(ws, Configure357);
+            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"31-98\","
+                     + "\"BatchID\":\"B1\",\"BatchChannels\":\"1\",\"Units\":\"Celsius\",\"SendData\":\"true\"}");
+            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-357\",\"LoggerSerial\":\"0021357\",\"DeviceID\":\"21-675\","
+                     + "\"BatchID\":\"B2\",\"BatchChannels\":\"1\",\"Units\":\"Celsius\",\"SendData\":\"true\"}");
+
+            ServerCore.SelectLabels(ws, _host1, out var labels1, out var fallback1);
+            ServerCore.SelectLabels(ws, _host2, out var labels2, out var fallback2);
+
+            Assert.AreEqual("31-98", labels1[1].DeviceId);
+            Assert.AreEqual("21-675", labels2[1].DeviceId);
+            Assert.AreEqual("31-98", fallback1.DeviceId, "a channel no association named: its own logger's last sensor");
+            Assert.AreEqual("21-675", fallback2.DeviceId);
+        }
+
+        [TestMethod]
+        public void AConfirmClearsOnlyThatLoggersLabels()
+        {
+            var ws = new WebSocketDeviceHost(_server.MainEventsBus, new MockComLayer(), "WS");
+            Send(ws, Configure337);
+            Send(ws, "{\"CMD\":\"SensorsAssociation\",\"LoggerID\":\"21-337\",\"LoggerSerial\":\"0021337\",\"DeviceID\":\"31-98\","
+                     + "\"BatchID\":\"B1\",\"BatchChannels\":\"1\",\"SendData\":\"true\"}");
+
+            Send(ws, Configure357);
+
+            Assert.AreEqual("31-98", ws.ChannelLabelsFor("21-337")[1].DeviceId);
+            Assert.AreEqual(0, ws.ChannelLabelsFor("21-357").Count);
         }
 
         private void Tick()

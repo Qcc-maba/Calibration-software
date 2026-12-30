@@ -868,14 +868,25 @@ namespace Maba.VCT.Core
             var serial = reading.Serial ?? string.Empty;
             var defaults = new ChannelLabel(serial, serial, "LIVE",
                 HardwareBL_Settings.Read().DefaultUnitsForDeviceSN(serial), "2");
-            var fallback = new ChannelLabel(client.AssociatedDeviceId, client.AssociatedLoggerId,
-                client.AssociatedBatchId, client.AssociatedUnits, client.AssociatedResolution);
-
             Device.HardwareDeviceHost device = null;
             DeviceHost_Slim.MyReadLock(list => list.TryGetValue(serial, out device));
             if (device != null)
             {
                 ResolveAndRememberLoggerId(client, device);
+            }
+
+            // MBA-1129: the live labels exactly as the broadcast picks them (a unit bound by serial: its logger's)
+            IReadOnlyDictionary<int, ChannelLabel> liveLabels;
+            ChannelLabel fallback;
+            if (device != null)
+            {
+                SelectLabels(client, device, out liveLabels, out fallback);
+            }
+            else
+            {
+                liveLabels = client.ChannelLabels;
+                fallback = new ChannelLabel(client.AssociatedDeviceId, client.AssociatedLoggerId,
+                    client.AssociatedBatchId, client.AssociatedUnits, client.AssociatedResolution);
             }
 
             var suffix = string.Format(CultureInfo.InvariantCulture, ", Seq:\"{0}\", Session:\"{1}\"", reading.Seq, reading.SessionId);
@@ -890,7 +901,7 @@ namespace Maba.VCT.Core
             // setup of that time gave no sensor goes out under the logger itself, never under the sensor this
             // connection associated last, which may be another logger's (review of #123).
             if (reading.Labels != null) fallback = new ChannelLabel(null, reading.MabaId, null, null, null);
-            var lines = BuildLoggerDataLines(parts, reading.Labels ?? client.ChannelLabels, fallback, defaults,
+            var lines = BuildLoggerDataLines(parts, reading.Labels ?? liveLabels, fallback, defaults,
                 FormatLoggerDataTime(reading.Time, DateTime.Now));
             for (int i = 0; i < lines.Count; i++)
             {
