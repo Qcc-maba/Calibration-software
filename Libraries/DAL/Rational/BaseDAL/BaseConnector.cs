@@ -53,10 +53,18 @@ namespace Maba.DAL.BaseDAL
         //    Connector = BaseDALConnector.Create(providerName, stringConnection);
         //}
 
+        /// <summary>
+        /// MBA-1079: a process with no such connection string gets no <see cref="Connector"/> (null) instead of a
+        /// NullReferenceException: a calibration station in relay mode has no connection string at all and reads through
+        /// <see cref="StationAppReader"/>.
+        /// </summary>
         public BaseConnector(string stringConnectionSectionName)
             : this()
         {
-            Connector = BaseDALConnector.Create(stringConnectionSectionName);
+            var settings = System.Configuration.ConfigurationManager.ConnectionStrings[stringConnectionSectionName];
+            Connector = string.IsNullOrWhiteSpace(settings?.ConnectionString)
+                ? null
+                : BaseDALConnector.Create(stringConnectionSectionName);
         }
 
         #endregion

@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.Configuration;
 using System.Data;
+using System.Data.Common;
 using System.Data.SqlClient;
+using Maba.DAL.BaseDAL;
 using Maba.VCT.Core.Settings;
 
 namespace Maba.VCT.CommServer.Core
@@ -58,21 +60,48 @@ namespace Maba.VCT.CommServer.Core
         /// </summary>
         private static void LoadNetworkLoggers(SqlConnection conn, VCTSettings settings, NetworkLoggerLoads loads)
         {
-            var station = Environment.MachineName;
-            try
+            LoadNetworkLoggers(station =>
             {
-                var loggers = new List<KeyValuePair<string, string>>();
                 using (var cmd = new SqlCommand("dbo.GetStationNetworkLoggers", conn))
                 {
                     cmd.CommandType = CommandType.StoredProcedure;
                     cmd.CommandTimeout = NetworkLoggersQueryTimeoutSeconds;
                     cmd.Parameters.Add("@WorkstationName", SqlDbType.NVarChar, 128).Value = station;
-                    using (var r = cmd.ExecuteReader())
+                    return cmd.ExecuteReader();
+                }
+            }, settings, loads);
+        }
+
+        /// <summary>
+        /// MBA-1079: the same list on a station in relay mode (no connection string), read through the station app. At
+        /// startup nobody has signed in yet, so the first read usually fails ("no session") and is logged once; the
+        /// refresh timer reads it again, and the first read after a sign-in fills it.
+        /// </summary>
+        private static void LoadNetworkLoggersThroughStationApp(VCTSettings settings, NetworkLoggerLoads loads)
+        {
+            LoadNetworkLoggers(
+                station => StationAppReader.Read(
+                    "stationNetworkLoggers",
+                    new Dictionary<string, object> { ["workstationName"] = station },
+                    TimeSpan.FromSeconds(StationAppQueryTimeoutSeconds)),
+                settings,
+                loads);
+        }
+
+        // the relay adds the trip to the server; still inside a refresh interval
+        private const int StationAppQueryTimeoutSeconds = 25;
+
+        private static void LoadNetworkLoggers(Func<string, DbDataReader> open, VCTSettings settings, NetworkLoggerLoads loads)
+        {
+            var station = Environment.MachineName;
+            try
+            {
+                var loggers = new List<KeyValuePair<string, string>>();
+                using (var r = open(station))
+                {
+                    while (r.Read())
                     {
-                        while (r.Read())
-                        {
-                            loggers.Add(new KeyValuePair<string, string>(r["MabaID"] as string, r["IP"] as string));
-                        }
+                        loggers.Add(new KeyValuePair<string, string>(r["MabaID"] as string, r["IP"] as string));
                     }
                 }
 
@@ -100,7 +129,8 @@ namespace Maba.VCT.CommServer.Core
             var cs = GetConnectionString();
             if (string.IsNullOrEmpty(cs))
             {
-                loads.Failed(settings, Environment.MachineName, "no SQL connection string");
+                if (StationAppReader.IsActive) LoadNetworkLoggersThroughStationApp(settings, loads);
+                else loads.Failed(settings, Environment.MachineName, "no SQL connection string");
                 return;
             }
 
@@ -138,6 +168,12 @@ namespace Maba.VCT.CommServer.Core
             var cs = GetConnectionString();
             if (string.IsNullOrEmpty(cs))
             {
+                if (StationAppReader.IsActive)
+                {
+                    VCT.Libs.Trace.Tracer.Info("[DB->HW] No SQL connection string: this station's network loggers come through the station app ({0}).", StationAppReader.BaseUrl);
+                    LoadNetworkLoggersThroughStationApp(settings, networkLoads);
+                    return;
+                }
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No SQL connection string; cannot load this station's network loggers.");
                 networkLoads.Failed(settings, Environment.MachineName, "no SQL connection string");
                 return;

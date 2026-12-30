@@ -2,8 +2,10 @@
 using System.Collections.Generic;
 using System.Configuration;
 using System.Data;
+using System.Data.Common;
 using System.Data.SqlClient;
 using System.Linq;
+using Maba.DAL.BaseDAL;
 using Maba.VCT.CommServer.BL.HydraDevices.Settings;
 
 namespace Maba.VCT.CommServer.Core
@@ -173,7 +175,8 @@ namespace Maba.VCT.CommServer.Core
             }
 
             var cs = GetConnectionString();
-            if (string.IsNullOrEmpty(cs))
+            var throughStationApp = string.IsNullOrEmpty(cs) && StationAppReader.IsActive;
+            if (string.IsNullOrEmpty(cs) && !throughStationApp)
             {
                 VCT.Libs.Trace.Tracer.Info("[DB->HW] No SQL connection string; cannot load calibrator device config.");
                 return changed;
@@ -193,9 +196,21 @@ namespace Maba.VCT.CommServer.Core
 
             try
             {
-                using (var conn = new SqlConnection(cs))
+                SqlConnection conn = null;
+                try
                 {
-                    conn.Open();
+                    IDeviceConfigReads reads;
+                    if (throughStationApp)
+                    {
+                        // MBA-1079: relay mode - the same two queries, run at the server for the signed-in calibrator
+                        reads = new StationAppDeviceConfigReads();
+                    }
+                    else
+                    {
+                        conn = new SqlConnection(cs);
+                        conn.Open();
+                        reads = new SqlDeviceConfigReads(conn, email);
+                    }
 
                     foreach (var bucket in buckets)
                     {
@@ -205,12 +220,16 @@ namespace Maba.VCT.CommServer.Core
                             continue;
                         }
 
-                        if (ApplyBucketFromDb(conn, email, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter, isCancelled))
+                        if (ApplyBucketFromDb(reads, bucket.Name, mabaId.Trim(), bucket.Type, keepWebConfigAfter, isCancelled))
                         {
                             changed.Add(bucket.Name);
                             NotifyFamilyChanged(onFamilyChanged, bucket.Name);
                         }
                     }
+                }
+                finally
+                {
+                    conn?.Dispose();
                 }
             }
             catch (Exception ex)
@@ -309,9 +328,73 @@ namespace Maba.VCT.CommServer.Core
         }
 
         /// <returns>true when the database changed the family's rate, interval or channels.</returns>
+        /// <summary>
+        /// MBA-1079: the two reads a family's setup needs - by SQL on a station with a connection string, through the
+        /// station app on one in relay mode. Same columns either way.
+        /// </summary>
+        internal interface IDeviceConfigReads
+        {
+            /// <summary>The data logger with this MABA number: ID, Model, FlowRate, Interval, Connection, IP.</summary>
+            DbDataReader LoggerByMabaId(string mabaId);
+
+            /// <summary>dbo.GetSensorsConfiguredByCalibrator for that logger: SensorMeasurementDeviceId, ChannelList, ...</summary>
+            DbDataReader SensorsConfigured(int loggerId);
+        }
+
+        private sealed class SqlDeviceConfigReads : IDeviceConfigReads
+        {
+            private readonly SqlConnection _conn;
+            private readonly string _email;
+
+            public SqlDeviceConfigReads(SqlConnection conn, string email)
+            {
+                _conn = conn;
+                _email = email;
+            }
+
+            public DbDataReader LoggerByMabaId(string mabaId)
+            {
+                using (var cmd = new SqlCommand(
+                    @"SELECT TOP 1 ID, Model, FlowRate, Interval, [Connection], IP
+                      FROM dbo.MeasurementDevices
+                      WHERE MabaID = @MabaID AND MainClassId = 7 AND IsDeleted = 0", _conn))
+                {
+                    cmd.Parameters.Add("@MabaID", SqlDbType.NVarChar, 100).Value = mabaId;
+                    return cmd.ExecuteReader();
+                }
+            }
+
+            public DbDataReader SensorsConfigured(int loggerId)
+            {
+                using (var cmd = new SqlCommand("dbo.GetSensorsConfiguredByCalibrator", _conn))
+                {
+                    cmd.CommandType = CommandType.StoredProcedure;
+                    cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 100).Value = _email;
+                    cmd.Parameters.Add("@LoggerMeasurementDeviceId", SqlDbType.Int).Value = loggerId;
+                    return cmd.ExecuteReader();
+                }
+            }
+        }
+
+        /// <summary>
+        /// MBA-1079: relay mode. The calibrator is the one whose session the station app holds (the last to sign in on
+        /// this station) - the same person CalibratorSession names, since the page sends its e-mail as it signs in.
+        /// </summary>
+        private sealed class StationAppDeviceConfigReads : IDeviceConfigReads
+        {
+            public DbDataReader LoggerByMabaId(string mabaId)
+            {
+                return StationAppReader.Read("loggerByMabaId", new Dictionary<string, object> { ["mabaId"] = mabaId });
+            }
+
+            public DbDataReader SensorsConfigured(int loggerId)
+            {
+                return StationAppReader.Read("sensorsConfiguredByCalibrator", new Dictionary<string, object> { ["loggerMeasurementDeviceId"] = loggerId });
+            }
+        }
+
         private static bool ApplyBucketFromDb(
-            SqlConnection conn,
-            string email,
+            IDeviceConfigReads reads,
             string familyName,
             string mabaId,
             HardwareBL_DeviceType type,
@@ -323,54 +406,41 @@ namespace Maba.VCT.CommServer.Core
             string model, flowRate, protocol, details;
             int? interval;
 
-            using (var cmd = new SqlCommand(
-                @"SELECT TOP 1 ID, Model, FlowRate, Interval, [Connection], IP
-                  FROM dbo.MeasurementDevices
-                  WHERE MabaID = @MabaID AND MainClassId = 7 AND IsDeleted = 0", conn))
+            using (var r = reads.LoggerByMabaId(mabaId))
             {
-                cmd.Parameters.Add("@MabaID", SqlDbType.NVarChar, 100).Value = mabaId;
-                using (var r = cmd.ExecuteReader())
+                if (!r.Read())
                 {
-                    if (!r.Read())
-                    {
-                        VCT.Libs.Trace.Tracer.Info(
-                            "[DB->HW] {0}: master MabaID '{1}' not found as a data logger; keeping local settings.",
-                            familyName, mabaId);
-                        return false;
-                    }
-
-                    loggerId = r.GetInt32(0);
-                    model = r.IsDBNull(1) ? null : r.GetString(1);
-                    flowRate = r.IsDBNull(2) ? null : r.GetString(2);
-                    interval = r.IsDBNull(3) ? (int?)null : r.GetInt32(3);
-                    protocol = r.IsDBNull(4) ? null : r.GetString(4);
-                    details = r.IsDBNull(5) ? null : r.GetString(5);
+                    VCT.Libs.Trace.Tracer.Info(
+                        "[DB->HW] {0}: master MabaID '{1}' not found as a data logger; keeping local settings.",
+                        familyName, mabaId);
+                    return false;
                 }
+
+                loggerId = r.GetInt32(0);
+                model = r.IsDBNull(1) ? null : r.GetString(1);
+                flowRate = r.IsDBNull(2) ? null : r.GetString(2);
+                interval = r.IsDBNull(3) ? (int?)null : r.GetInt32(3);
+                protocol = r.IsDBNull(4) ? null : r.GetString(4);
+                details = r.IsDBNull(5) ? null : r.GetString(5);
             }
 
             // 2) Read the sensors + channel lists assigned to that master.
             var channelLists = new List<string>();
             var sensorIds = new List<int>();
-            using (var cmd = new SqlCommand("dbo.GetSensorsConfiguredByCalibrator", conn))
+            using (var r = reads.SensorsConfigured(loggerId))
             {
-                cmd.CommandType = CommandType.StoredProcedure;
-                cmd.Parameters.Add("@LoggedInUserEmail", SqlDbType.NVarChar, 100).Value = email;
-                cmd.Parameters.Add("@LoggerMeasurementDeviceId", SqlDbType.Int).Value = loggerId;
-                using (var r = cmd.ExecuteReader())
+                var idxSensor = r.GetOrdinal("SensorMeasurementDeviceId");
+                var idxChannels = r.GetOrdinal("ChannelList");
+                while (r.Read())
                 {
-                    var idxSensor = r.GetOrdinal("SensorMeasurementDeviceId");
-                    var idxChannels = r.GetOrdinal("ChannelList");
-                    while (r.Read())
+                    if (!r.IsDBNull(idxSensor))
                     {
-                        if (!r.IsDBNull(idxSensor))
-                        {
-                            sensorIds.Add(r.GetInt32(idxSensor));
-                        }
+                        sensorIds.Add(r.GetInt32(idxSensor));
+                    }
 
-                        if (!r.IsDBNull(idxChannels))
-                        {
-                            channelLists.Add(r.GetString(idxChannels));
-                        }
+                    if (!r.IsDBNull(idxChannels))
+                    {
+                        channelLists.Add(r.GetString(idxChannels));
                     }
                 }
             }

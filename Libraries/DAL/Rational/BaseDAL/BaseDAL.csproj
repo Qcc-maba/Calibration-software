@@ -46,6 +46,8 @@
     <Reference Include="System.Data.DataSetExtensions" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Data" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
@@ -62,6 +64,7 @@
     <Compile Include="Records\SensorCoefficients.cs" />
     <Compile Include="Reflection\IncompatibleColumnsTypesException.cs" />
     <Compile Include="Reflection\PropertyAssignerAttribute.cs" />
+    <Compile Include="StationAppReader.cs" />
     <Compile Include="Reflection\PropertyAssignerIgnoreAttribute.cs" />
     <Compile Include="Connection.cs" />
     <Compile Include="TesterConnector.cs" />

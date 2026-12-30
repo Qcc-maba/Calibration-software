@@ -55,6 +55,10 @@
     <Compile Include="Settings\ComServerSettings.cs" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\..\Libraries\DAL\Rational\BaseDAL\BaseDAL.csproj">
+      <Project>{8509A6E5-7D70-4F73-B6C0-8A8F70D88926}</Project>
+      <Name>BaseDAL</Name>
+    </ProjectReference>
     <ProjectReference Include="..\..\..\..\Libraries\Connectors\Tracers\ProccessTracer\Maba.Libs.ProccessTracer.csproj">
       <Project>{fd4c664f-2453-4584-9506-45de6bc13691}</Project>
       <Name>Maba.Libs.ProccessTracer</Name>

@@ -1179,6 +1179,8 @@ namespace Maba.VCT.Core
             try
             {
                 var settings = System.Configuration.ConfigurationManager.ConnectionStrings;
+                // MBA-1079: relay mode has no connection string; the station app works against MABA_DB_TARGET's database
+                if (Maba.DAL.BaseDAL.StationAppReader.IsActiveFor(settings)) return Journal.StationDatabase.TargetWithoutConnection();
                 var name = ResolveDbSectionName(CurrentServerSettings?.GeneralDBName, settings);
                 return name == null ? null : Journal.StationDatabase.TargetOf(settings[name]?.ConnectionString);
             }

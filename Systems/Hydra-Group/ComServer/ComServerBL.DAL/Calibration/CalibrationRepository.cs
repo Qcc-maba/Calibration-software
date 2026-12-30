@@ -98,16 +98,37 @@ namespace ComServerBL.Hydra2.DAL.Calibration
 
         #region Data Access
 
+        /// <summary>
+        /// MBA-1079: the procedure's rows - from SQL, or, on a station in relay mode (no connection string), from the
+        /// station app's <c>certificate</c> read, the same procedure run at the server. Null when SQL failed to run it, as
+        /// before; a relay read that is not answered throws, which the callers' catch turns into the same failed read.
+        /// </summary>
+        private async Task<DbDataReader> ReadCorrectionsAsync(string procedureName, string parameterName, string loggerName)
+        {
+            if (this.Connector == null && StationAppReader.IsActive)
+            {
+                if (!string.Equals(procedureName, DEFAULT_PROCEDURE_NAME, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new NotSupportedException("a station in relay mode reads certificates only through " + DEFAULT_PROCEDURE_NAME + ", not " + procedureName);
+                }
+                return await StationAppReader.ReadAsync("certificate", new Dictionary<string, object>
+                {
+                    ["mabaId"] = loggerName,
+                    ["latestVersionOnly"] = true,
+                });
+            }
+
+            var parameter = this.Connector.CreateParameter(parameterName, loggerName);
+            var latestVersionParam = this.Connector.CreateParameter(PARAM_LATEST_VERSION_ONLY, 1);
+
+            return await this.Connector.RunProcedureAsync(procedureName, new IDataParameter[] { parameter, latestVersionParam });
+        }
+
         public async Task<List<CorrectionValues>> GetCorrectionValuesAsync(string procedureName, string parameterName, string loggerName)
         {
             try
             {
-                var parameter = this.Connector.CreateParameter(parameterName, loggerName);
-                var latestVersionParam = this.Connector.CreateParameter(PARAM_LATEST_VERSION_ONLY, 1);
-
-                DbDataReader dbResults = await this.Connector.RunProcedureAsync(
-                    procedureName,
-                    new IDataParameter[] { parameter, latestVersionParam });
+                DbDataReader dbResults = await ReadCorrectionsAsync(procedureName, parameterName, loggerName);
 
                 if (dbResults == null)
                 {
@@ -168,11 +189,17 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         {
             try
             {
-                var parameter = this.Connector.CreateParameter(DEFAULT_PARAMETER_NAME, mabaID);
-
-                DbDataReader dbResults = await this.Connector.RunProcedureAsync(
-                    COEFFICIENTS_PROCEDURE_NAME,
-                    new IDataParameter[] { parameter });
+                DbDataReader dbResults;
+                if (this.Connector == null && StationAppReader.IsActive)
+                {
+                    // MBA-1079: relay mode - the same procedure, run at the server
+                    dbResults = await StationAppReader.ReadAsync("sensorCoefficients", new Dictionary<string, object> { ["mabaId"] = mabaID });
+                }
+                else
+                {
+                    var parameter = this.Connector.CreateParameter(DEFAULT_PARAMETER_NAME, mabaID);
+                    dbResults = await this.Connector.RunProcedureAsync(COEFFICIENTS_PROCEDURE_NAME, new IDataParameter[] { parameter });
+                }
 
                 if (dbResults == null)
                 {

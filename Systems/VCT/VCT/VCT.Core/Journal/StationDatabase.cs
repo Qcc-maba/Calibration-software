@@ -57,6 +57,12 @@ namespace Maba.VCT.Core.Journal
         {
             var requested = RequestedTarget(environment);
             var main = settings[MainName];
+            if (Maba.DAL.BaseDAL.StationAppReader.IsActiveFor(settings) && string.IsNullOrWhiteSpace(settings[StageName]?.ConnectionString))
+            {
+                // MBA-1079: relay mode - no connection string at all; the station app reaches the database MABA_DB_TARGET names
+                return "[STARTUP] Database: " + TargetWithoutConnection(environment) +
+                       " through the station app (no connection string - relay mode)";
+            }
             if (!string.Equals(requested, Stage, StringComparison.Ordinal))
             {
                 return "[STARTUP] Database: " + (TargetOf(main?.ConnectionString) ?? "unknown") + " (as built)";
@@ -78,6 +84,16 @@ namespace Maba.VCT.Core.Journal
                 main.ConnectionString = stage.ConnectionString;
             }
             return "[STARTUP] Database: STAGE (" + TargetVariable + "=STAGE, " + StageName + ")";
+        }
+
+        /// <summary>
+        /// MBA-1079: the database of a station in relay mode, which has no connection string to read it from. Its launcher
+        /// chose it in MABA_DB_TARGET, as it chose the web app's relay (MABA_RELAY_URL_STAGE / _PROD): STAGE when that says
+        /// STAGE, PROD otherwise - the same default as an installer built for PROD.
+        /// </summary>
+        public static string TargetWithoutConnection(Func<string, string> environment = null)
+        {
+            return string.Equals(RequestedTarget(environment), Stage, StringComparison.Ordinal) ? Stage : Prod;
         }
 
         /// <summary>PROD when the connection's database name says Prod (CalibratorProd), STAGE for any other name, null when there is none.</summary>
