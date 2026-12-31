@@ -83,6 +83,12 @@ is unreachable rather than failing, so a green run does **not** prove the conver
   for `ReportArchiveSync:OrderAttachmentShare` when a file is opened. Without it a STAGE install would
   read the live share. Checked 22/11/2026: every sampled test row exists under
   `\\priority-test\Priority\Attachments`, in the same layout.
+- **A few files are stored relative to Priority's own folder**, e.g.
+  `..\..\system\mail\26\12\8\p\onr9kc\p0598000497.pdf` (3 order files on live Priority in 2026, 11 on
+  priority-test). Opened as written they resolve against the process's working folder and are
+  recorded as not found. `AttachmentShareMap` drops the `..\` hops and joins the rest to the share's
+  parent (`\\priority-test\Priority` on STAGE), refusing anything that leaves it (MBA-1150, the
+  invoice locator's rule). Customer files with such paths are `OffShare` and never reach it.
 - `.msg` files carry **Windows-1255**, and .NET ships only Unicode code pages. Without
   `CodePagesEncodingProvider` every Hebrew mail fails at runtime with *"No data is available for
   encoding 1252"* — while `NU1510` insists the `System.Text.Encoding.CodePages` package is
@@ -95,9 +101,13 @@ is unreachable rather than failing, so a green run does **not** prove the conver
   it as an `Error` part, the table stores the error text, the read procedure returns it.
 - **A file that cannot be read at all is not a broken document.** `AttachmentSourceUnreadableException`
   goes back to the sync as outcome 2 (unreadable, retried after hours) or 3 (not found, after days),
-  and parts from an earlier success stay served. For customer files only when the path is the same:
-  a failed attempt on a re-attached file drops the old parts (MBA-804). Order files keep them either
-  way.
+  and parts from an earlier success stay served, but only when the path is the same: a failed
+  attempt on a re-attached file drops the old parts (MBA-804 for customer files, MBA-1150 for
+  orders).
+- **A conversion counts only for the path the cache holds now.** The read procedures return parts
+  and `MergedStorageKey` only when `SourcePath` equals the current path, and `ServableFiles` counts
+  only files converted from it with at least one PDF part. The button is red only when that is above
+  zero.
 - **Recorded only after every PDF is in S3**, so the screen never offers a link that opens nothing.
 - **`dbo.CrmOrderAttachments` is truncated on a full refresh**; conversion state therefore lives in its
   own two tables, or every nightly rebuild would convert everything again.
