@@ -59,6 +59,13 @@ public sealed class AttachmentShareMap
     /// </summary>
     public string? PriorityRoot { get; }
 
+    /// <summary>
+    /// Priority's <c>system\mail</c>, where the relative paths lead; null when
+    /// <see cref="PriorityRoot"/> is unknown. The sync probes it before recording a relative file
+    /// as missing, as InvoiceFileLocator.RootIsReachable does for invoices.
+    /// </summary>
+    public string? MailFolder => PriorityRoot is null ? null : Path.Combine(PriorityRoot, "system", "mail");
+
     private const string LiveServerPrefix = @"\\maba-priority\";
 
     /// <summary>Whether this installation reads the live Priority server (PROD).</summary>

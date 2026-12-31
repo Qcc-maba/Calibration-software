@@ -73,6 +73,7 @@ public class AttachmentShareMapTests
         var map = new AttachmentShareMap(@"\\priority-test\Priority\Attachments");
 
         Assert.Equal(@"\\priority-test\Priority", map.PriorityRoot);
+        Assert.Equal(@"\\priority-test\Priority\system\mail", map.MailFolder);
         Assert.Equal(@"\\priority-test\Priority\system\mail\26\12\8\p\onr9kc\p0598000497.pdf",
                      map.Resolve(Relative));
     }
@@ -123,6 +124,7 @@ public class AttachmentShareMapTests
         var map = new AttachmentShareMap(configured);
 
         Assert.Null(map.PriorityRoot);
+        Assert.Null(map.MailFolder);
         Assert.Null(map.Resolve(Relative));
     }
 

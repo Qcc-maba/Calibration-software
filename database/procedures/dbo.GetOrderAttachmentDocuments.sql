@@ -23,6 +23,11 @@
     document: the file reads Pending until it converts, or Failed when the last attempt on the new
     path failed (MBA-1150, as MBA-804 did for customer files).
 
+    Ready is not the same test as dbo.GetOrderAttachmentCounts' ServableFiles, on purpose. A file
+    that converted to error parts only is Ready here, because the dialog must list each part with
+    its reason (AC #6), but it is not servable there, because nothing opens and the button stays
+    grey (review of #187).
+
     Param:   @OrderWorkPlanId INT (required)
     Returns: OrderWorkPlanId, OrderNumber, FileNumber, FileName, FileDescription, FileStatus,
              FileDetail, MergedStorageKey, PartId, PartSeq, PartName, PartKind, PartError,

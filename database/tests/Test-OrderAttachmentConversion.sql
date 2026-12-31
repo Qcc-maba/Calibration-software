@@ -226,8 +226,10 @@ INSERT INTO @Out VALUES (N'same path, later failure: still servable', N'1', @n, 
 ROLLBACK;
 
 /* 9. Shaping the cache (dbo.ApplyOrderAttachmentsCache). #Ext is created before the transaction:
-      a temp table created inside one is dropped by its rollback. A full rebuild from this #Ext
-      empties the rest of the cache, inside the transaction only. */
+      a temp table created inside one is dropped by its rollback. Incremental on purpose: the
+      test order's rows are deleted first, so it counts as new. A full rebuild would TRUNCATE the
+      cache and hold a schema lock on it until the rollback, blocking the screen and the sync on a
+      shared database (review of #187). */
 CREATE TABLE #Ext
 (
     ORD            INT           NOT NULL,
@@ -243,14 +245,17 @@ INSERT INTO #Ext (ORD, EXTFILENUM, LINE, FilePath, DescriptionRaw) VALUES
     (@Ord, 9004, 0, N'..\..\system\mail\26\12\8\p\onr9kc\p0598000497.pdf', N'relative'),
     (@Ord, 9005, 0, N'\\maba-priority\Priority\Attachments\Documents\' + REPLICATE(N'x', 33) + N'.ms', N'truncated'),
     (@Ord, 9006, 0, N'P:/Tomax/Archives/DOC_N/Out/2021/PO210.pdf', N'forward slashes'),
+    (@Ord, 9007, 0, N'K:\folder\file.', N'a trailing dot'),
     (2147483000, 1, 0, N'\\maba-priority\Priority\Attachments\a.msg', N'an order we do not hold');
 
 DECLARE @Summary TABLE (A INT, B INT, C INT);
 
 BEGIN TRAN;
 
+DELETE FROM dbo.CrmOrderAttachments WHERE ORD = @Ord;
+
 BEGIN TRY
-    INSERT INTO @Summary EXEC dbo.ApplyOrderAttachmentsCache @IncrementalOnly = 0;
+    INSERT INTO @Summary EXEC dbo.ApplyOrderAttachmentsCache @IncrementalOnly = 1;
     INSERT INTO @Out VALUES (N'cache: a long tail does not fail the refresh', N'no error', N'no error', 'PASS');
 END TRY
 BEGIN CATCH
@@ -261,8 +266,8 @@ IF @@TRANCOUNT > 0
 BEGIN
     SELECT @s = STRING_AGG(CONCAT(EXTFILENUM - 9000, N'=', ISNULL(FileExtension, N'-')), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
     FROM dbo.CrmOrderAttachments WHERE ORD = @Ord;
-    INSERT INTO @Out VALUES (N'cache: extensions (msg, long tail, folder dot, relative, cut, /)',
-                             N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf', @s, IIF(@s = N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf', 'PASS', 'FAIL'));
+    INSERT INTO @Out VALUES (N'cache: extensions (msg, tail, folder dot, relative, cut, /, end dot)',
+                             N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf 7=-', @s, IIF(@s = N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf 7=-', 'PASS', 'FAIL'));
 
     SELECT @s = STRING_AGG(CONCAT(EXTFILENUM - 9000, N'=', CAST(IsPathTruncated AS INT)), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
     FROM dbo.CrmOrderAttachments WHERE ORD = @Ord AND IsPathTruncated = 1;

@@ -83,7 +83,7 @@ BEGIN
         RTRIM(e.FilePath),
         CASE
             WHEN LEN(RTRIM(e.FilePath)) >= 80 THEN NULL          /* truncated: tail is not an extension */
-            WHEN r.Dot = 0                    THEN NULL
+            WHEN r.Dot IN (0, 1)              THEN NULL          /* no dot, or a trailing one (file.) */
             WHEN r.Sep > 0 AND r.Sep < r.Dot  THEN NULL          /* the dot is in a folder name */
             WHEN r.Dot - 1 > 20               THEN NULL          /* a dot, but no extension */
             ELSE LOWER(RIGHT(RTRIM(e.FilePath), r.Dot - 1))
