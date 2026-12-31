@@ -73,6 +73,16 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AUnitWithoutSerial_NeverTakesAStartThatCarriesASerial()
+        {
+            // decision 2026-12-31: 21-357's unit reports 0021357, so a unit that reports no serial is not it
+            StartsBeforeIdentification.Add("21-357", "0021357");
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-337", "Hydra2", id => true));
+            Assert.AreEqual("21-357", StartsBeforeIdentification.Take("FLUKE,2625A_0021357", null), "its own unit still takes it");
+        }
+
+        [TestMethod]
         public void AUnitWithoutSerial_TakesNoneWhenTwoCouldBeItsLogger()
         {
             StartsBeforeIdentification.Add("21-337", null, "Hydra2");

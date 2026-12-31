@@ -15,7 +15,7 @@ namespace Maba.VCT.Core.Device
     ///
     /// A note is taken by the first unit it matches, at that unit's first check whatever the session says: by serial,
     /// by the MABA id the session has for the unit, or - for a unit that reports no serial - when it is the only note of
-    /// the unit's family (or of no known family) that could be its logger. A later Stop for the same logger drops it, a Stop that names no logger
+    /// the unit's family (or of no known family) that could be its logger and that carries no serial. A later Stop for the same logger drops it, a Stop that names no logger
     /// drops them all, and so does ServerCore stopping. Thread-safe: noted on the WebSocket thread, taken on the device tick.
     /// </summary>
     internal static class StartsBeforeIdentification
@@ -105,7 +105,10 @@ namespace Maba.VCT.Core.Device
             // round 2: a note without a family too - after a restart no family is live before identification, and a
             // logger id is found only in a Masters list, so most Starts are noted with none
             // round 3: never a network logger's - after a restart the confirmed DAQ-9600 would start a stopped Hydra
+            // decision 2026-12-31 (wrap-up of #184): never a Start that carries a serial - that logger's unit reports
+            // one, so a unit that reports none is another device; such a Start is taken by serial or MABA id only
             var candidates = Notes.FindAll(n => n.LoggerId != null
+                                                && n.Serial == null
                                                 && !n.IsNetworkLogger
                                                 && (n.Family == null || string.Equals(n.Family, family, StringComparison.OrdinalIgnoreCase))
                                                 && (couldBeLoggerOf == null || couldBeLoggerOf(n.LoggerId)));

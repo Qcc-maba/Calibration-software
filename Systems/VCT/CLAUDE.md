@@ -411,8 +411,8 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   the session says stopped it scans and journals `ScanStarted`. A Start that reaches a host before its first
   init decided is kept on that host (`NoteStartBeforeJournalCheck`; the hold-stopped decision is taken under
   the same lock). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
-  `ServerCore.Stop` clears them (review of #184). A network logger's Start (database list) is never taken by a
-  unit without a serial, and a Stop that lands while the check decides wins: both go through the same lock.
+  `ServerCore.Stop` clears them (review of #184). A network logger's Start (database list), and any Start that
+  carries a serial (decision 2026-12-31), is never taken by a unit without a serial, and a Stop that lands while the check decides wins: both go through the same lock.
 
 ## VCT runtime: discovery, the device tick, and identification
 
