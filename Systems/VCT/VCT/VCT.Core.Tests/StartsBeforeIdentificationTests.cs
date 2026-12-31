@@ -54,6 +54,15 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AUnitWithoutSerial_TakesTheOnlyNoteWithNoKnownFamily()
+        {
+            StartsBeforeIdentification.Add("21-337", null);
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Hydra2", id => false), "bound to another unit");
+            Assert.AreEqual("21-337", StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Hydra2", id => true));
+        }
+
+        [TestMethod]
         public void AUnitWithoutSerial_TakesNoneWhenTwoCouldBeItsLogger()
         {
             StartsBeforeIdentification.Add("21-337", null, "Hydra2");

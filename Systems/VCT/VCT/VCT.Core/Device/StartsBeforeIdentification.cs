@@ -15,7 +15,7 @@ namespace Maba.VCT.Core.Device
     ///
     /// A note is taken by the first unit it matches, at that unit's first check whatever the session says: by serial,
     /// by the MABA id the session has for the unit, or - for a unit that reports no serial - when it is the only note of
-    /// the unit's family that could be its logger. A later Stop for the same logger drops it, a Stop that names no logger
+    /// the unit's family (or of no known family) that could be its logger. A later Stop for the same logger drops it, a Stop that names no logger
     /// drops them all, and so does ServerCore stopping. Thread-safe: noted on the WebSocket thread, taken on the device tick.
     /// </summary>
     internal static class StartsBeforeIdentification
@@ -93,8 +93,10 @@ namespace Maba.VCT.Core.Device
         private static Note OnlyCandidate(string unitSerial, string family, Func<string, bool> couldBeLoggerOf)
         {
             if (unitSerial != null || string.IsNullOrWhiteSpace(family)) return null;
+            // round 2: a note without a family too - after a restart no family is live before identification, and a
+            // logger id is found only in a Masters list, so most Starts are noted with none
             var candidates = Notes.FindAll(n => n.LoggerId != null
-                                                && string.Equals(n.Family, family, StringComparison.OrdinalIgnoreCase)
+                                                && (n.Family == null || string.Equals(n.Family, family, StringComparison.OrdinalIgnoreCase))
                                                 && (couldBeLoggerOf == null || couldBeLoggerOf(n.LoggerId)));
             return candidates.Count == 1 ? candidates[0] : null;
         }

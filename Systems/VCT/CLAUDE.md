@@ -406,10 +406,11 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no device certainly the logger's (by
   serial or binding) is now noted (`StartsBeforeIdentification`, with the logger's serial and family); a unit's
   first init takes the note that matches it - by serial, by the MABA id the session has for it, or, for a unit
-  with no serial, the only note of its family that could be its logger - whatever the session says, and when
+  with no serial, the only note of its family (or of no known family, as after a restart) that could be its
+  logger - whatever the session says, and when
   the session says stopped it scans and journals `ScanStarted`. A Start that reaches a host before its first
-  init asked the session is kept on that host (`NoteStartBeforeJournalCheck`, under a lock shared with the
-  check). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
+  init decided is kept on that host (`NoteStartBeforeJournalCheck`; the hold-stopped decision is taken under
+  the same lock). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
   `ServerCore.Stop` clears them (review of #184).
 
 ## VCT runtime: discovery, the device tick, and identification

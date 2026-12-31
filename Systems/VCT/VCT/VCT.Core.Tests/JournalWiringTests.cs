@@ -605,8 +605,9 @@ namespace Maba.VCT.Core.Tests
         public void AUnitWithoutSerial_TheSessionBoundToAnotherLogger_ScansForTheOnlyStartOfItsFamily()
         {
             SessionThatEndedStopped("21-297");
+            // after a restart: no family is live before identification, so the Start is noted with none (round 2)
             HardwareBL_Settings._settings = HardwareBL_Settings.CreateDefaultSettings();
-            HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
+            HardwareBL_Settings.UnregisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
             Status(new ServerCore(), "Start");
 
             using (var journal = new SessionJournal(_root))
@@ -616,6 +617,28 @@ namespace Maba.VCT.Core.Tests
 
                 Assert.IsFalse(host.ResumeJournaledStop(), "21-337 confirmed on the one model-only unit");
                 Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AStartWhileTheCheckReadsTheSession_IsStillKept_AndNotOnceItDecided()
+        {
+            // round 2: the check has begun (it is reading the session) but not decided - a Start then is still kept
+            SessionThatEndedStopped();
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+                new PrivateObject(host).SetField("_journaledStopChecked", true);
+                Assert.IsTrue(host.NoteStartBeforeJournalCheck(), "begun, not decided: kept for the decision");
+            }
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+                Assert.IsTrue(host.ResumeJournaledStop());
+                Assert.IsFalse(host.NoteStartBeforeJournalCheck(), "decided: an ordinary resume");
             }
         }
 
