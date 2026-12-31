@@ -69,4 +69,8 @@ READ?                     # מחזיר את הערך הנמדד
 - כשאין PRT, או שאין לו מקדמים, או שהמקדמים לא ממירים את הערך (רגש פתוח/מקוצר), הקריאה לא נשלחת, נרשמת שורה אחת ב-server.log ונשלחת התראה `CorrectionUnavailable` אחת למפעיל ("Channel 1 not sent - ...").
 - במתח DC ובצמד תרמי אין המרה, והשיוך לא משנה את הערך.
 
-**סטטוס:** מצב מתח DC (`VoltageDC`) נבדק ביחידה בלבד (בדיקות `HydraProtocolHelper34401aTests` / `Agilent34401aReadingsTests`). **טרם נבדק מול המכשיר** - בדיקת bench עם 21-479 ומקור DC ידוע פתוחה ב-MBA-1127.
+**סטטוס - bench 2026-12-31 עם 21-479 (RS-232, COM4, ConsoleHost מהענף, DB מקומי):**
+- `*IDN?` → `HEWLETT-PACKARD,34401A,0,11-5-2` (firmware 11-5-2; ב-2026-07-16 נראתה 10-5-2). SN בעמדה: `34401A`, נתפס ע"י `Agilent34401aBLCore`.
+- **מתח DC ✅:** init שלח `*RST`, `SYSt:REM`, `CONF:VOLT:DC`, `VOLT:DC:RANG:AUTO ON`; כ-5 קריאות בשנייה ב-`Units:"Volt"`, ערוץ 1, ‎+0.847…0.850 mV - תואם לתצוגת המכשיר. לא חובר מקור ידוע.
+- **PRT בלי שיוך ✅:** `CONF:FRES`, הקריאה לא נשלחה, התראת `CorrectionUnavailable` אחת: "Channel 1 not sent - has no sensor associated".
+- **PRT עם שיוך ✅ (חלקי):** `SensorsAssociation` של 21-214 לפני ה-Start נשמר, הוחל בזיהוי ("compensation 1=21-214") והמקדמים נטענו. בכניסה לא היה PT100 (‏1.63 mΩ), ולכן ההמרה נכשלה כצפוי עם התראה אחת. **קריאה מומרת מ-PT100 אמיתי טרם נבדקה.**
