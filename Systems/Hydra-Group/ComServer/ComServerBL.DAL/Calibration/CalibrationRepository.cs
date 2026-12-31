@@ -167,8 +167,9 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         /// <summary>
         /// The sensor's current ITS-90 coefficients from dbo.GetSensorCoefficients (MBA-816), or null
         /// when none are on file. Most masters are not precision resistance sensors, so "none" is the
-        /// usual answer. A MabaID held by two live devices makes the procedure raise; that is logged
-        /// and also treated as none, since converting with either one's coefficients would be a guess.
+        /// usual answer. A MabaID held by two live devices makes the procedure raise (THROW 51000); that is
+        /// logged and also treated as none, since converting with either one's coefficients would be a guess -
+        /// and a set cached before goes too (MBA-1127). Any other exception is a failed read, asked again.
         /// </summary>
         public async Task<SensorCoefficients> GetSensorCoefficientsAsync(string mabaID)
         {
@@ -213,11 +214,37 @@ namespace ComServerBL.Hydra2.DAL.Calibration
             }
             catch (Exception e)
             {
-                _noCoefficientsOnFile.TryRemove(mabaID, out _);   // MBA-1127: a failed read, asked again
+                if (IsProcedureRefusal(e))
+                {
+                    // MBA-1127 (review of #186): the procedure's own THROW 51000 (the MabaID is held by two live
+                    // devices) is its answer, not a failed read - none, as documented above, and a cached set goes too
+                    SetNoCoefficientsOnFile(mabaID);
+                }
+                else
+                {
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);   // MBA-1127: a failed read, asked again
+                }
                 AppendCorrectionLog(DateTime.Now.ToString("HH:mm:ss") + $" GetSensorCoefficientsAsync ERROR for '{mabaID}': {e.Message}" + Environment.NewLine);
                 Trace.WriteLine($"CalibrationRepository.GetSensorCoefficientsAsync error for '{mabaID}': {e.Message}");
                 return null;
             }
+        }
+
+        /// <summary>The error number dbo.GetSensorCoefficients raises (THROW 51000) when it refuses to choose a device.</summary>
+        public const int ProcedureRefusalNumber = 51000;
+
+        /// <summary>
+        /// MBA-1127 (review of #186): whether <paramref name="e"/>, or an exception inside it, is a SQL error numbered
+        /// <see cref="ProcedureRefusalNumber"/>. Read by reflection, so it holds for either SQL client the connector uses.
+        /// </summary>
+        public static bool IsProcedureRefusal(Exception e)
+        {
+            for (var x = e; x != null; x = x.InnerException)
+            {
+                if (x.GetType().GetProperty("Number")?.GetValue(x) is int number && number == ProcedureRefusalNumber)
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>

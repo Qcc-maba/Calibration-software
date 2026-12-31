@@ -187,6 +187,24 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(Agilent34401aBL.HoldWhileLoading(certificates, null), "no PRT is ConvertPrt's NoSensor, not a load");
         }
 
+        /// <summary>Stands in for a SqlException, which cannot be constructed: the same Number property.</summary>
+        private sealed class NumberedSqlError : Exception
+        {
+            public NumberedSqlError(int number) : base("sql error " + number) { Number = number; }
+            public int Number { get; }
+        }
+
+        [TestMethod]
+        public void TheProceduresDuplicateMabaIdRefusal_IsNoneOnFile_NotAFailedRead()
+        {
+            // dbo.GetSensorCoefficients: THROW 51000 when the MabaID is held by two live devices
+            Assert.IsTrue(CalibrationRepository.IsProcedureRefusal(new NumberedSqlError(51000)));
+            Assert.IsTrue(CalibrationRepository.IsProcedureRefusal(new InvalidOperationException("wrapped", new NumberedSqlError(51000))));
+            Assert.IsFalse(CalibrationRepository.IsProcedureRefusal(new NumberedSqlError(-2)), "a timeout is a failed read");
+            Assert.IsFalse(CalibrationRepository.IsProcedureRefusal(new TimeoutException()));
+            Assert.IsFalse(CalibrationRepository.IsProcedureRefusal(null));
+        }
+
         [TestMethod]
         public void NoCoefficientsOnFile_IsAnAnswer_AFailedReadIsNot()
         {
