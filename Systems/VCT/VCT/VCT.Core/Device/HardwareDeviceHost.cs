@@ -1798,15 +1798,24 @@ namespace Maba.VCT.Core.Device
                 {
                     SN = "Optidew";
                 }
-                else if (CalibrationMessageAsked && res.TrimStart().StartsWith("\"", StringComparison.Ordinal))
+                else if (AwaitingCalibrationMessage)
                 {
-                    // MBA-1149: the 34401A's answer to CAL:STR? - a quoted string, which no *IDN? reply is. Ahead of
-                    // the model branches, so a serial that happens to hold a model token is not read as one.
-                    lock (_calibrationMessageLock)
+                    /*  MBA-1149: a known 34401A - only its CAL:STR? answer names it, and no other branch may set its SN.
+                        Ahead of the model branches, so a serial that happens to hold a model token is not read as one.
+                        The answer is a quoted string, which no *IDN? reply is; it is taken from the first quote anywhere on
+                        the line (review of #190, round 4): the parser splits on CRLF only, so the part of an *IDN? reply
+                        cut off when *CLS arrived is glued in front of it ("HEWLETT-PACKARD,34401A,0,1\"MY41052233\"").
+                        Any other line - a late or cut *IDN? reply - is ignored. */
+                    var quote = res.IndexOf('"');
+                    if (CalibrationMessageAsked && quote >= 0)
                     {
-                        if (SN == null) SN = DeviceUnitSn.Hp34401aSn(res); // unless the timeout took it model-only
+                        var answer = res.Substring(quote);
+                        lock (_calibrationMessageLock)
+                        {
+                            if (SN == null) SN = DeviceUnitSn.Hp34401aSn(answer); // unless the timeout took it model-only
+                        }
+                        Libs.Trace.Tracer.Info("[34401A] Calibration message {0} - SN {1}.", answer.Trim(), SN);
                     }
-                    Libs.Trace.Tracer.Info("[34401A] Calibration message {0} - SN {1}.", res.Trim(), SN);
                 }
                 else if (res.IndexOf("5522A", StringComparison.OrdinalIgnoreCase) >= 0)
                 {

@@ -399,6 +399,37 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HandlePacket_Hp34401a_AnswerGluedToACutIdnReply()
+        {
+            // review of #190, round 4: an *IDN? reply cut off by *CLS sticks in front of the answer (CRLF-only split)
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,34401A,0,1\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_CutBeforeTheModelIsNotAnotherHpInstrument()
+        {
+            // cut before the model, the line used to fall to the generic "HEWLETT" branch: SN HEWLETT-PACKARD, no BL
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_NoOtherBranchNamesItWhileTheAnswerIsAwaited()
+        {
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,34401\r\n"); // a cut *IDN? reply alone
+            Assert.IsNull(_host.SN, "not HEWLETT-PACKARD");
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
         public void HoldIdentificationQuery_NotForOtherInstruments()
         {
             Receive("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0\r\n");
