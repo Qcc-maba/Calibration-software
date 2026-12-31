@@ -243,15 +243,16 @@ namespace Maba.VCT.Core.Tests
             HardwareBL_Settings.RegisterActiveFamily("Hydra2");
             HardwareBL_Settings.RegisterActiveFamily(Agilent34401aBL.SETTINGS_FAMILY);
 
-            // a logger outside every Masters list, with no serial: two live families, so no honest choice
-            Assert.IsNull(s.ApplyWebSocketConfig("21-999", "1", "2", "1,2,3"));
-            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-999"));
+            // a logger outside every Masters list (21-999 is a default master), with no serial: two live
+            // families, so no honest choice
+            Assert.IsNull(s.ApplyWebSocketConfig("21-701", "1", "2", "1,2,3"));
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-701"));
 
             // the 34401A's link drops (ServerCore.MainEventsBus_DeviceConnectionForUnits)
             Assert.IsTrue(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new[] { "Hydra2" }));
             HardwareBL_Settings.UnregisterActiveFamily(Agilent34401aBL.SETTINGS_FAMILY);
 
-            StringAssert.Contains(s.ApplyWebSocketConfig("21-999", "1", "2", "1,2,3"), "Hydra2");
+            StringAssert.Contains(s.ApplyWebSocketConfig("21-701", "1", "2", "1,2,3"), "Hydra2");
         }
 
         #endregion
