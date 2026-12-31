@@ -24,6 +24,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         public const int STATE_MACHINE__InitSystem = 1;
         public const int STATE_MACHINE__Logs = 2;
 
+        /// <summary>The HardwareBL_Settings family this BL drives, for routing the app's configuration to it.</summary>
+        public const string SETTINGS_FAMILY = "Agilent";
+
+        /// <summary>The 34401A has one input; the app knows it as channel 1.</summary>
+        internal const int Channel = 1;
+
+        private const string LogTag = "34401A";
+
         public CommonBL.SingleState StateMachine_InitSystem { get; private set; }
         public CommonBL.SingleState StateMachine_Logs { get; private set; }
         #endregion
@@ -44,6 +52,14 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// master still outside after a Confirm is reported again.
         /// </summary>
         private readonly MasterWorkRangeMonitor _workRange;
+
+        /// <summary>
+        /// MBA-1127: the PRT whose ITS-90 coefficients convert the reading is the sensor the operator associated in
+        /// the app, as on the Hydra 2625A and the DAQ-9600 (Nofar, Jira 39477), not a fixed master in the settings
+        /// file. Same rules as the DAQ-9600: loaded without blocking a reading, and the operator told once when a
+        /// reading is held back for want of a sensor or its coefficients.
+        /// </summary>
+        private readonly ChannelCertificates _certificates;
         #endregion
 
         #region ctor
@@ -53,6 +69,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             HC = new HydraCalculations(new ComServerBL.Hydra2.DAL.Calibration.CalibrationRepository());
             _workRange = new MasterWorkRangeMonitor(HC);
             settings = parent.DeviceSettings;
+            _certificates = new ChannelCertificates(HC, LogTag, (type, message, channel) => HW_Device?.RaiseAlert(type, message, channel));
+            settings.Agilent.ChannelMastersChanged += _certificates.OnAssociated;
         }
 
         #endregion
@@ -61,7 +79,21 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         protected override CommonBL.SingleState[] OnCreateStates()
         {
-            HC.Init(settings.Agilent.Masters).GetAwaiter().GetResult();
+            // MBA-1127: says "a 34401A is the thing being driven here", so the app's configuration and its sensor
+            // association reach this family although the meter's MABA id is in no Masters list (see
+            // HardwareBL_Settings.ApplyWebSocketConfig).
+            HardwareBL_Settings.RegisterActiveFamily(SETTINGS_FAMILY);
+
+            // MBA-967: the operator's first Confirm arrives before the meter is identified and is held; applied
+            // here, before the certificates are loaded, so the first init already uses the operator's sensor.
+            var held = settings.ApplyPendingWebSocketConfig(SETTINGS_FAMILY, DateTime.UtcNow, out var ambiguous);
+            if (held != null)
+                Libs.Trace.Tracer.Info("[WS->HW] Applied the configuration received before the 34401A was identified: {0}", held);
+            else if (ambiguous != null)
+                Libs.Trace.Tracer.Info("[WS->HW] Configurations for loggers {0} were held before any device was identified; " +
+                                       "cannot tell which is this one, so none was applied. Using the current settings until the next Confirm.", ambiguous);
+
+            _certificates.LoadForInit(settings.Agilent.Masters, settings.Agilent.ChannelMasters);
             _workRange.Reset();
 
             if (this.StateMachine_InitSystem == null)
@@ -179,19 +211,23 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                         var value = raw;
                         var sensor = settings.Agilent.Sensor;
 
-                        // RTD/FRTD: convert the measured resistance to temperature (°C) via the master's curve.
+                        // RTD/FRTD: convert the measured resistance to temperature (°C) with the PRT's coefficients.
                         if (Agilent34401aReadings.RequiresTemperatureConversion(sensor))
                         {
-                            var masterId = settings.Agilent.Masters.FirstOrDefault();
-                            var converted = HC.CalcConversionUnits(raw, HydraCalculations.ConversionUnits.Ohm,
-                                                                   HydraCalculations.ConversionUnits.Celsius, masterId);
-                            // WrongValue - e.g. no coefficients on file for the master (MBA-831) - carries
-                            // no temperature, so nothing is sent rather than a number the app would plot.
-                            // The finally still queues the next READ?.
-                            if (converted.Item2 == ComServerBL.Hydra2.DAL.Calibration.CalibrationRepository.ResultStatus.WrongValue)
+                            var prt = ChannelCertificates.SensorFor(Channel, settings.Agilent.ChannelMasters, settings.Agilent.Masters);
+                            // No sensor, or no usable coefficients (MBA-831): no temperature, so nothing is sent
+                            // rather than a number the app would plot. The finally still queues the next READ?.
+                            var holdBack = ConvertPrt(HC, raw, prt, out var celsius);
+                            if (holdBack.HasValue)
+                            {
+                                _certificates.ReportHeldBack(new Dictionary<int, ChannelCertificates.HeldBack>
+                                {
+                                    [Channel] = new ChannelCertificates.HeldBack(prt, holdBack.Value),
+                                });
                                 return;
-                            value = converted.Item1;
-                            ReportWorkRange(masterId, value);
+                            }
+                            value = celsius;
+                            ReportWorkRange(prt, value);
                         }
 
                         HW_Device.BroadcastAllMeasurements(new List<int> { 1 }, new List<double> { value });
@@ -206,6 +242,25 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 RequestNextReading();
             }
+        }
+
+        /// <summary>
+        /// MBA-1127: ohms to °C with <paramref name="prt"/>'s ITS-90 coefficients. Null when converted; otherwise why
+        /// the reading is held back: no sensor associated (and none in the settings file), no coefficients on file
+        /// for it, or coefficients that cannot convert this resistance (open or shorted probe).
+        /// </summary>
+        internal static ChannelCertificates.HoldReason? ConvertPrt(HydraCalculations hc, double ohms, string prt, out double celsius)
+        {
+            celsius = double.NaN;
+            if (string.IsNullOrWhiteSpace(prt)) return ChannelCertificates.HoldReason.NoSensor;
+
+            var converted = hc.CalcConversionUnits(ohms, HydraCalculations.ConversionUnits.Ohm,
+                                                   HydraCalculations.ConversionUnits.Celsius, prt);
+            if (converted.Item2 == ComServerBL.Hydra2.DAL.Calibration.CalibrationRepository.ResultStatus.WrongValue)
+                return Daq9600BL.PtWrongValueReason(hc.HasSensorCoefficients(prt));
+
+            celsius = converted.Item1;
+            return null;
         }
 
         /// <summary>

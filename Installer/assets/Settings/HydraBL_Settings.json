@@ -66,9 +66,7 @@
       "numbertOfWires": 4
     },
     "MaxNumOfChannels": 1,
-    "Masters": [
-      "21-114"
-    ]
+    "Masters": []
   },
   "Additel": {
     "MeasurementRate": 0,

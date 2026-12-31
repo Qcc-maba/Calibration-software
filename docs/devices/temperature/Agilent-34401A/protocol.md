@@ -46,7 +46,7 @@ READ?                     # מחזיר את הערך הנמדד
 
 | מצב | `MeasureType` | `SensType` | פקודות init | יחידה | המרה |
 |-----|---------------|------------|-------------|-------|------|
-| PRT 4 חוטים (ברירת המחדל שנשלחת בהתקנה) | `1` (VDC) | `2` (FRTD) | `CONF:FRES`, `FRES:RANG:AUTO ON` | Celsius | Ω → °C לפי מקדמי ה-master (`Masters[0]`, 21-114) |
+| PRT 4 חוטים (ברירת המחדל שנשלחת בהתקנה) | `1` (VDC) | `2` (FRTD) | `CONF:FRES`, `FRES:RANG:AUTO ON` | Celsius | Ω → °C לפי מקדמי ה-ITS-90 של ה-PRT שהמפעיל שייך באפליקציה (ראה למטה) |
 | PRT 2 חוטים | `1` (VDC) | `1` (RTD) | `CONF:RES`, `RES:RANG:AUTO ON` | Celsius | Ω → °C |
 | **מתח DC** | `8` (VoltageDC) | `-1` (None) | `CONF:VOLT:DC`, `VOLT:DC:RANG:AUTO ON` | Volt | אין - הערך נשלח כפי שנמדד, ב-V |
 | צמד תרמי (עדיין לא נתמך) | `8` או `1` | `0` (TCouple) | `CONF:VOLT:DC`, `VOLT:DC:RANG:AUTO ON` | **Volt** | אין. המרת mV → °C היא MBA-1123 |
@@ -61,5 +61,12 @@ READ?                     # מחזיר את הערך הנמדד
   "Sensor": { "MeasureType": 8, "SensType": -1, "ThermocoupleType": 0 }
   ```
   שאר השדות של `Agilent` (`Channels`, `Masters`, `MaxNumOfChannels`) נשארים כפי שהם.
+
+## איזה PRT ממיר את הקריאה (MBA-1127)
+
+- **ה-PRT הוא החיישן שהמפעיל שייך למודד באפליקציה** (`SensorsAssociation`, ערוץ 1), כמו ב-Hydra 2625A וב-DAQ-9600 (Nofar, Jira 39477). המשפחה `Agilent` נמצאת ב-`HardwareBL_Settings.ChannelMasterFamilies`, וה-BL משתמש ב-`ChannelCertificates` כמו ה-DAQ-9600.
+- `Masters` בקובץ ההגדרות הוא רק גיבוי לאפליקציה שלא שייכה חיישן. **בהתקנה הוא ריק**: ברירת המחדל הקודמת, `21-114`, היא מודד 34401A ולא רגש, אין לה מקדמי ITS-90, וכל קריאה נזרקה (Jira 39421).
+- כשאין PRT, או שאין לו מקדמים, או שהמקדמים לא ממירים את הערך (רגש פתוח/מקוצר), הקריאה לא נשלחת, נרשמת שורה אחת ב-server.log ונשלחת התראה `CorrectionUnavailable` אחת למפעיל ("Channel 1 not sent - ...").
+- במתח DC ובצמד תרמי אין המרה, והשיוך לא משנה את הערך.
 
 **סטטוס:** מצב מתח DC (`VoltageDC`) נבדק ביחידה בלבד (בדיקות `HydraProtocolHelper34401aTests` / `Agilent34401aReadingsTests`). **טרם נבדק מול המכשיר** - בדיקת bench עם 21-479 ומקור DC ידוע פתוחה ב-MBA-1127.
