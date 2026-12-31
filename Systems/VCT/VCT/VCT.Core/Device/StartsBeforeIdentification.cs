@@ -25,6 +25,7 @@ namespace Maba.VCT.Core.Device
             public string LoggerId;
             public string Serial;
             public string Family;
+            public bool IsNetworkLogger;
         }
 
         private static readonly object Gate = new object();
@@ -32,7 +33,9 @@ namespace Maba.VCT.Core.Device
 
         /// <summary>Notes a Start for <paramref name="loggerId"/> that no device certainly its has taken.</summary>
         /// <param name="family">The logger's settings family, when the station knows it (review of #184).</param>
-        public static void Add(string loggerId, string loggerSerial, string family = null)
+        /// <param name="isNetworkLogger">The station dials the logger from the database list (round 3): its unit reports
+        /// a serial, so a unit without one is never it.</param>
+        public static void Add(string loggerId, string loggerSerial, string family = null, bool isNetworkLogger = false)
         {
             var id = string.IsNullOrWhiteSpace(loggerId) ? null : loggerId.Trim();
             var serial = DeviceUnitSn.NormalizeSerial(loggerSerial) != null ? loggerSerial.Trim() : null;
@@ -40,7 +43,13 @@ namespace Maba.VCT.Core.Device
             lock (Gate)
             {
                 Notes.RemoveAll(n => Same(n, id, serial));
-                Notes.Add(new Note { LoggerId = id, Serial = serial, Family = string.IsNullOrWhiteSpace(family) ? null : family });
+                Notes.Add(new Note
+                {
+                    LoggerId = id,
+                    Serial = serial,
+                    Family = string.IsNullOrWhiteSpace(family) ? null : family,
+                    IsNetworkLogger = isNetworkLogger,
+                });
             }
         }
 
@@ -95,7 +104,9 @@ namespace Maba.VCT.Core.Device
             if (unitSerial != null || string.IsNullOrWhiteSpace(family)) return null;
             // round 2: a note without a family too - after a restart no family is live before identification, and a
             // logger id is found only in a Masters list, so most Starts are noted with none
+            // round 3: never a network logger's - after a restart the confirmed DAQ-9600 would start a stopped Hydra
             var candidates = Notes.FindAll(n => n.LoggerId != null
+                                                && !n.IsNetworkLogger
                                                 && (n.Family == null || string.Equals(n.Family, family, StringComparison.OrdinalIgnoreCase))
                                                 && (couldBeLoggerOf == null || couldBeLoggerOf(n.LoggerId)));
             return candidates.Count == 1 ? candidates[0] : null;

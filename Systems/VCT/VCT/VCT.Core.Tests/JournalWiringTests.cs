@@ -643,6 +643,25 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AStopAfterAKeptStart_WinsAtTheCheck()
+        {
+            // round 3: the Start was kept for the check, then a Stop came before it decided - the Stop is newer
+            SessionThatEndedStopped();
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+                Assert.IsTrue(host.NoteStartBeforeJournalCheck());
+                host.RequestStopScanning("stop scan from web app");
+
+                Assert.IsFalse(host.ResumeJournaledStop(), "already held stopped by the Stop");
+                Assert.IsTrue(host.ScanStopped);
+                Assert.IsTrue(journal.TryGetLoggerState("FLUKE,2625A", out var stopped, out _));
+                Assert.IsTrue(stopped, "the session ends stopped");
+            }
+        }
+
+        [TestMethod]
         public void TheNoteIsTakenAtTheFirstCheck_EvenWhenTheSessionDoesNotSayStopped()
         {
             StartsBeforeIdentification.Add("21-337", null);

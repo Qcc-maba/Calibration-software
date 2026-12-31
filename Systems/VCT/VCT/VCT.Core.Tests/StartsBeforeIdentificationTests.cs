@@ -63,6 +63,16 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void AUnitWithoutSerial_NeverTakesANetworkLoggersStart()
+        {
+            // round 3: after a restart only the DAQ-9600 31-83 is confirmed; a stopped Hydra with no serial stays stopped
+            StartsBeforeIdentification.Add("31-83", null, null, isNetworkLogger: true);
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Hydra2", id => true));
+            Assert.AreEqual("31-83", StartsBeforeIdentification.Take("DAQ-9600_GEY150853", "31-83"), "its own unit still takes it");
+        }
+
+        [TestMethod]
         public void AUnitWithoutSerial_TakesNoneWhenTwoCouldBeItsLogger()
         {
             StartsBeforeIdentification.Add("21-337", null, "Hydra2");

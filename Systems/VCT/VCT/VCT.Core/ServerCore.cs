@@ -387,7 +387,9 @@ namespace Maba.VCT.Core
                 unit's first init does not keep it stopped for a session that ended with it stopped. */
             if (!isOwnUnitReached && !string.IsNullOrWhiteSpace(loggerId))
             {
-                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial, family);
+                // round 3: a logger dialled from the database list is never the unit of a serial-less device
+                var isNetworkLogger = NetworkLoggers?.Loggers?.Any(l => string.Equals(l.MabaId, loggerId.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial, family, isNetworkLogger);
                 Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device certainly its yet; noted for when it is identified", loggerId);
             }
 

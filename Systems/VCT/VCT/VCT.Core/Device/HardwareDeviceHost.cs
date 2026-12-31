@@ -1074,12 +1074,16 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public void RequestStopScanning(string reason)
         {
-            // MBA-1129 (review of #184): a Start kept for the first check no longer stands
-            lock (_journaledStopGate) _startBeforeJournalCheck = false;
-            _scanStopped = true;
-            System.Threading.Interlocked.Exchange(ref _pendingStopReason, reason ?? "stop scan from web app");
-            // MBA-1012: an automatic resume after a restart must not restart a logger the operator stopped.
-            JournalEvent("ScanStopped", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason ?? "stop scan from web app" });
+            // MBA-1129 (review of #184): a Start kept for the first check no longer stands. Under the check's lock, so a
+            // Start the check accepts and this Stop are journaled in the order they happened (round 3).
+            lock (_journaledStopGate)
+            {
+                _startBeforeJournalCheck = false;
+                _scanStopped = true;
+                System.Threading.Interlocked.Exchange(ref _pendingStopReason, reason ?? "stop scan from web app");
+                // MBA-1012: an automatic resume after a restart must not restart a logger the operator stopped.
+                JournalEvent("ScanStopped", new Newtonsoft.Json.Linq.JObject { ["reason"] = reason ?? "stop scan from web app" });
+            }
         }
 
         /// <summary>
@@ -1127,17 +1131,24 @@ namespace Maba.VCT.Core.Device
                 _journaledStopDecided = true;
                 if (_startBeforeJournalCheck && startedFor == null) startedFor = mabaId ?? SN;
                 _startBeforeJournalCheck = false;
-                if (stopped && startedFor == null)
+                // round 3: a Stop that came while the session was read is newer than any Start before it - it already
+                // holds the unit and journaled ScanStopped
+                if (_scanStopped) return false;
+                if (!stopped) return false;
+                if (startedFor != null)
+                {
+                    // under the lock: a Stop right after this is journaled after it, so the session ends stopped
+                    JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = "confirmed again before the logger was identified" });
+                }
+                else
                 {
                     _scanStopped = true;
                     System.Threading.Interlocked.Exchange(ref _pendingStopReason, "stopped by the operator before VCT restarted");
                 }
             }
-            if (!stopped) return false;
             if (startedFor != null)
             {
                 Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped, but logger '{1}' was confirmed again before it was identified; scanning", SN, startedFor);
-                JournalEvent("ScanStarted", new Newtonsoft.Json.Linq.JObject { ["reason"] = "confirmed again before the logger was identified" });
                 return false;
             }
 
