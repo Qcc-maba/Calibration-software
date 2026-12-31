@@ -77,6 +77,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             NoSensor,
             NoCoefficients,
             ConversionFailed,
+            /// <summary>MBA-1127 (review of #186): a PT-100's ITS-90 coefficients could not be read; retried.</summary>
+            CoefficientsReadFailed,
         }
 
         /// <summary>
@@ -92,7 +94,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 case HoldReason.NoCoefficients: return Outcome.NoCoefficients;
                 case HoldReason.ConversionFailed: return Outcome.ConversionFailed;
                 // MBA-1127: about the coefficients, not the certificate - "no certificate on file" says nothing here
-                case HoldReason.CoefficientsLoading: return readFailed ? Outcome.ReadFailed : Outcome.Loading;
+                case HoldReason.CoefficientsLoading: return readFailed ? Outcome.CoefficientsReadFailed : Outcome.Loading;
             }
             if (noneOnFile) return Outcome.NoneOnFile;
             return readFailed ? Outcome.ReadFailed : Outcome.Loading;
@@ -108,6 +110,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 case Outcome.ReadFailed: return "correction certificate could not be read - retrying, not sent until it loads";
                 case Outcome.NoCoefficients: return "no ITS-90 coefficients on file for this PT-100 - not sent until they are saved and the logger is confirmed again";
                 case Outcome.ConversionFailed: return "the reading could not be converted with this sensor's certificate or coefficients (out of range?) - not sent";
+                case Outcome.CoefficientsReadFailed: return "ITS-90 coefficients could not be read - retrying, not sent until they load";
                 default: return "correction certificate or ITS-90 coefficients not loaded yet - not sent until they are";
             }
         }
@@ -121,6 +124,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 case Outcome.NoneOnFile: return "sensor " + sensor + " has no correction certificate on file";
                 case Outcome.NoCoefficients: return "sensor " + sensor + " has no ITS-90 coefficients on file";
                 case Outcome.ConversionFailed: return "sensor " + sensor + " reading could not be converted (out of range?)";
+                case Outcome.CoefficientsReadFailed: return "sensor " + sensor + " ITS-90 coefficients could not be read - retrying";
                 default: return "sensor " + sensor + " correction certificate could not be read - retrying";
             }
         }
@@ -251,7 +255,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 if (string.IsNullOrWhiteSpace(sensor)) continue;
                 var hasCertificate = _hc.HasCorrectionValues(sensor);
                 var hasCoefficients = _hc.HasSensorCoefficients(sensor);
-                if (hasCertificate && (!needCoefficients || hasCoefficients)) continue;
+                // only what the caller converts with: a PRT (usually no certificate) with its coefficients cached is
+                // not reloaded at every Confirm (review of #186, round 3)
+                if (needCoefficients ? hasCoefficients : hasCertificate) continue;
                 if (!hasCertificate) _hc.ForgetNoCorrectionsOnFile(sensor);
                 if (needCoefficients && !hasCoefficients) _hc.ForgetNoCoefficientsOnFile(sensor);
                 lock (_lock)
@@ -338,7 +344,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             var prefix = sensor + "|";
             foreach (var key in _alerted.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                                                     && (kv.Value == Outcome.NoCoefficients || kv.Value == Outcome.ReadFailed))
+                                                     && (kv.Value == Outcome.NoCoefficients || kv.Value == Outcome.CoefficientsReadFailed))
                                         .Select(kv => kv.Key).ToList())
                 _alerted.Remove(key);
         }

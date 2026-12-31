@@ -168,8 +168,10 @@ namespace Maba.VCT.Core.Tests
             // its certificate being "none on file" says nothing about its coefficients
             Assert.AreEqual(ChannelCertificates.Outcome.Loading,
                 ChannelCertificates.Settle(ChannelCertificates.HoldReason.CoefficientsLoading, noneOnFile: true, readFailed: false));
-            Assert.AreEqual(ChannelCertificates.Outcome.ReadFailed,
+            Assert.AreEqual(ChannelCertificates.Outcome.CoefficientsReadFailed,
                 ChannelCertificates.Settle(ChannelCertificates.HoldReason.CoefficientsLoading, noneOnFile: false, readFailed: true));
+            StringAssert.Contains(ChannelCertificates.AlertText(ChannelCertificates.Outcome.CoefficientsReadFailed, Prt),
+                "ITS-90 coefficients could not be read", "the read that failed is named, not a certificate the PRT may not have");
             // once answered, none on file is still alerted at once
             Assert.AreEqual(ChannelCertificates.Outcome.NoCoefficients,
                 ChannelCertificates.Settle(ChannelCertificates.HoldReason.NoCoefficients, noneOnFile: false, readFailed: false));

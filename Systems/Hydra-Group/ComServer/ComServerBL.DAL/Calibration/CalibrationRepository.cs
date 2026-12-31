@@ -314,7 +314,13 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         {
             var coefficients = await GetSensorCoefficientsAsync(mabaID);
             string msg;
-            if (coefficients == null)
+            if (coefficients == null && !IsKnownToHaveNoCoefficients(mabaID))
+            {
+                // MBA-1127 (review of #186): a failed read is not "none on file" - a set already cached keeps working
+                msg = $"  Master '{mabaID}' -> ITS-90 coefficients could not be read" +
+                      (_coefficientsDic.ContainsKey(mabaID) ? " - the cached set is kept" : "");
+            }
+            else if (coefficients == null)
             {
                 _coefficientsDic.TryRemove(mabaID, out _);
                 msg = $"  Master '{mabaID}' -> no ITS-90 coefficients on file";
