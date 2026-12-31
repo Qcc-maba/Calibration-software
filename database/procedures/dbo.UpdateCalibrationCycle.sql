@@ -18,8 +18,9 @@ GO
          with every setting of the moving cycle copied onto it;
       2. the cycle's own id (CycleUid, MBA-1012) goes with it - the old row gets a fresh one first,
          since CycleUid is unique across all rows, soft-deleted ones included;
-      3. its live measurement points, remarks (dbo.MoveCalibrationCycleRemarks) and markers
-         (dbo.MoveCalibrationCycleMarkers) move to the new start;
+      3. its live measurement points, remarks (dbo.MoveCalibrationCycleRemarks), markers
+         (dbo.MoveCalibrationCycleMarkers) and special calculations
+         (dbo.MoveCalibrationCycleSpecialCalculations, MBA-502) move to the new start;
       4. the old row is soft-deleted.
     The same start time just updates the row.
 
@@ -43,7 +44,8 @@ GO
     51041  Calibration cycle start time already exists for this device
     55001  the report's results are locked (dbo.ThrowIfReportResultsLocked)
 
-    One row: Action (Updated / Moved / Revived), CycleUid, MovedPoints, MovedRemarks, MovedMarkers.
+    One row: Action (Updated / Moved / Revived), CycleUid, MovedPoints, MovedRemarks, MovedMarkers,
+    MovedSpecialCalculations (MBA-502).
 */
 CREATE OR ALTER PROCEDURE dbo.UpdateCalibrationCycle
     @LoggedInUserEmail            NVARCHAR(255),
@@ -68,7 +70,8 @@ BEGIN
        leaves UpdateUserID empty, as the inline code did. */
     DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @LoggedInUserEmail ORDER BY ID);
     DECLARE @SourceExists BIT = 0, @CycleUid UNIQUEIDENTIFIER, @TargetIsDeleted BIT;
-    DECLARE @Action NVARCHAR(10), @MovedPoints INT = 0, @MovedRemarks INT = 0, @MovedMarkers INT = 0;
+    DECLARE @Action NVARCHAR(10), @MovedPoints INT = 0, @MovedRemarks INT = 0, @MovedMarkers INT = 0,
+            @MovedSpecialCalculations INT = 0;
 
     IF @OriginalStartDate IS NULL OR @CalibrationCycleStartDate IS NULL
         THROW 51040, 'Calibration cycle to update was not found', 1;
@@ -241,11 +244,17 @@ BEGIN
             @LoggedInUserEmail = @LoggedInUserEmail, @OrderDetailsItemId = @OrderDetailsItemId,
             @OriginalStartDate = @OriginalStartDate, @NewStartDate = @CalibrationCycleStartDate,
             @Moved = @MovedMarkers OUTPUT, @ReturnResult = 0;
+
+        EXEC dbo.MoveCalibrationCycleSpecialCalculations
+            @LoggedInUserEmail = @LoggedInUserEmail, @OrderDetailsItemId = @OrderDetailsItemId,
+            @OriginalStartDate = @OriginalStartDate, @NewStartDate = @CalibrationCycleStartDate,
+            @Moved = @MovedSpecialCalculations OUTPUT, @ReturnResult = 0;
     END
 
     COMMIT TRANSACTION;
 
     SELECT Action = @Action, CycleUid = @CycleUid,
-           MovedPoints = @MovedPoints, MovedRemarks = @MovedRemarks, MovedMarkers = @MovedMarkers;
+           MovedPoints = @MovedPoints, MovedRemarks = @MovedRemarks, MovedMarkers = @MovedMarkers,
+           MovedSpecialCalculations = @MovedSpecialCalculations;
 END;
 GO

@@ -187,6 +187,7 @@ BEGIN
                   OR EXISTS (SELECT 1 FROM dbo.ClientAccessoryOrderDetailsItems x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId AND ISNULL(x.UpdateUserID, 0) <> 0)
                   OR EXISTS (SELECT 1 FROM dbo.AdditionalEquipmentForOrderDetailsItems x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)
                   OR EXISTS (SELECT 1 FROM dbo.CalibrationCycleMarkers x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)
+                  OR EXISTS (SELECT 1 FROM dbo.CalibrationCycleSpecialCalculations x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)
                   OR EXISTS (SELECT 1 FROM dbo.CalibrationCycles x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)
                   OR EXISTS (SELECT 1 FROM dbo.CalibrationEnvironmentalConditions x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)
                   OR EXISTS (SELECT 1 FROM dbo.CalibrationProcessComments x WHERE x.OrderDetailsItemId = i.OrderDetailsItemId)

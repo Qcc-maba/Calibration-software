@@ -17,6 +17,7 @@ GO
         dbo.AssignMeasurmentPointsToCalibrationCycle      (any write refused)
         dbo.AddCalibrationCycle (new or changed cycle), dbo.DeleteCalibrationCycle
         dbo.SaveCalibrationCycleMarkers (when changed), dbo.MoveCalibrationCycleMarkers
+        dbo.SaveCalibrationCycleSpecialCalculations (when changed), dbo.MoveCalibrationCycleSpecialCalculations (MBA-502)
         dbo.SaveCalibrationCycleSettings / ...SecondarySettings (all but the tolerance fields)
         dbo.AssignProductIdentificationData (thermocouple type, resolution, unit, set points, date)
         dbo.UpdateCalibrationCycle (MBA-1011; a changed or moved cycle)

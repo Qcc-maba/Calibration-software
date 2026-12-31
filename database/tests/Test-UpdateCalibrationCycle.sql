@@ -33,7 +33,8 @@ IF OBJECT_ID('tempdb..#Results') IS NOT NULL DROP TABLE #Results;
 IF OBJECT_ID('tempdb..#R') IS NOT NULL DROP TABLE #R;
 
 CREATE TABLE #Results (Step NVARCHAR(100), Result NVARCHAR(10), Detail NVARCHAR(1000));
-CREATE TABLE #R (Action NVARCHAR(10), CycleUid UNIQUEIDENTIFIER, MovedPoints INT, MovedRemarks INT, MovedMarkers INT);
+CREATE TABLE #R (Action NVARCHAR(10), CycleUid UNIQUEIDENTIFIER, MovedPoints INT, MovedRemarks INT, MovedMarkers INT,
+                 MovedSpecialCalculations INT);
 
 /* the user who moves (any with an e-mail), another user who created the cycle, a live order line with
    no report being updated, and a status / unit / sensor for the foreign keys */
