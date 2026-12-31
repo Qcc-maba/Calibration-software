@@ -1,13 +1,17 @@
 /*
-    Tests for the order-attachment conversion objects                                       MBA-930
+    Tests for the order-attachment conversion objects                             MBA-930, MBA-1150
     ---------------------------------------------------------------------------------------------
-    dbo.SaveOrderAttachmentConversion, dbo.GetOrderAttachmentsToConvert and
-    dbo.GetOrderAttachmentDocuments, against a database where the two tables
+    dbo.SaveOrderAttachmentConversion, dbo.GetOrderAttachmentsToConvert,
+    dbo.GetOrderAttachmentDocuments, dbo.GetOrderAttachmentCounts and
+    dbo.ApplyOrderAttachmentsCache, against a database where the two tables
     (dbo.CrmOrderAttachmentConversion, dbo.CrmOrderAttachmentPart) are deployed and
     dbo.CrmOrderAttachments holds at least one servable file of a live work plan.
 
+    Needs no Priority link: the rows dbo.RefreshOrderAttachmentsCache would pull are written into
+    #Ext by hand, so it runs on the local copies too.
+
     Anything other than 'PASS' in Result is a failure; 'SKIP' means no suitable row exists.
-    Every write is inside one transaction that is rolled back. @Out is a table variable, so its
+    Every write is inside a transaction that is rolled back. @Out is a table variable, so its
     rows survive the rollback.
 */
 SET NOCOUNT ON;
@@ -16,15 +20,21 @@ DECLARE @Out TABLE (Seq INT IDENTITY, Test NVARCHAR(80), Expected NVARCHAR(60), 
 
 DECLARE @Ord INT, @FileNum INT, @Path NVARCHAR(200), @Wp INT;
 
-/* A servable file of a live work plan that has no conversion yet. */
+/* A servable file of a live work plan, preferably one with no conversion yet. A copy of STAGE may
+   have converted every file; then the file's conversion is cleared inside each transaction below
+   (and comes back with the rollback). */
 SELECT TOP (1) @Ord = a.ORD, @FileNum = a.EXTFILENUM, @Path = a.FilePath, @Wp = wp.OrderWorkPlanId
 FROM dbo.CrmOrderAttachments AS a
 JOIN dbo.OrderWorkPlans AS wp ON wp.OrderSourceId = a.ORD AND ISNULL(wp.IsCancelled, 0) = 0
 WHERE a.IsPathTruncated = 0
-  AND NOT EXISTS (SELECT 1 FROM dbo.CrmOrderAttachmentConversion c WHERE c.ORD = a.ORD AND c.EXTFILENUM = a.EXTFILENUM)
   /* one file on that order, so the counts below are this file's */
   AND (SELECT COUNT(*) FROM dbo.CrmOrderAttachments x WHERE x.ORD = a.ORD) = 1
-ORDER BY a.ORD DESC;
+  /* one live work plan for that order, so the counts and documents are read once */
+  AND (SELECT COUNT(*) FROM dbo.OrderWorkPlans y WHERE y.OrderSourceId = a.ORD AND ISNULL(y.IsCancelled, 0) = 0) = 1
+ORDER BY IIF(EXISTS (SELECT 1 FROM dbo.CrmOrderAttachmentConversion c WHERE c.ORD = a.ORD AND c.EXTFILENUM = a.EXTFILENUM), 1, 0),
+         a.ORD DESC;
+
+DECLARE @ConvBefore INT = (SELECT COUNT(*) FROM dbo.CrmOrderAttachmentConversion WHERE ORD = @Ord AND EXTFILENUM = @FileNum);
 
 IF @Ord IS NULL
 BEGIN
@@ -42,6 +52,9 @@ DECLARE @Due TABLE (ORD INT, EXTFILENUM INT, FilePath NVARCHAR(200), FileExtensi
 DECLARE @n INT, @s NVARCHAR(60);
 
 BEGIN TRAN;
+
+DELETE FROM dbo.CrmOrderAttachmentPart       WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
+DELETE FROM dbo.CrmOrderAttachmentConversion WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
 
 /* 1. Before any attempt: pending, and due. */
 INSERT INTO @Docs EXEC dbo.GetOrderAttachmentDocuments @OrderWorkPlanId = @Wp;
@@ -135,6 +148,143 @@ INSERT INTO @Out VALUES (N'new path in Priority: due again', N'1', @n, IIF(@n = 
 
 ROLLBACK;
 
+/* 8. ServableFiles counts only files that open now, and a re-attached file never shows the old
+      document (MBA-1150). */
+DECLARE @Counts TABLE (OrderWorkPlanId INT, OrderNumber NVARCHAR(50), FileCount INT, ServableFiles INT, TruncatedFiles INT);
+DECLARE @WpCsv NVARCHAR(20) = CAST(@Wp AS NVARCHAR(20));
+DECLARE @NewPath NVARCHAR(200) = N'\\maba-priority\Priority\Attachments\Documents\2026\12\mba1150-reattached.msg';
+DECLARE @OnlyErrors NVARCHAR(MAX) = N'[{"partId":"body","seq":0,"name":"RE: test","kind":"Error","error":"bad body","storageKey":null,"fileSize":null}]';
+
+BEGIN TRAN;
+
+DELETE FROM dbo.CrmOrderAttachmentPart       WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
+DELETE FROM dbo.CrmOrderAttachmentConversion WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
+
+INSERT INTO @Counts EXEC dbo.GetOrderAttachmentCounts @OrderWorkPlanIds = @WpCsv;
+SELECT @s = CONCAT(FileCount, '/', ServableFiles) FROM @Counts;
+INSERT INTO @Out VALUES (N'counts: not converted yet is not servable', N'1/0', @s, IIF(@s = N'1/0', 'PASS', 'FAIL'));
+
+EXEC dbo.SaveOrderAttachmentConversion @ORD = @Ord, @EXTFILENUM = @FileNum, @SourcePath = @Path, @Outcome = 1,
+     @PartsJson = @OnlyErrors;
+DELETE FROM @Counts;
+INSERT INTO @Counts EXEC dbo.GetOrderAttachmentCounts @OrderWorkPlanIds = @WpCsv;
+SELECT @n = ServableFiles FROM @Counts;
+INSERT INTO @Out VALUES (N'counts: only error parts is not servable', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+
+EXEC dbo.SaveOrderAttachmentConversion @ORD = @Ord, @EXTFILENUM = @FileNum, @SourcePath = @Path, @Outcome = 1,
+     @MergedStorageKey = N'order-attachments/x/body.pdf', @PartsJson = @Parts;
+DELETE FROM @Counts;
+INSERT INTO @Counts EXEC dbo.GetOrderAttachmentCounts @OrderWorkPlanIds = @WpCsv;
+SELECT @n = ServableFiles FROM @Counts;
+INSERT INTO @Out VALUES (N'counts: a PDF part from the current path is servable', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
+
+/* Priority points the same file number at a new path. */
+UPDATE dbo.CrmOrderAttachments SET FilePath = @NewPath WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
+
+DELETE FROM @Docs;
+INSERT INTO @Docs EXEC dbo.GetOrderAttachmentDocuments @OrderWorkPlanId = @Wp;
+SELECT @s = CONCAT(COUNT(*), ' ', MAX(FileStatus), ' ', ISNULL(MAX(MergedStorageKey), '-'), ' ', ISNULL(MAX(PartId), '-')) FROM @Docs;
+INSERT INTO @Out VALUES (N're-attached: the old document is not shown under the new file', N'1 Pending - -', @s,
+                         IIF(@s = N'1 Pending - -', 'PASS', 'FAIL'));
+
+DELETE FROM @Counts;
+INSERT INTO @Counts EXEC dbo.GetOrderAttachmentCounts @OrderWorkPlanIds = @WpCsv;
+SELECT @n = ServableFiles FROM @Counts;
+INSERT INTO @Out VALUES (N're-attached: no longer counted as servable', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+
+/* The new file cannot be found: the old parts go, and it reads Failed. */
+EXEC dbo.SaveOrderAttachmentConversion @ORD = @Ord, @EXTFILENUM = @FileNum, @SourcePath = @NewPath, @Outcome = 3,
+     @Detail = N'FileNotFoundException';
+SELECT @s = CONCAT((SELECT COUNT(*) FROM dbo.CrmOrderAttachmentPart WHERE ORD = @Ord AND EXTFILENUM = @FileNum), ' ',
+                   ISNULL(MergedStorageKey, '-'), ' ', ISNULL(CONVERT(VARCHAR(19), ConvertedAt, 120), '-'))
+FROM dbo.CrmOrderAttachmentConversion WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
+INSERT INTO @Out VALUES (N're-attached and failed: old parts, key and date dropped', N'0 - -', @s,
+                         IIF(@s = N'0 - -', 'PASS', 'FAIL'));
+
+DELETE FROM @Docs;
+INSERT INTO @Docs EXEC dbo.GetOrderAttachmentDocuments @OrderWorkPlanId = @Wp;
+SELECT @s = CONCAT(MAX(FileStatus), ' / ', MAX(FileDetail)) FROM @Docs;
+INSERT INTO @Out VALUES (N're-attached and failed: Failed with detail', N'Failed / FileNotFoundException', @s,
+                         IIF(@s = N'Failed / FileNotFoundException', 'PASS', 'FAIL'));
+
+/* Converted from the new path, then a later failure on that SAME path keeps the PDF. */
+EXEC dbo.SaveOrderAttachmentConversion @ORD = @Ord, @EXTFILENUM = @FileNum, @SourcePath = @NewPath, @Outcome = 1,
+     @MergedStorageKey = N'order-attachments/x/body.pdf', @PartsJson = @Parts;
+EXEC dbo.SaveOrderAttachmentConversion @ORD = @Ord, @EXTFILENUM = @FileNum, @SourcePath = @NewPath, @Outcome = 2,
+     @Detail = N'IOException: locked';
+DELETE FROM @Docs;
+INSERT INTO @Docs EXEC dbo.GetOrderAttachmentDocuments @OrderWorkPlanId = @Wp;
+SELECT @s = CONCAT(COUNT(*), ' ', MAX(FileStatus), ' ', ISNULL(MAX(MergedStorageKey), '-')) FROM @Docs;
+INSERT INTO @Out VALUES (N'same path, later failure: the served PDF stays', N'2 Ready order-attachments/x/body.pdf', @s,
+                         IIF(@s = N'2 Ready order-attachments/x/body.pdf', 'PASS', 'FAIL'));
+
+DELETE FROM @Counts;
+INSERT INTO @Counts EXEC dbo.GetOrderAttachmentCounts @OrderWorkPlanIds = @WpCsv;
+SELECT @n = ServableFiles FROM @Counts;
+INSERT INTO @Out VALUES (N'same path, later failure: still servable', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
+
+ROLLBACK;
+
+/* 9. Shaping the cache (dbo.ApplyOrderAttachmentsCache). #Ext is created before the transaction:
+      a temp table created inside one is dropped by its rollback. Incremental on purpose: the
+      test order's rows are deleted first, so it counts as new. A full rebuild would TRUNCATE the
+      cache and hold a schema lock on it until the rollback, blocking the screen and the sync on a
+      shared database (review of #187). */
+CREATE TABLE #Ext
+(
+    ORD            INT           NOT NULL,
+    EXTFILENUM     INT           NOT NULL,
+    LINE           INT           NULL,
+    FilePath       NVARCHAR(200) COLLATE DATABASE_DEFAULT NULL,
+    DescriptionRaw NVARCHAR(200) COLLATE DATABASE_DEFAULT NULL
+);
+INSERT INTO #Ext (ORD, EXTFILENUM, LINE, FilePath, DescriptionRaw) VALUES
+    (@Ord, 9001, 0, N'\\maba-priority\Priority\Attachments\Documents\2026\12\a.MSG', N'mail'),
+    (@Ord, 9002, 0, N'K:\Agreement v1.signed by customer final', N'no extension, a long tail'),
+    (@Ord, 9003, 0, N'K:\v1.2\noext', N'dot in a folder name'),
+    (@Ord, 9004, 0, N'..\..\system\mail\26\12\8\p\onr9kc\p0598000497.pdf', N'relative'),
+    (@Ord, 9005, 0, N'\\maba-priority\Priority\Attachments\Documents\' + REPLICATE(N'x', 33) + N'.ms', N'truncated'),
+    (@Ord, 9006, 0, N'P:/Tomax/Archives/DOC_N/Out/2021/PO210.pdf', N'forward slashes'),
+    (@Ord, 9007, 0, N'K:\folder\file.', N'a trailing dot'),
+    (2147483000, 1, 0, N'\\maba-priority\Priority\Attachments\a.msg', N'an order we do not hold');
+
+DECLARE @Summary TABLE (A INT, B INT, C INT);
+
+BEGIN TRAN;
+
+DELETE FROM dbo.CrmOrderAttachments WHERE ORD = @Ord;
+
+BEGIN TRY
+    INSERT INTO @Summary EXEC dbo.ApplyOrderAttachmentsCache @IncrementalOnly = 1;
+    INSERT INTO @Out VALUES (N'cache: a long tail does not fail the refresh', N'no error', N'no error', 'PASS');
+END TRY
+BEGIN CATCH
+    INSERT INTO @Out VALUES (N'cache: a long tail does not fail the refresh', N'no error', LEFT(ERROR_MESSAGE(), 60), 'FAIL');
+END CATCH
+
+IF @@TRANCOUNT > 0
+BEGIN
+    SELECT @s = STRING_AGG(CONCAT(EXTFILENUM - 9000, N'=', ISNULL(FileExtension, N'-')), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
+    FROM dbo.CrmOrderAttachments WHERE ORD = @Ord;
+    INSERT INTO @Out VALUES (N'cache: extensions (msg, tail, folder dot, relative, cut, /, end dot)',
+                             N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf 7=-', @s, IIF(@s = N'1=msg 2=- 3=- 4=pdf 5=- 6=pdf 7=-', 'PASS', 'FAIL'));
+
+    SELECT @s = STRING_AGG(CONCAT(EXTFILENUM - 9000, N'=', CAST(IsPathTruncated AS INT)), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
+    FROM dbo.CrmOrderAttachments WHERE ORD = @Ord AND IsPathTruncated = 1;
+    INSERT INTO @Out VALUES (N'cache: an 80-character path is truncated', N'5=1', @s, IIF(@s = N'5=1', 'PASS', 'FAIL'));
+
+    SELECT @n = COUNT(*) FROM dbo.CrmOrderAttachments WHERE ORD = 2147483000;
+    INSERT INTO @Out VALUES (N'cache: an order we do not hold is dropped', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+
+    SELECT @s = FilePath FROM dbo.CrmOrderAttachments WHERE ORD = @Ord AND EXTFILENUM = 9004;
+    INSERT INTO @Out VALUES (N'cache: a relative path is kept as Priority wrote it', N'..\..\system\mail\...', LEFT(@s, 18) + N'...',
+                             IIF(@s = N'..\..\system\mail\26\12\8\p\onr9kc\p0598000497.pdf', 'PASS', 'FAIL'));
+END
+
+IF @@TRANCOUNT > 0 ROLLBACK;
+
+DROP TABLE #Ext;
+
 /* 7. Refusals, each in its own transaction (XACT_ABORT dooms the one it happens in). */
 BEGIN TRY
     BEGIN TRAN;
@@ -160,6 +310,8 @@ BEGIN CATCH
 END CATCH
 
 SELECT @n = COUNT(*) FROM dbo.CrmOrderAttachmentConversion WHERE ORD = @Ord AND EXTFILENUM = @FileNum;
-INSERT INTO @Out VALUES (N'rolled back: nothing left behind', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+INSERT INTO @Out VALUES (N'rolled back: the file''s conversion is as it was', @ConvBefore, @n, IIF(@n = @ConvBefore, 'PASS', 'FAIL'));
+SELECT @n = COUNT(*) FROM dbo.CrmOrderAttachments WHERE ORD = @Ord;
+INSERT INTO @Out VALUES (N'rolled back: the cache is as it was', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
 
 SELECT Test, Expected, Actual, Result FROM @Out ORDER BY Seq;

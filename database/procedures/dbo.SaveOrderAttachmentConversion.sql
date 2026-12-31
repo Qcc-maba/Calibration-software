@@ -1,5 +1,5 @@
 /*
-    dbo.SaveOrderAttachmentConversion                                                   MBA-930
+    dbo.SaveOrderAttachmentConversion                                         MBA-930, MBA-1150
     ---------------------------------------------------------------------------------------------
     Records one attempt of ReportArchiveSync to convert a Priority order attachment, in
     dbo.CrmOrderAttachmentConversion, and for a successful one replaces its parts in
@@ -16,7 +16,9 @@
                          {"partId","seq","name","kind","error","storageKey","fileSize"}
 
     Outcome 1 replaces the parts as a whole, in one transaction. Outcomes 2-3 keep the parts and
-    MergedStorageKey of an earlier success, so a PDF that was served once stays served.
+    MergedStorageKey of an earlier success, so a PDF that was served once stays served - but only
+    for the same path. A failed attempt on a new path (the file was re-attached) drops them
+    (MBA-1150).
 
     Idempotent: one row per attachment, updated in place. The caller is a service, so there is no
     @Apply dry run here; ReportArchiveSync has its own DryRun, which skips this call entirely.
@@ -79,13 +81,25 @@ BEGIN
 
     BEGIN TRAN;
 
+    /* A failed attempt keeps an earlier success only when it was the SAME file. When Priority
+       re-attached the file under a new path, the old parts are another document: kept, they would
+       be shown under the new file's name, and once SourcePath took the new path the mismatch could
+       no longer be seen (MBA-1150). So they go, and the file reads Failed until it converts. */
+    DECLARE @PathChanged BIT = IIF(EXISTS (
+        SELECT 1 FROM dbo.CrmOrderAttachmentConversion
+        WHERE ORD = @ORD AND EXTFILENUM = @EXTFILENUM AND SourcePath <> @SourcePath), 1, 0);
+
     UPDATE dbo.CrmOrderAttachmentConversion
     SET SourcePath       = @SourcePath,
         Outcome          = @Outcome,
         Detail           = IIF(@IsConverted = 1, NULL, @Detail),
-        MergedStorageKey = IIF(@IsConverted = 1, @MergedStorageKey, MergedStorageKey),
+        MergedStorageKey = CASE WHEN @IsConverted = 1 THEN @MergedStorageKey
+                                WHEN @PathChanged = 1 THEN NULL
+                                ELSE MergedStorageKey END,
         AttemptedAt      = SYSUTCDATETIME(),
-        ConvertedAt      = IIF(@IsConverted = 1, SYSUTCDATETIME(), ConvertedAt)
+        ConvertedAt      = CASE WHEN @IsConverted = 1 THEN SYSUTCDATETIME()
+                                WHEN @PathChanged = 1 THEN NULL
+                                ELSE ConvertedAt END
     WHERE ORD = @ORD AND EXTFILENUM = @EXTFILENUM;
 
     IF @@ROWCOUNT = 0
@@ -97,10 +111,11 @@ BEGIN
              IIF(@IsConverted = 1, @MergedStorageKey, NULL),
              IIF(@IsConverted = 1, SYSUTCDATETIME(), NULL));
 
-    IF @IsConverted = 1
-    BEGIN
+    IF @IsConverted = 1 OR @PathChanged = 1
         DELETE FROM dbo.CrmOrderAttachmentPart WHERE ORD = @ORD AND EXTFILENUM = @EXTFILENUM;
 
+    IF @IsConverted = 1
+    BEGIN
         INSERT INTO dbo.CrmOrderAttachmentPart
             (ORD, EXTFILENUM, PartId, Seq, Name, Kind, Error, StorageKey, FileSize)
         SELECT @ORD, @EXTFILENUM, PartId, Seq, Name, Kind, Error, StorageKey, FileSize

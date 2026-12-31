@@ -67,10 +67,13 @@ public sealed class AttachmentConverter(
     public async Task<ConvertedAttachment> ConvertAsync(OrderAttachmentSource source, CancellationToken ct)
     {
         // Priority's stored path names the live share; STAGE reads priority-test's copy. A path on
-        // the live server that this install must not read comes back null.
+        // the live server that this install must not read, or a relative path that leaves the
+        // Priority root, comes back null.
         var path = shares.Resolve(source.FilePath)
             ?? throw new AttachmentSourceUnreadableException(
-                "This path is on the live Priority server, which this installation does not read.",
+                AttachmentShareMap.IsRelativeToPriority(source.FilePath)
+                    ? "This relative path does not lead to a file under the Priority root this installation reads."
+                    : "This path is on the live Priority server, which this installation does not read.",
                 notFound: true);
 
         var parts = source.SourceKind == "OutlookMessage"

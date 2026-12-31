@@ -82,6 +82,9 @@ public sealed class ReportArchiveSyncOptions
     /// priority-test's rows still name <c>\\maba-priority</c>, and this root replaces it when a file is
     /// opened. Empty turns order-attachment conversion off, and there is deliberately no default
     /// (MBA-1028): a STAGE install must never read production's files by omission.
+    /// Its parent is taken as Priority's root, which files stored as <c>..\..\system\mail\...</c>
+    /// are resolved against (MBA-1150); configured without the <c>\Attachments</c> leaf, those
+    /// files are refused instead.
     /// </summary>
     public string OrderAttachmentShare { get; set; } = string.Empty;
 

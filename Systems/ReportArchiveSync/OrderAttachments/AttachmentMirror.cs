@@ -86,7 +86,7 @@ public sealed class AttachmentMirror(
         }
 
         int converted = 0, partsOk = 0, partsFailed = 0, uploaded = 0, unreadable = 0, notFound = 0;
-        int unavailable = 0, failedOther = 0;
+        int unavailable = 0, failedOther = 0, mailUnreachable = 0;
         int s3Failed = 0, s3FailedInARow = 0;
 
         foreach (var source in pending)
@@ -106,6 +106,21 @@ public sealed class AttachmentMirror(
                         "{Channel}: {Share} stopped being reachable at {Owner} {OwnerId}; cycle stopped",
                         _channel.Name, shares.ShareRoot, _channel.OwnerColumn, source.OwnerId);
                     break;
+                }
+
+                // A relative path lives under Priority's system\mail, not the share checked above.
+                // When that folder cannot be seen (no rights there, host down), the file is skipped
+                // and left unrecorded, as the invoice locator does, instead of parked for days as
+                // not found (review of #187).
+                if (AttachmentShareMap.IsRelativeToPriority(source.FilePath)
+                    && shares.MailFolder is { } mail
+                    && !Directory.Exists(mail))
+                {
+                    mailUnreachable++;
+                    logger.LogWarning(
+                        "{Channel}: {Mail} is not reachable; {Owner} {OwnerId} file {File} skipped, nothing recorded",
+                        _channel.Name, mail, _channel.OwnerColumn, source.OwnerId, source.FileNumber);
+                    continue;
                 }
 
                 var outcome = ex.NotFound ? OrderAttachmentOutcome.NotFound : OrderAttachmentOutcome.Unreadable;
@@ -218,8 +233,9 @@ public sealed class AttachmentMirror(
         logger.LogInformation(
             "{Channel} cycle done. Examined={Examined} Converted={Converted} PartsOk={PartsOk} "
             + "PartsFailed={PartsFailed} Uploaded={Uploaded} Unreadable={Unreadable} NotFound={NotFound} "
-            + "NoConverter={NoConverter} FailedOther={FailedOther} S3Failed={S3Failed} DryRun={DryRun}",
+            + "NoConverter={NoConverter} FailedOther={FailedOther} MailUnreachable={MailUnreachable} "
+            + "S3Failed={S3Failed} DryRun={DryRun}",
             _channel.Name, pending.Count, converted, partsOk, partsFailed, uploaded, unreadable, notFound,
-            unavailable, failedOther, s3Failed, _options.DryRun);
+            unavailable, failedOther, mailUnreachable, s3Failed, _options.DryRun);
     }
 }
