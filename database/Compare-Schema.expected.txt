@@ -142,6 +142,8 @@ BODIES      | DIFFERS    | dbo.GetSourceFilterByEmail                          |
 # ---- MBA-1073 cancelled Priority service calls: on STAGE 2026-12-06, PROD not yet ----------------
 # PROD order: the two tables, dbo.ReconcileCancelledServiceCalls, data/Reconcile-CancelledServiceCalls.sql
 # (dry run, then apply), then stg.MergeOrdersData. Delete this block in the change that deploys them.
+# MBA-502: ReconcileCancelledServiceCalls now also reads dbo.CalibrationCycleSpecialCalculations - deploy the MBA-502 block's
+# two tables BEFORE it, or it fails on every run (stg.MergeOrdersData only logs that to ReconcileCancelledServiceCallsLog).
 COLUMNS     | STAGE only | dbo.PriorityCancelledServiceCalls.*                 | MBA-1073 cancelled-call cache, not deployed to PROD yet
 CONSTRAINTS | STAGE only | * dbo.PriorityCancelledServiceCalls*                | MBA-1073 cancelled-call cache, not deployed to PROD yet
 COLUMNS     | STAGE only | dbo.ReconcileCancelledServiceCallsLog.*             | MBA-1073 run log, not deployed to PROD yet
@@ -276,8 +278,11 @@ ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleMarkers                     |
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-1133 returns OrderDetailId; deploy to PROD BEFORE app #337 reaches main
 
 # ---- MBA-502 chamber Special Calculations (F0, humidity distribution) saved with the cycle (CS PR #188), STAGE at wrap-up ----
-# PROD order: AFTER the MBA-1030 part 2 and MBA-1011 blocks above (the new writers call dbo.ThrowIfReportResultsLocked, and
-# UpdateCalibrationCycle must exist). Then: procedures/dbo.CalibrationCycleSpecialCalculations.table.sql,
+# PROD order: the two tables and Save / Get / Move go AFTER three objects of the MBA-1030 part 2 block -
+# dbo.CalibrationReportRevision, dbo.fnReportNumberWithUpdate and dbo.ThrowIfReportResultsLocked (the new writers call the
+# lock) - and BEFORE dbo.DeleteCalibrationCycle (MBA-1030), dbo.UpdateCalibrationCycle (MBA-1011) and
+# dbo.ReconcileCancelledServiceCalls (MBA-1073), which read or call them. Nothing here needs UpdateCalibrationCycle to exist
+# first. So: procedures/dbo.CalibrationCycleSpecialCalculations.table.sql,
 # procedures/dbo.CalibrationCycleSpecialCalculationChannels.table.sql, dbo.SaveCalibrationCycleSpecialCalculations,
 # dbo.GetCalibrationCycleSpecialCalculations, dbo.MoveCalibrationCycleSpecialCalculations, then dbo.UpdateCalibrationCycle,
 # dbo.DeleteCalibrationCycle, dbo.GetCalibrationCycleChanges, dbo.ReconcileCancelledServiceCalls (all four read or call the
