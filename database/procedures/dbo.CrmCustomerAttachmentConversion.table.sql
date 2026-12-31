@@ -16,7 +16,9 @@
       MergedStorageKey  all parts as one PDF, or the only part's key; NULL when nothing converted.
       AttemptedAt       UTC of the last attempt. ConvertedAt: UTC of the last outcome 1.
 
-    A failed attempt keeps the parts of an earlier success (dbo.SaveCustomerAttachmentConversion).
+    A failed attempt keeps the parts of an earlier success, but only for the same path: when the
+    file was re-attached under a new path, the old parts are dropped
+    (dbo.SaveCustomerAttachmentConversion).
 
     Idempotent: creates the table only when it is missing.
 */

@@ -95,7 +95,9 @@ is unreachable rather than failing, so a green run does **not** prove the conver
   it as an `Error` part, the table stores the error text, the read procedure returns it.
 - **A file that cannot be read at all is not a broken document.** `AttachmentSourceUnreadableException`
   goes back to the sync as outcome 2 (unreadable, retried after hours) or 3 (not found, after days),
-  and parts from an earlier success stay served.
+  and parts from an earlier success stay served. For customer files only when the path is the same:
+  a failed attempt on a re-attached file drops the old parts (MBA-804). Order files keep them either
+  way.
 - **Recorded only after every PDF is in S3**, so the screen never offers a link that opens nothing.
 - **`dbo.CrmOrderAttachments` is truncated on a full refresh**; conversion state therefore lives in its
   own two tables, or every nightly rebuild would convert everything again.
