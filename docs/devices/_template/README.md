@@ -4,7 +4,7 @@
 
 ## זיהוי
 - **דגם מלא:** <יצרן ודגם>
-- **טוקן זיהוי ב-SN (`*IDN?`):** <למשל `2625` / `HEWLETT` / `TTI`>
+- **טוקן זיהוי ב-SN (`*IDN?`):** <למשל `2625` / `34401A` / `DAQ-9600`> — לפי **דגם**, לא לפי יצרן: טוקן של יצרן תופס כל מכשיר שלו (כך ה-34401A תפס כל מכשיר HP עד MBA-1127)
 - **מחלקת BL בקוד:** `Systems/Hydra-Group/ComServer/ComServerBL/Device/<Xxx>DeviceBL.cs`
 - **BLCore:** `Systems/Hydra-Group/ComServer/ComServerBL/BLCore/<Xxx>BLCore.cs`
 

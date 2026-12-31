@@ -623,14 +623,15 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void AFamilyThatCompensatesWithItsFileMaster_RecordsNoSensor()
         {
-            // Agilent34401aBL still compensates with Masters[0]; recording 31-98 for it would put a sensor in
-            // the log that no reading is corrected with.
+            // The Additel still compensates with Masters[0]; recording 31-98 for it would put a sensor in
+            // the log that no reading is corrected with. (This test used the 34401A until MBA-1127, which
+            // made it take the app's sensor - Agilent34401aSensorTests.)
             var s = HardwareBL_Settings.Read();
-            HardwareBL_Settings.RegisterActiveFamily("Agilent");
+            HardwareBL_Settings.RegisterActiveFamily("Additel");
 
             Assert.IsNull(s.SetWebSocketChannelMasters("21-337", "1", "31-98", replace: false));
 
-            Assert.IsTrue(s.Agilent.ChannelMasters.IsEmpty);
+            Assert.IsTrue(s.Additel.ChannelMasters.IsEmpty);
             Assert.IsFalse(HardwareBL_Settings.IsWebSocketConfigHeld("21-337"), "routed to a live family, so not held either");
         }
 

@@ -30,7 +30,7 @@
 |---|---|---|---|
 | `Fluke-Hydra-2625A/` | Fluke Hydra 2625A | `2625` | `Hydra2DeviceBL` |
 | `Fluke-Hydra-2638A/` | Fluke Hydra 2638A | `2638` | `Hydra3DeviceBL` |
-| `Agilent-34401A/` | Agilent/Keysight 34401A | `HEWLETT` | `Agilent34401aBL` |
+| `Agilent-34401A/` | Agilent/HP 34401A | `34401A` (יצרן + דגם, MBA-1127) | `Agilent34401aBL` |
 | `Additel/` | Additel | `TAU` | `AdditelBLCore` |
 | `Optidew/` | Optidew (לחות/טל) | Modbus → `Optidew` | `OptidewBLCore` |
 | `TTI/` | TTI | `TTI` | `TTIBLCore` |

@@ -88,6 +88,18 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device.Calculations
             _repository.ForgetNoCorrectionsOnFile(sensorID);
         }
 
+        /// <summary>MBA-1127: whether the database answered that <paramref name="sensorID"/> has no ITS-90 coefficients (not merely failed to say).</summary>
+        public bool IsKnownToHaveNoCoefficients(string sensorID)
+        {
+            return _repository.IsKnownToHaveNoCoefficients(sensorID);
+        }
+
+        /// <summary>MBA-1127: forgets a "no coefficients on file" answer, so the next load asks again.</summary>
+        public void ForgetNoCoefficientsOnFile(string sensorID)
+        {
+            _repository.ForgetNoCoefficientsOnFile(sensorID);
+        }
+
         #endregion
 
         #region Process Results

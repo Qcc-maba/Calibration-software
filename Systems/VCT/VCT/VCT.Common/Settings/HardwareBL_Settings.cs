@@ -154,7 +154,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
                 {
                     Channels = new List<int> { 1 },
                     MaxNumOfChannels = 1,
-                    Masters = new List<string>() { "21-114" },
+                    // MBA-1127: no fixed master. The PRT is the sensor the app associates; 21-114, the old
+                    // default, is a 34401A meter with no ITS-90 coefficients, so every reading was dropped.
+                    Masters = new List<string>(),
                     Sensor = new SensorType
                     {
                         SensType = SensorType.SensorTypes.FRTD,
@@ -1122,11 +1124,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Settings
 
         /// <summary>
         /// MBA-1007: the families whose BL compensates each channel with its own associated sensor. The
-        /// others still compensate with <see cref="HardwareBL_DeviceType.Masters"/> (Agilent34401aBL among
-        /// them), so a sensor is not recorded for them - the log would name a sensor that is not used.
+        /// others still compensate with <see cref="HardwareBL_DeviceType.Masters"/>, so a sensor is not
+        /// recorded for them - the log would name a sensor that is not used. MBA-1127: the 34401A (Agilent)
+        /// converts with the PRT the app associated (Nofar, Jira 39477).
         /// </summary>
         public static readonly IReadOnlyCollection<string> ChannelMasterFamilies =
-            new HashSet<string>(new[] { "Hydra2", "Daq9600" }, StringComparer.OrdinalIgnoreCase);
+            new HashSet<string>(new[] { "Hydra2", "Daq9600", "Agilent" }, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// MBA-1007: records that <paramref name="channelsCsv"/> of logger <paramref name="loggerId"/>

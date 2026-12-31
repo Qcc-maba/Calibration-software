@@ -43,6 +43,12 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         /// <summary>MBA-1007: sensors whose last load answered "no certificate on file", as opposed to failing.</summary>
         private readonly ConcurrentDictionary<string, bool> _noCorrectionsOnFile = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// MBA-1127 (review of #186): sensors whose last ITS-90 coefficients read succeeded and found none on file.
+        /// A failed read (exception, no reader) is not that answer and leaves the sensor out, so it is asked again.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, bool> _noCoefficientsOnFile = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
         private static readonly object _correctionLogLock = new object();
 
         #endregion
@@ -161,8 +167,9 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         /// <summary>
         /// The sensor's current ITS-90 coefficients from dbo.GetSensorCoefficients (MBA-816), or null
         /// when none are on file. Most masters are not precision resistance sensors, so "none" is the
-        /// usual answer. A MabaID held by two live devices makes the procedure raise; that is logged
-        /// and also treated as none, since converting with either one's coefficients would be a guess.
+        /// usual answer. A MabaID held by two live devices makes the procedure raise (THROW 51000); that is
+        /// logged and also treated as none, since converting with either one's coefficients would be a guess -
+        /// and a set cached before goes too (MBA-1127). Any other exception is a failed read, asked again.
         /// </summary>
         public async Task<SensorCoefficients> GetSensorCoefficientsAsync(string mabaID)
         {
@@ -176,6 +183,8 @@ namespace ComServerBL.Hydra2.DAL.Calibration
 
                 if (dbResults == null)
                 {
+                    // MBA-1127: no reader is a failed read, not "none on file"
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);
                     return null;
                 }
 
@@ -183,9 +192,11 @@ namespace ComServerBL.Hydra2.DAL.Calibration
                 {
                     if (!dbResults.Read())
                     {
+                        _noCoefficientsOnFile[mabaID] = true;   // MBA-1127: the database answered - none on file
                         return null;
                     }
 
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);
                     return new SensorCoefficients(
                         Convert.ToDouble(dbResults["RTP"]),
                         Convert.ToDouble(dbResults["A4"]),
@@ -203,10 +214,37 @@ namespace ComServerBL.Hydra2.DAL.Calibration
             }
             catch (Exception e)
             {
+                if (IsProcedureRefusal(e))
+                {
+                    // MBA-1127 (review of #186): the procedure's own THROW 51000 (the MabaID is held by two live
+                    // devices) is its answer, not a failed read - none, as documented above, and a cached set goes too
+                    SetNoCoefficientsOnFile(mabaID);
+                }
+                else
+                {
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);   // MBA-1127: a failed read, asked again
+                }
                 AppendCorrectionLog(DateTime.Now.ToString("HH:mm:ss") + $" GetSensorCoefficientsAsync ERROR for '{mabaID}': {e.Message}" + Environment.NewLine);
                 Trace.WriteLine($"CalibrationRepository.GetSensorCoefficientsAsync error for '{mabaID}': {e.Message}");
                 return null;
             }
+        }
+
+        /// <summary>The error number dbo.GetSensorCoefficients raises (THROW 51000) when it refuses to choose a device.</summary>
+        public const int ProcedureRefusalNumber = 51000;
+
+        /// <summary>
+        /// MBA-1127 (review of #186): whether <paramref name="e"/>, or an exception inside it, is a SQL error numbered
+        /// <see cref="ProcedureRefusalNumber"/>. Read by reflection, so it holds for either SQL client the connector uses.
+        /// </summary>
+        public static bool IsProcedureRefusal(Exception e)
+        {
+            for (var x = e; x != null; x = x.InnerException)
+            {
+                if (x.GetType().GetProperty("Number")?.GetValue(x) is int number && number == ProcedureRefusalNumber)
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -303,7 +341,13 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         {
             var coefficients = await GetSensorCoefficientsAsync(mabaID);
             string msg;
-            if (coefficients == null)
+            if (coefficients == null && !IsKnownToHaveNoCoefficients(mabaID))
+            {
+                // MBA-1127 (review of #186): a failed read is not "none on file" - a set already cached keeps working
+                msg = $"  Master '{mabaID}' -> ITS-90 coefficients could not be read" +
+                      (_coefficientsDic.ContainsKey(mabaID) ? " - the cached set is kept" : "");
+            }
+            else if (coefficients == null)
             {
                 _coefficientsDic.TryRemove(mabaID, out _);
                 msg = $"  Master '{mabaID}' -> no ITS-90 coefficients on file";
@@ -375,6 +419,28 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         public void ForgetNoCorrectionsOnFile(string mabaID)
         {
             if (!string.IsNullOrEmpty(mabaID)) _noCorrectionsOnFile.TryRemove(mabaID, out _);
+        }
+
+        /// <summary>
+        /// MBA-1127 (review of #186): whether the last coefficients read of <paramref name="mabaID"/> succeeded and
+        /// found none. False when never asked or when the read failed - both are worth asking again.
+        /// </summary>
+        public bool IsKnownToHaveNoCoefficients(string mabaID)
+        {
+            return !string.IsNullOrEmpty(mabaID) && _noCoefficientsOnFile.ContainsKey(mabaID);
+        }
+
+        /// <summary>MBA-1127: forgets a "no coefficients on file" answer - for a PRT associated anew.</summary>
+        public void ForgetNoCoefficientsOnFile(string mabaID)
+        {
+            if (!string.IsNullOrEmpty(mabaID)) _noCoefficientsOnFile.TryRemove(mabaID, out _);
+        }
+
+        /// <summary>Records "no coefficients on file" for <paramref name="mabaID"/> without the database.</summary>
+        public void SetNoCoefficientsOnFile(string mabaID)
+        {
+            _coefficientsDic.TryRemove(mabaID, out _);
+            _noCoefficientsOnFile[mabaID] = true;
         }
 
         /// <summary>Records "no certificate on file" for <paramref name="mabaID"/> without the database.</summary>

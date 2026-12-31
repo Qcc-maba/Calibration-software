@@ -179,6 +179,40 @@ namespace Maba.VCT.Core
             }
             HardwareBL_Settings.UnregisterActiveUnit(family, hw.SN);
             ForgetDiscoveredIdentity(DescribeLink(hw.InternalComLayer));
+
+            if (!DropsLiveFamily(family, null)) return;
+
+            // Off this thread: a link can drop on a thread that holds the device list's lock (the device tick's
+            // timers, shutdown's close loop), and the lock does not recurse. The link may be back by then - its BL
+            // has registered the family again - so it is checked again first.
+            Task.Run(() =>
+            {
+                if (hw.IsConnected) return;
+                var others = new List<string>();
+                DeviceHost_Slim.MyReadLock(list =>
+                {
+                    foreach (var dev in list.Values)
+                        if (dev != null && !ReferenceEquals(dev, hw) && dev.IsConnected) others.Add(dev.BL?.SettingsFamily);
+                });
+                if (!DropsLiveFamily(family, others) || hw.IsConnected) return;
+                HardwareBL_Settings.UnregisterActiveFamily(family);
+                Libs.Trace.Tracer.Info("[ServerCore] {0} disconnected: family {1} is no longer live", hw.SN, family);
+            });
+        }
+
+        /// <summary>
+        /// MBA-1127 (review of #186): whether a dropped link takes <paramref name="family"/> off the live families. A
+        /// family that keeps no units (the 34401A's "Agilent") would otherwise stay live for the rest of the process,
+        /// and with a second family live, a setup for a logger routed by "the one live family" (no Masters match, no
+        /// serial) is held instead of applied. Only when no other connected device drives the family. The families
+        /// that keep units (UnitFamilies) are left as they are: their routing follows the live units. Its BL
+        /// registers the family again at its next init, when the link is back.
+        /// </summary>
+        internal static bool DropsLiveFamily(string family, IEnumerable<string> otherConnectedFamilies)
+        {
+            if (string.IsNullOrWhiteSpace(family) || HardwareBL_Settings.UnitFamilies.Contains(family)) return false;
+            return !(otherConnectedFamilies ?? Enumerable.Empty<string>())
+                .Any(f => string.Equals(f, family, StringComparison.OrdinalIgnoreCase));
         }
 
         private void MainEventsBus_DeviceOnIncomingEvent(object o, Events.DeviceEventArgs e)
