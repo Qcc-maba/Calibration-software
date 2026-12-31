@@ -1,4 +1,4 @@
-# Systems/OrderAttachments — order attachments to PDF (MBA-930)
+# Systems/OrderAttachments — order and customer attachments to PDF (MBA-930, MBA-804)
 
 Claude Code loads this file when working under `Systems/OrderAttachments/`. The SQL objects behind it
 follow the **`changing-a-database`** skill.
@@ -17,6 +17,37 @@ Priority EXTFILES --(RefreshOrderAttachmentsCache)--> dbo.CrmOrderAttachments
         -> dbo.CrmOrderAttachmentConversion (one row per file) + dbo.CrmOrderAttachmentPart (per part)
   app --> dbo.GetOrderAttachmentDocuments (one row per part) --> signed S3 link
 ```
+
+### Two channels: order files and customer files (MBA-804)
+
+The same converter also serves the files on the **customer** form in Priority (`CUSTEXTFILE` with
+`CUSTNOTE = 0`: contract reviews, agreements, quality agreements). They are shown behind the "client
+remark" column of the coordinator table and on the identification screen. `ReportArchiveSync` runs
+one `AttachmentMirror` per `AttachmentChannel`, orders first. Each channel has its own tables and
+procedures, with the same columns apart from the owner's key (`ORD` / `CUST`), and its own S3 prefix:
+
+| | Orders (MBA-930) | Customer files (MBA-804) |
+|---|---|---|
+| cache | `dbo.CrmOrderAttachments` | `dbo.CrmCustomerAttachments` (always refreshed whole, ~2,000 rows) |
+| to convert / save | `dbo.GetOrderAttachmentsToConvert` / `dbo.SaveOrderAttachmentConversion` | `dbo.GetCustomerAttachmentsToConvert` / `dbo.SaveCustomerAttachmentConversion` |
+| app | `dbo.GetOrderAttachmentCounts`, `dbo.GetOrderAttachmentDocuments` | `dbo.GetCustomerAttachmentCounts`, `dbo.GetCustomerAttachmentDocuments` |
+| S3 | `order-attachments/<ORD>/<EXTFILENUM>/` | `customer-attachments/<CUST>/<EXTFILENUM>/` |
+
+**Most customer files can never be opened.** Of 1,982 on PROD (30/12/2026) only 629 are on Priority's
+attachment share; the rest were attached from a user's own drive (`K:\`, `C:\Users\<name>\Desktop`) or
+another server (`\\Maba-fs`). The cache marks them `Unavailable = 'OffShare'` and they are never sent
+to the converter: a drive letter means whatever it maps to on the sync's server. The dialog lists them
+with the path, so a coordinator knows whose computer holds the file. The
+957k other `CUSTEXTFILE` rows hang on CRM activities (automatic report and invoice mails) and are
+excluded on the Priority side.
+
+The same cycle also runs `CustomerInstructionsRefresher` → `dbo.RefreshCustomerInstructionsCache`:
+the customers' "הוראות טכניות" text, cached for the same column. It needs no share. Priority computes a
+fingerprint per customer, so only changed customers' lines cross the link.
+
+The refresh procedures are split into the remote pull and an `Apply…` procedure that reads the pulled
+rows from a temp table, so `database/tests/Test-CustomerAttachments.sql` can test the shaping on the
+local copies, which have no Priority link.
 
 **Why ahead of time and not on request.** Until 23/11/2026 this was a web service
 (`MabaOrderAttachments`, port 5313) that converted when the screen asked. The app runs on Vercel,

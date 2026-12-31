@@ -7,7 +7,10 @@ using Microsoft.Extensions.Options;
 
 namespace Maba.VCT.ReportArchiveSync.OrderAttachments;
 
-/// <summary>What dbo.CrmOrderAttachmentConversion.Outcome records for one attempt (MBA-930).</summary>
+/// <summary>
+/// What dbo.CrmOrderAttachmentConversion.Outcome and dbo.CrmCustomerAttachmentConversion.Outcome
+/// record for one attempt (MBA-930, MBA-804).
+/// </summary>
 public enum OrderAttachmentOutcome : byte
 {
     Converted = 1,
@@ -15,36 +18,46 @@ public enum OrderAttachmentOutcome : byte
     NotFound = 3,
 }
 
-/// <summary>One part as dbo.SaveOrderAttachmentConversion receives it in @PartsJson.</summary>
+/// <summary>One part as the save procedure receives it in @PartsJson.</summary>
 public sealed record SavedPart(
     string PartId, int Seq, string Name, string Kind, string? Error, string? StorageKey, long? FileSize);
 
-/// <summary>Reads and records Priority order-attachment conversions (MBA-930).</summary>
-public sealed class OrderAttachmentRepository(IOptions<ReportArchiveSyncOptions> options)
+/// <summary>
+/// Reads and records the conversions of one <see cref="AttachmentChannel"/>: order attachments
+/// (MBA-930) or customer files (MBA-804). The procedures of both have the same shape.
+/// </summary>
+public sealed class AttachmentRepository(IOptions<ReportArchiveSyncOptions> options, AttachmentChannel channel)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly ReportArchiveSyncOptions _options = options.Value;
 
+    public AttachmentChannel Channel => channel;
+
     /// <summary>
-    /// Tops up dbo.CrmOrderAttachments from Priority. Incremental adds orders not cached yet; a
-    /// full run also drops files Priority removed. One OPENQUERY either way, ~6 s on PROD.
+    /// Tops up the channel's cache from Priority. For orders, incremental adds orders not cached
+    /// yet and a full run also drops files Priority removed (one OPENQUERY either way, ~6 s on
+    /// PROD). Customer files are always refreshed whole (~2,000 rows, 0.2 s); the flag is ignored.
     /// </summary>
-    public async Task<(int Orders, int Files)> RefreshCacheAsync(bool incrementalOnly, CancellationToken ct)
+    /// <returns>Owners and files in the cache after the refresh, as the procedure reports them.</returns>
+    public async Task<(int Owners, int Files)> RefreshCacheAsync(bool incrementalOnly, CancellationToken ct)
     {
         await using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync(ct);
 
-        await using var command = new SqlCommand("dbo.RefreshOrderAttachmentsCache", connection)
+        await using var command = new SqlCommand(channel.RefreshProcedure, connection)
         {
             CommandType = CommandType.StoredProcedure,
             CommandTimeout = 300,
         };
-        command.Parameters.Add("@IncrementalOnly", SqlDbType.Bit).Value = incrementalOnly;
+        if (channel.RefreshTakesIncremental)
+            command.Parameters.Add("@IncrementalOnly", SqlDbType.Bit).Value = incrementalOnly;
 
         await using var reader = await command.ExecuteReaderAsync(ct);
+        // The two procedures name their counts differently (CachedOrders, CachedCustomers);
+        // both report the owners first and the files second.
         return await reader.ReadAsync(ct)
-            ? (reader.GetInt32(reader.GetOrdinal("CachedOrders")), reader.GetInt32(reader.GetOrdinal("CachedFiles")))
+            ? (reader.GetInt32(0), reader.GetInt32(1))
             : (0, 0);
     }
 
@@ -53,7 +66,7 @@ public sealed class OrderAttachmentRepository(IOptions<ReportArchiveSyncOptions>
         await using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync(ct);
 
-        await using var command = new SqlCommand("dbo.GetOrderAttachmentsToConvert", connection)
+        await using var command = new SqlCommand(channel.ToConvertProcedure, connection)
         {
             CommandType = CommandType.StoredProcedure,
             CommandTimeout = 120,
@@ -68,7 +81,7 @@ public sealed class OrderAttachmentRepository(IOptions<ReportArchiveSyncOptions>
         while (await reader.ReadAsync(ct))
         {
             pending.Add(new OrderAttachmentSource(
-                reader.GetInt32(reader.GetOrdinal("ORD")),
+                reader.GetInt32(reader.GetOrdinal(channel.OwnerColumn)),
                 reader.GetInt32(reader.GetOrdinal("EXTFILENUM")),
                 reader.GetString(reader.GetOrdinal("FilePath")),
                 Str(reader, "FileExtension"),
@@ -94,11 +107,11 @@ public sealed class OrderAttachmentRepository(IOptions<ReportArchiveSyncOptions>
         await using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync(ct);
 
-        await using var command = new SqlCommand("dbo.SaveOrderAttachmentConversion", connection)
+        await using var command = new SqlCommand(channel.SaveProcedure, connection)
         {
             CommandType = CommandType.StoredProcedure,
         };
-        AddSaveParameters(command.Parameters, source, outcome, detail, mergedStorageKey, parts);
+        AddSaveParameters(command.Parameters, channel, source, outcome, detail, mergedStorageKey, parts);
 
         await command.ExecuteNonQueryAsync(ct);
     }
@@ -109,13 +122,14 @@ public sealed class OrderAttachmentRepository(IOptions<ReportArchiveSyncOptions>
     /// </summary>
     public static void AddSaveParameters(
         SqlParameterCollection parameters,
+        AttachmentChannel channel,
         OrderAttachmentSource source,
         OrderAttachmentOutcome outcome,
         string? detail,
         string? mergedStorageKey,
         IReadOnlyList<SavedPart>? parts)
     {
-        parameters.Add("@ORD", SqlDbType.Int).Value = source.Ord;
+        parameters.Add(channel.OwnerParameter, SqlDbType.Int).Value = source.OwnerId;
         parameters.Add("@EXTFILENUM", SqlDbType.Int).Value = source.FileNumber;
         parameters.Add("@SourcePath", SqlDbType.NVarChar, 200).Value = source.FilePath;
         parameters.Add("@Outcome", SqlDbType.TinyInt).Value = (byte)outcome;

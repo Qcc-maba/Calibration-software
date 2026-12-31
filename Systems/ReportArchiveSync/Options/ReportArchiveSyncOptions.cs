@@ -108,6 +108,20 @@ public sealed class ReportArchiveSyncOptions
     public TimeSpan OrderAttachmentFullRefreshInterval { get; set; } = TimeSpan.FromHours(24);
 
     /// <summary>
+    /// Also convert the files on the Priority customer form (MBA-804), from the same share and with
+    /// the same batch and retry settings as the order attachments. Needs
+    /// <see cref="OrderAttachmentShare"/>; false switches only the customer files off.
+    /// </summary>
+    public bool CustomerFilesEnabled { get; set; } = true;
+
+    /// <summary>
+    /// How often dbo.RefreshCustomerInstructionsCache brings the customers' "הוראות טכניות" text up
+    /// to date (MBA-804). Checked every cycle, so anything shorter than <see cref="Interval"/> means
+    /// every cycle. Zero turns it off.
+    /// </summary>
+    public TimeSpan CustomerInstructionsRefreshInterval { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// Chromium for rendering mail bodies. Set for this process only, never machine-wide: another
     /// Playwright on the same box pins a different browser build (incident 07/09/2026).
     /// </summary>
