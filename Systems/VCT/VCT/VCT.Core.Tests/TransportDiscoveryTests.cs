@@ -56,6 +56,36 @@ namespace Maba.VCT.Core.Tests
 
         #endregion
 
+        #region the unit query (MBA-1149)
+
+        [TestMethod]
+        public void UnitQueryFor_Only34401aAsksItsCalibrationMessage()
+        {
+            Assert.AreEqual("CAL:STR?", TransportDiscovery.UnitQueryFor("HEWLETT-PACKARD,34401A,0,11-5-2"));
+            Assert.AreEqual("CAL:STR?", TransportDiscovery.UnitQueryFor("Agilent Technologies,34401A,0,11-5-2"));
+
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("HEWLETT-PACKARD,53181A,0,3703"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("FLUKE,2625A,0,M5.5.1 A6.00 D1.0"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("ACME,34401A,0,1"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor(null));
+        }
+
+        [TestMethod]
+        public void FirstUnitQueryReply_SkipsTheTailOfALateIdnReply()
+        {
+            // review of #190, round 2: the rest of a part-read *IDN? line arrives after the buffer was cleared
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("\n\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"\"", TransportDiscovery.FirstUnitQueryReply("\"\"\r\n"), "an empty message is still the answer");
+
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n"), "only the IDN tail so far: keep reading");
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n\"MY4105"), "answer not complete yet");
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply(""));
+        }
+
+        #endregion
+
         #region telling an identity from line noise
 
         [TestMethod]

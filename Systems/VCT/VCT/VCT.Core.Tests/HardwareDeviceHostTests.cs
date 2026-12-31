@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -293,10 +294,183 @@ namespace Maba.VCT.Core.Tests
         public void HandlePacket_Hp34401a_GetsItsOwnSn()
         {
             // MBA-1127: the verified reply of 21-479. Claimed by Agilent34401aBLCore's model token "34401A".
-            byte[] bytes = ASCIIEncoding.ASCII.GetBytes("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
-            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
+            // MBA-1149: the SN waits for the CAL:STR? answer; a lab's note there keeps it model-only.
+            Receive("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
+            Assert.IsNull(_host.SN, "waits for CAL:STR?");
+            Assert.AreEqual(0, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "the receive thread sends nothing");
+            Assert.IsTrue(_host.AwaitingCalibrationMessage);
 
+            // the device tick sends it in place of its next *IDN? (review of #190, round 3)
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? this tick");
+            Assert.AreEqual("CAL:STR?", _comLayer.LastSentString);
+
+            Receive("\" 9 JUN 2004 23.9C\"\r\n");
             Assert.AreEqual("34401A", _host.SN);
+            Assert.IsFalse(_host.AwaitingCalibrationMessage);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_SerialInTheCalibrationMessageIsPartOfTheSn()
+        {
+            // MBA-1149: 21-479 with its manufacturer serial written into CAL:STR
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("\"MY41052233\"\r\n");
+
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.AreEqual(1, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "asked once");
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_AnIdnReplyBetweenStillWaitsForTheMessage()
+        {
+            // an *IDN? the tick sent before the first reply can still be answered after CAL:STR? went out
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsNull(_host.SN);
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.AreEqual(1, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "not asked again");
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_WhileTheMessageIsAwaited_ThenModelOnly()
+        {
+            // bench 2026-12-31: the tick's next *IDN? (every 500 ms) cancelled the meter's CAL:STR? answer
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Assert.IsFalse(_host.HoldIdentificationQuery(), "nothing asked yet");
+
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "sends CAL:STR? instead of *IDN?");
+            now = now.AddSeconds(2.9);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? while CAL:STR? is awaited");
+            Assert.IsNull(_host.SN);
+
+            // review of #190: one lost answer is asked again before the meter is taken as model-only
+            now = now.AddSeconds(0.2);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "overdue: asked again");
+            Assert.IsNull(_host.SN);
+            Assert.AreEqual(2, _comLayer.SentStrings.Count(s => s == "CAL:STR?"));
+
+            now = now.AddSeconds(3.1);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "second one overdue: identified now, promoted on the next tick");
+            Assert.AreEqual("34401A", _host.SN);
+            Assert.AreEqual(2, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "no third ask");
+            Assert.IsFalse(_host.HoldIdentificationQuery());
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A", _host.SN, "a late answer does not change an SN already given");
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_AnswerToTheSecondAskStillGivesTheSerial()
+        {
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "first ask");
+            now = now.AddSeconds(3.1);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "asked again");
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.IsFalse(_host.HoldIdentificationQuery());
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_ClearsStatusBeforeEveryCalStr()
+        {
+            // bench, round 3: after an interrupted *IDN? the meter drops the next command (-101); *CLS takes that hit
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            now = now.AddSeconds(3.1);
+            _host.HoldIdentificationQuery();
+
+            var sent = _comLayer.SentStrings.ToList();
+            Assert.AreEqual(2, sent.Count(s => s == "CAL:STR?"));
+            for (int i = 0; i < sent.Count; i++)
+                if (sent[i] == "CAL:STR?")
+                    Assert.AreEqual("*CLS", sent[i - 1], "*CLS right before each CAL:STR?");
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_AnswerGluedToACutIdnReply()
+        {
+            // review of #190, round 4: an *IDN? reply cut off by *CLS sticks in front of the answer (CRLF-only split)
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,34401A,0,1\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_CutBeforeTheModelIsNotAnotherHpInstrument()
+        {
+            // cut before the model, the line used to fall to the generic "HEWLETT" branch: SN HEWLETT-PACKARD, no BL
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_TheLastQuotedStringIsTheAnswer()
+        {
+            // review of #190, round 5: a late first answer cut by the second ask's *CLS is glued in front of the second
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("\"MY4\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_ACutAnswerAloneIsIgnored()
+        {
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("\"MY4\r\n");
+            Assert.IsNull(_host.SN, "one quote only: not an answer, the retry decides");
+            Receive("\"\"\r\n");
+            Assert.AreEqual("34401A", _host.SN, "an empty message is a complete answer: model-only");
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_NoOtherBranchNamesItWhileTheAnswerIsAwaited()
+        {
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("HEWLETT-PACKARD,34401\r\n"); // a cut *IDN? reply alone
+            Assert.IsNull(_host.SN, "not HEWLETT-PACKARD");
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_NotForOtherInstruments()
+        {
+            Receive("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0\r\n");
+            Assert.IsFalse(_host.HoldIdentificationQuery());
+            Assert.AreEqual("FLUKE,2625A_0021337", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_QuotedReplyWithoutTheQuestion_IsNotAnSn()
+        {
+            // only a host that asked CAL:STR? reads a quoted reply as the 34401A's message
+            Receive("\"MY41052233\"\r\n");
+            Assert.IsNull(_host.SN);
+        }
+
+        private void Receive(string text)
+        {
+            _comLayer.IsConnected = true; // the host sends CAL:STR? only over a live link
+            byte[] bytes = ASCIIEncoding.ASCII.GetBytes(text);
+            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
         }
 
         [TestMethod]

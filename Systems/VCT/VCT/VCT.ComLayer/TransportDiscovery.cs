@@ -62,6 +62,9 @@ namespace Maba.VCT.ComLayer
             /// <summary>The identification reply, when the probe read one.</summary>
             public string Identification { get; set; }
 
+            /// <summary>MBA-1149: the reply to <see cref="UnitQueryFor"/> (a 34401A's <c>CAL:STR?</c>), or null.</summary>
+            public string UnitReply { get; set; }
+
             public string VisaResource { get; set; }
             public int GpibPrimaryAddress { get; set; }
             public string SerialPortName { get; set; }
@@ -316,16 +319,19 @@ namespace Maba.VCT.ComLayer
 
                 int baud;
                 string identification;
-                if (ProbeSerialPort(port, probeTimeoutMs, out baud, out identification))
+                string unitReply;
+                if (ProbeSerialPort(port, probeTimeoutMs, out baud, out identification, out unitReply))
                 {
                     result.Add(new DiscoveredTransport
                     {
                         Name = "Serial " + port,
                         SerialPortName = port,
                         SerialBaudRate = baud,
-                        Identification = identification
+                        Identification = identification,
+                        UnitReply = unitReply
                     });
-                    Tracer.Info("[Discovery] Serial instrument on {0} at {1} baud: {2}", port, baud, identification);
+                    Tracer.Info("[Discovery] Serial instrument on {0} at {1} baud: {2}{3}", port, baud, identification,
+                        UnitQueryFor(identification) == null ? "" : " / " + UnitQueryFor(identification) + " " + (unitReply ?? "(no reply)"));
                 }
             }
 
@@ -339,8 +345,19 @@ namespace Maba.VCT.ComLayer
         /// </summary>
         public static bool ProbeSerialPort(string portName, int timeoutMs, out int baud, out string identification)
         {
+            return ProbeSerialPort(portName, timeoutMs, out baud, out identification, out _);
+        }
+
+        /// <summary>
+        /// As above, and for an instrument that keeps its unit serial outside <c>*IDN?</c> (<see cref="UnitQueryFor"/>)
+        /// also asks that query on the same link: <paramref name="unitReply"/> is its reply, or null.
+        /// </summary>
+        public static bool ProbeSerialPort(string portName, int timeoutMs, out int baud, out string identification,
+                                           out string unitReply)
+        {
             baud = 0;
             identification = null;
+            unitReply = null;
 
             foreach (var candidate in SerialBaudCandidates)
             {
@@ -374,6 +391,7 @@ namespace Maba.VCT.ComLayer
                     {
                         baud = candidate;
                         identification = text;
+                        unitReply = AskUnitQuery(sp, text, timeoutMs);
                         return true;
                     }
                 }
@@ -392,6 +410,104 @@ namespace Maba.VCT.ComLayer
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// MBA-1149: the HP/Agilent 34401A keeps its unit serial in the calibration message, not in <c>*IDN?</c>
+        /// (which always says serial 0). Asked after its identification, both by port discovery and by the device host.
+        /// </summary>
+        public const string Hp34401aCalibrationMessageQuery = "CAL:STR?";
+
+        /// <summary>
+        /// MBA-1127: true when an identification reply names an HP/Agilent 34401A multimeter ("HEWLETT-PACKARD,34401A,0,11-5-2").
+        /// Vendor and model are both required, so another HP instrument (34970A, 53181A, ...) is not taken for one.
+        /// </summary>
+        public static bool IsHp34401aReply(string identificationReply)
+        {
+            if (string.IsNullOrEmpty(identificationReply))
+                return false;
+
+            if (identificationReply.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) < 0 &&
+                identificationReply.IndexOf("AGILENT", StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
+
+            var normalized = identificationReply.Replace(" ", "").Replace("-", "").Replace("_", "");
+            return normalized.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// MBA-1149: the query that reads the unit serial of an instrument that does not report it in <c>*IDN?</c>, for
+        /// this identification reply; null when <c>*IDN?</c> says it all.
+        /// </summary>
+        public static string UnitQueryFor(string identificationReply)
+        {
+            return IsHp34401aReply(identificationReply) ? Hp34401aCalibrationMessageQuery : null;
+        }
+
+        /// <summary>
+        /// MBA-1149 (review of #190): how long port discovery waits for the whole unit-query reply, up to its line end.
+        /// The IDN probe's per-speed wait (300 ms) is too short to rely on: the 34401A answered in 27 ms on the bench,
+        /// but takes about 0.5 s when busy, and a reply cut short has no closing quote and reads as "no serial".
+        /// </summary>
+        internal const int UnitQueryReplyTimeoutMs = 1500;
+
+        /// <summary>
+        /// MBA-1149 (review of #190, round 2): the first complete line of <paramref name="received"/> that is a quoted
+        /// string - the <c>CAL:STR?</c> answer - or null while there is none yet. Lines before it are skipped: the tail of
+        /// an <c>*IDN?</c> reply the probe read only in part (it arrives after the buffer was cleared) must not be taken
+        /// for the answer.
+        /// </summary>
+        internal static string FirstUnitQueryReply(string received)
+        {
+            if (string.IsNullOrEmpty(received))
+                return null;
+            var lines = received.Split('\n');
+            // the last piece has no line end yet
+            for (int i = 0; i < lines.Length - 1; i++)
+            {
+                var line = lines[i].Trim();
+                if (line.StartsWith("\"", StringComparison.Ordinal))
+                    return line;
+            }
+            return null;
+        }
+
+        /// <summary>MBA-1149: asks <see cref="UnitQueryFor"/> on the open probe link; its reply, or null for none.</summary>
+        private static string AskUnitQuery(SerialPort sp, string identification, int timeoutMs)
+        {
+            var query = UnitQueryFor(identification);
+            if (query == null)
+                return null;
+            try
+            {
+                sp.DiscardInBuffer();
+                sp.Write(query + "\r\n");
+
+                // read until the reply's line end, or the deadline - never just what one fixed wait happened to catch
+                var text = new StringBuilder();
+                var deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(timeoutMs, UnitQueryReplyTimeoutMs));
+                while (DateTime.UtcNow < deadline)
+                {
+                    if (sp.BytesToRead > 0)
+                    {
+                        var buffer = new byte[sp.BytesToRead];
+                        var read = sp.Read(buffer, 0, buffer.Length);
+                        text.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        var reply = FirstUnitQueryReply(text.ToString());
+                        if (reply != null)
+                            return reply;
+                    }
+                    else
+                    {
+                        System.Threading.Thread.Sleep(20);
+                    }
+                }
+                return null;
+            }
+            catch (Exception)
+            {
+                return null; // the identification stands; the unit is model-only
+            }
         }
 
         /// <summary>

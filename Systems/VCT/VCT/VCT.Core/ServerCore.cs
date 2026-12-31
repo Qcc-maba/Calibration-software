@@ -2279,7 +2279,7 @@ namespace Maba.VCT.Core
                 var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, probeable))
                 {
-                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification);
+                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification, serial.UnitReply);
                     if (serial.SerialPortName != null) answered.Add(serial.SerialPortName);
                     discovered.Add(new ComLayer.Tunnel
                     {
@@ -2628,7 +2628,10 @@ namespace Maba.VCT.Core
 
                                     pendinHydra2lenceTime = NowTime - silenceBaseline;
 
-                                    if (pendinHydra2lenceTime > CurrentServerSettings.PendingDevice_MaximumSilence_TimeSpan)
+                                    // MBA-1149 (review of #190, round 3): a 34401A that answered *IDN? and waits for its
+                                    // CAL:STR? answer is not silent - never drop it mid-wait (it ends within ~6 s anyway)
+                                    if (pendinHydra2lenceTime > CurrentServerSettings.PendingDevice_MaximumSilence_TimeSpan
+                                        && (dev.D as Device.HardwareDeviceHost)?.AwaitingCalibrationMessage != true)
                                     {
                                         dev.D.Disconnect();
                                         dev.Remove = true;
@@ -2638,7 +2641,11 @@ namespace Maba.VCT.Core
                                         var hwPending = dev.D as Device.HardwareDeviceHost;
                                         var idPacket = hwPending?.DeviceSettings?.IdentificationPacket
                                             ?? CurrentServerSettings.DeviceSettings?.FirstOrDefault()?.IdentificationPacket;
-                                        if (idPacket == null)
+                                        if (hwPending != null && hwPending.HoldIdentificationQuery())
+                                        {
+                                            // MBA-1149: a 34401A's CAL:STR? answer is awaited; another *IDN? would cancel it
+                                        }
+                                        else if (idPacket == null)
                                         {
                                             Libs.Trace.Tracer.Info(
                                                 "[PENDING] No IdentificationPacket (check DeviceSettings / JSON). Tunnel={0}, SN unset.",

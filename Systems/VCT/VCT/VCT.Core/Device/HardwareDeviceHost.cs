@@ -1616,19 +1616,116 @@ namespace Maba.VCT.Core.Device
         /// "HEWLETT-PACKARD,34401A,0,10-5-2". The vendor may also read "Agilent" (accepted, never seen on a
         /// unit). Both halves are required: the generic "HEWLETT" branch below gives every other HP
         /// instrument (34970A, 3458A, ...) the SN "HEWLETT-PACKARD", which no BL core claims, so an unknown
-        /// HP instrument is no longer driven with multimeter commands.
+        /// HP instrument is no longer driven with multimeter commands. The rule lives in ComLayer, because
+        /// port discovery needs it too (MBA-1149).
         /// </summary>
         internal static bool IsHp34401a(string identificationReply)
         {
-            if (string.IsNullOrEmpty(identificationReply))
-                return false;
+            return ComLayer.TransportDiscovery.IsHp34401aReply(identificationReply);
+        }
 
-            if (identificationReply.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) < 0 &&
-                identificationReply.IndexOf("AGILENT", StringComparison.OrdinalIgnoreCase) < 0)
-                return false;
+        /*  MBA-1149: a 34401A's *IDN? always says serial 0; its unit serial is in the calibration message. After its
+            first *IDN? reply the host asks CAL:STR? (twice at most, see below) and takes the SN from that reply ("34401A_MY41052233", or the
+            model-only "34401A"). Further *IDN? replies are ignored meanwhile.
 
-            var normalized = identificationReply.Replace(" ", "").Replace("-", "").Replace("_", "");
-            return normalized.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0;
+            The device tick sends *IDN? to a pending device every ServerTimerInterval (500 ms), and the 34401A answers
+            a query about 0.5 s later over RS-232 - a new command before the answer is read cancels it (bench,
+            2026-12-31: eight *IDN? in 3 s got one reply, and the next *IDN? cancelled the CAL:STR? answer). So while
+            the answer is awaited the tick sends nothing (HoldIdentificationQuery); with no answer within
+            Hp34401aCalibrationMessageTimeout the query is sent again, up to Hp34401aCalibrationMessageAttempts in all
+            (review of #190: one lost answer must not leave a unit model-only for its whole link, and the same meter
+            must not come back under another SN after a replug); only then is it identified by its model only. */
+        private readonly object _calibrationMessageLock = new object();
+        // review of #190, round 3: the *IDN? reply only marks the query due; the device tick sends it in place of its
+        // next *IDN?, so the two never cross (sent from the receive thread, a tick's *IDN? could cancel its answer)
+        private bool _calibrationMessageDue;
+        private DateTime? _calibrationMessageAskedUtc;
+        private int _calibrationMessageAttempts;
+        internal static readonly TimeSpan Hp34401aCalibrationMessageTimeout = TimeSpan.FromSeconds(3);
+        internal const int Hp34401aCalibrationMessageAttempts = 2;
+
+        /// <summary>Clock for the CAL:STR? timeout; replaceable in tests.</summary>
+        internal Func<DateTime> UtcNow = () => DateTime.UtcNow;
+
+        private bool CalibrationMessageAsked
+        {
+            get { lock (_calibrationMessageLock) { return _calibrationMessageAskedUtc.HasValue; } }
+        }
+
+        /// <summary>
+        /// MBA-1149: a 34401A *IDN? reply - the first one makes CAL:STR? due; the device tick sends it
+        /// (<see cref="HoldIdentificationQuery"/>), and the SN waits for its answer.
+        /// </summary>
+        private void OnHp34401aIdentification()
+        {
+            lock (_calibrationMessageLock)
+            {
+                if (_calibrationMessageAskedUtc.HasValue)
+                    return;
+                _calibrationMessageDue = true;
+            }
+        }
+
+        /// <summary>
+        /// MBA-1149 (review of #190, round 3): true while a 34401A's CAL:STR? is due or its answer awaited, so the pending
+        /// device's silence check does not drop it mid-wait. Read-only.
+        /// </summary>
+        public bool AwaitingCalibrationMessage
+        {
+            get { lock (_calibrationMessageLock) { return SN == null && (_calibrationMessageDue || _calibrationMessageAskedUtc.HasValue); } }
+        }
+
+        /// <summary>
+        /// MBA-1149: called by the device tick before it sends a pending device its identification query; true when it
+        /// must not send it. For a 34401A whose CAL:STR? is due, the query is sent here instead of the *IDN?; while its
+        /// answer is awaited nothing is sent, since another *IDN? would cancel it. When the answer is overdue the query is
+        /// sent again (up to <see cref="Hp34401aCalibrationMessageAttempts"/> in all); after the last one the meter is
+        /// identified by model only ("34401A") here, and the next tick promotes it.
+        /// </summary>
+        public bool HoldIdentificationQuery()
+        {
+            var ask = false;
+            lock (_calibrationMessageLock)
+            {
+                if (SN != null)
+                    return false;
+                if (_calibrationMessageDue && !_calibrationMessageAskedUtc.HasValue)
+                {
+                    _calibrationMessageDue = false;
+                    _calibrationMessageAttempts = 1;
+                    _calibrationMessageAskedUtc = UtcNow();
+                    ask = true;
+                }
+                else if (!_calibrationMessageAskedUtc.HasValue)
+                    return false;
+                else if (UtcNow() - _calibrationMessageAskedUtc.Value < Hp34401aCalibrationMessageTimeout)
+                    return true;
+                else if (_calibrationMessageAttempts < Hp34401aCalibrationMessageAttempts)
+                {
+                    _calibrationMessageAttempts++;
+                    _calibrationMessageAskedUtc = UtcNow();
+                    ask = true;
+                    Libs.Trace.Tracer.Info("[34401A] No reply to {0} yet - asking again.",
+                        ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
+                }
+                else
+                {
+                    SN = DeviceUnitSn.Hp34401aModel;
+                    IdentificationDate = DateTime.Now;
+                }
+            }
+            if (ask)
+            {
+                // bench, round 3: two *IDN? 30 ms apart (the Start's pass and the tick) leave a stray character in the
+                // meter's input, so the next command is dropped as -101 "Invalid character" - that was the first CAL:STR?.
+                // *CLS takes that hit instead (and clears the error queue; the BL's init sends it anyway).
+                SendPacket(Common.HydraProtocolHelper.buildClearBuffer());
+                SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
+                return true;
+            }
+            Libs.Trace.Tracer.Info("[34401A] No reply to {0} - identified by model only.",
+                ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
+            return true;
         }
 
         /// <summary>
@@ -1701,6 +1798,30 @@ namespace Maba.VCT.Core.Device
                 {
                     SN = "Optidew";
                 }
+                else if (AwaitingCalibrationMessage)
+                {
+                    /*  MBA-1149: a known 34401A - only its CAL:STR? answer names it, and no other branch may set its SN.
+                        Ahead of the model branches, so a serial that happens to hold a model token is not read as one.
+                        The answer is a quoted string, which no *IDN? reply is; it is taken from the first quote anywhere on
+                        the line (review of #190, round 4): the parser splits on CRLF only, so the part of an *IDN? reply
+                        cut off when *CLS arrived is glued in front of it ("HEWLETT-PACKARD,34401A,0,1\"MY41052233\"").
+                        Any other line - a late or cut *IDN? reply - is ignored.
+                        Review of #190, round 5: the LAST complete quoted string is the answer. A first answer that came
+                        late and was cut by the second ask's *CLS sits in front of it ("\"MY4\"MY41052233\""); from the
+                        first quote that whole line read as no serial, and the good answer was lost. A line with a single
+                        quote (a cut answer alone) is ignored too: the retry or the timeout decides. */
+                    var end = res.LastIndexOf('"');
+                    var start = end > 0 ? res.LastIndexOf('"', end - 1) : -1;
+                    if (CalibrationMessageAsked && start >= 0)
+                    {
+                        var answer = res.Substring(start, end - start + 1);
+                        lock (_calibrationMessageLock)
+                        {
+                            if (SN == null) SN = DeviceUnitSn.Hp34401aSn(answer); // unless the timeout took it model-only
+                        }
+                        Libs.Trace.Tracer.Info("[34401A] Calibration message {0} - SN {1}.", answer.Trim(), SN);
+                    }
+                }
                 else if (res.IndexOf("5522A", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     // Fluke 5522A calibrator. Verified live 2026-09-03: *IDN? answers
@@ -1742,8 +1863,8 @@ namespace Maba.VCT.Core.Device
                 {
                     // MBA-1127: the multimeter is claimed by its model (Agilent34401aBLCore token "34401A"),
                     // so any other HP instrument falls to the branch below and is claimed by nothing.
-                    // Must stay above "HEWLETT". One SN for every 34401A (one unit per station, MBA-1127 gap 3).
-                    SN = "34401A";
+                    // Must stay above "HEWLETT". MBA-1149: the SN waits for its CAL:STR? answer (the unit serial).
+                    OnHp34401aIdentification();
                 }
                 else if (res.Contains("HEWLETT"))
                 {

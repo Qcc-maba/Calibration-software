@@ -63,7 +63,45 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual("PRODIGIT_3111", DeviceUnitSn.ModelOf("PRODIGIT_3111"), "its underscore is part of the name");
             Assert.IsNull(DeviceUnitSn.SerialOf("PRODIGIT_3111"));
             Assert.AreEqual("34401A", DeviceUnitSn.ModelOf("34401A"));
+            Assert.IsNull(DeviceUnitSn.SerialOf("34401A"));
+            Assert.AreEqual("34401A", DeviceUnitSn.ModelOf("34401A_MY41052233"), "MBA-1149");
+            Assert.AreEqual("MY41052233", DeviceUnitSn.SerialOf("34401A_MY41052233"));
             Assert.IsNull(DeviceUnitSn.ModelOf(null));
+        }
+
+        [TestMethod]
+        public void SerialFromCalibrationMessage_OnlyASingleSerialLikeToken()
+        {
+            // MBA-1149: the reply to CAL:STR? is a quoted string; MABA writes the manufacturer serial there
+            Assert.AreEqual("MY41052233", DeviceUnitSn.SerialFromCalibrationMessage("\"MY41052233\"\r\n"));
+            Assert.AreEqual("36140200", DeviceUnitSn.SerialFromCalibrationMessage("\"36140200\""));
+            Assert.AreEqual("US36115638", DeviceUnitSn.SerialFromCalibrationMessage("\" US36115638 \""), "padding is trimmed");
+
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("\" 9 JUN 2004 23.9C\""), "21-479's old lab note");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("\"\""), "empty message");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("\"CALIBRATED\""), "no digit");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("\"1234\""), "too short");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("\"MY-41052233\""), "not letters and digits only");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage("MY41052233"), "not a quoted string");
+            Assert.IsNull(DeviceUnitSn.SerialFromCalibrationMessage(null));
+        }
+
+        [TestMethod]
+        public void Hp34401aSn_SerialOrModelOnly()
+        {
+            Assert.AreEqual("34401A_MY41052233", DeviceUnitSn.Hp34401aSn("\"MY41052233\""));
+            Assert.AreEqual("34401A", DeviceUnitSn.Hp34401aSn("\" 9 JUN 2004 23.9C\""));
+            Assert.AreEqual("34401A", DeviceUnitSn.Hp34401aSn(null));
+        }
+
+        [TestMethod]
+        public void Hp34401aUnitSn_IsStillTheAgilentFamilyAndCore()
+        {
+            // MBA-1149: the unit SN keeps the 34401A's family block (no per-unit settings, MBA-1152)
+            var s = HardwareBL_Settings.Read();
+            Assert.AreSame(s.Agilent, s.ResolveFamilyBySN("34401A_MY41052233"));
+            Assert.AreEqual("Agilent", s.FamilyKeyBySN("34401A_MY41052233"));
+            Assert.IsFalse(System.Linq.Enumerable.Contains(HardwareBL_Settings.UnitFamilies, "Agilent"));
         }
 
         [TestMethod]

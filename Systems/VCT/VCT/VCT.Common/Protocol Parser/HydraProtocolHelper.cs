@@ -1008,6 +1008,13 @@ namespace Maba.VCT.Common
         public static HardwarePacket Build_Hp53181a_Reset() { return new HardwarePacket(HP53181_Reset_Command, false); }
         public static HardwarePacket Build_Hp53181a_ClearStatus() { return new HardwarePacket(HP53181_Clear_Command, false); }
         public static HardwarePacket Build_Hp53181a_Identify() { return new HardwarePacket(HP53181_Id_Command, true); }
+
+        /// <summary>
+        /// MBA-1149: CAL:STR? - the 34401A's calibration message, a quoted string of up to 40 characters, where MABA keeps
+        /// the unit's serial. A query: allowed in local mode and while the meter is secured. Same text as
+        /// TransportDiscovery.Hp34401aCalibrationMessageQuery (ComLayer is not referenced from here).
+        /// </summary>
+        public static HardwarePacket Build_Hp34401a_CalibrationMessageQuery() { return new HardwarePacket("CAL:STR?", true); }
         public static HardwarePacket Build_Hp53181a_QueryOptions() { return new HardwarePacket(HP53181_Options_Command, true); }
         public static HardwarePacket Build_Hp53181a_ReadError() { return new HardwarePacket(HP53181_Error_Command, true); }
         public static HardwarePacket Build_Hp53181a_QueryFunction() { return new HardwarePacket(HP53181_Function_Command, true); }
