@@ -18,8 +18,8 @@ GO
          with every setting of the moving cycle copied onto it;
       2. the cycle's own id (CycleUid, MBA-1012) goes with it - the old row gets a fresh one first,
          since CycleUid is unique across all rows, soft-deleted ones included;
-      3. its live measurement points, remarks (dbo.MoveCalibrationCycleRemarks) and markers
-         (dbo.MoveCalibrationCycleMarkers) move to the new start;
+      3. its live measurement points, remarks (dbo.MoveCalibrationCycleRemarks), markers
+         (dbo.MoveCalibrationCycleMarkers) and graph remarks (MBA-1148) move to the new start;
       4. the old row is soft-deleted.
     The same start time just updates the row.
 
@@ -241,6 +241,24 @@ BEGIN
             @LoggedInUserEmail = @LoggedInUserEmail, @OrderDetailsItemId = @OrderDetailsItemId,
             @OriginalStartDate = @OriginalStartDate, @NewStartDate = @CalibrationCycleStartDate,
             @Moved = @MovedMarkers OUTPUT, @ReturnResult = 0;
+
+        /* MBA-1148: the graph remarks go with the cycle. Remarks left live on a revived target are retired
+           first, so the moved set is not mixed with old ones (as the markers' move does). The remark times are
+           absolute: a new start does not move them on the graph. */
+        IF OBJECT_ID('dbo.CalibrationCycleGraphRemarks', 'U') IS NOT NULL
+        BEGIN
+            UPDATE dbo.CalibrationCycleGraphRemarks
+            SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
+            WHERE OrderDetailsItemId = @OrderDetailsItemId
+              AND CalibrationCycleStartDate = @CalibrationCycleStartDate
+              AND IsDeleted = 0;
+
+            UPDATE dbo.CalibrationCycleGraphRemarks
+            SET CalibrationCycleStartDate = @CalibrationCycleStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
+            WHERE OrderDetailsItemId = @OrderDetailsItemId
+              AND CalibrationCycleStartDate = @OriginalStartDate
+              AND IsDeleted = 0;
+        END
     END
 
     COMMIT TRANSACTION;
