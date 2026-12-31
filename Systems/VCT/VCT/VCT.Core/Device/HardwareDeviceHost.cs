@@ -1636,6 +1636,9 @@ namespace Maba.VCT.Core.Device
             (review of #190: one lost answer must not leave a unit model-only for its whole link, and the same meter
             must not come back under another SN after a replug); only then is it identified by its model only. */
         private readonly object _calibrationMessageLock = new object();
+        // review of #190, round 3: the *IDN? reply only marks the query due; the device tick sends it in place of its
+        // next *IDN?, so the two never cross (sent from the receive thread, a tick's *IDN? could cancel its answer)
+        private bool _calibrationMessageDue;
         private DateTime? _calibrationMessageAskedUtc;
         private int _calibrationMessageAttempts;
         internal static readonly TimeSpan Hp34401aCalibrationMessageTimeout = TimeSpan.FromSeconds(3);
@@ -1649,39 +1652,61 @@ namespace Maba.VCT.Core.Device
             get { lock (_calibrationMessageLock) { return _calibrationMessageAskedUtc.HasValue; } }
         }
 
-        /// <summary>MBA-1149: a 34401A *IDN? reply - asks CAL:STR? the first time; the SN waits for its answer.</summary>
+        /// <summary>
+        /// MBA-1149: a 34401A *IDN? reply - the first one makes CAL:STR? due; the device tick sends it
+        /// (<see cref="HoldIdentificationQuery"/>), and the SN waits for its answer.
+        /// </summary>
         private void OnHp34401aIdentification()
         {
             lock (_calibrationMessageLock)
             {
                 if (_calibrationMessageAskedUtc.HasValue)
                     return;
-                _calibrationMessageAskedUtc = UtcNow();
-                _calibrationMessageAttempts = 1;
+                _calibrationMessageDue = true;
             }
-            SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
         }
 
         /// <summary>
-        /// MBA-1149: true while the device tick must not send this pending device its identification query: a
-        /// 34401A's CAL:STR? answer is awaited, and another *IDN? would cancel it. When the answer is overdue the query is
+        /// MBA-1149 (review of #190, round 3): true while a 34401A's CAL:STR? is due or its answer awaited, so the pending
+        /// device's silence check does not drop it mid-wait. Read-only.
+        /// </summary>
+        public bool AwaitingCalibrationMessage
+        {
+            get { lock (_calibrationMessageLock) { return SN == null && (_calibrationMessageDue || _calibrationMessageAskedUtc.HasValue); } }
+        }
+
+        /// <summary>
+        /// MBA-1149: called by the device tick before it sends a pending device its identification query; true when it
+        /// must not send it. For a 34401A whose CAL:STR? is due, the query is sent here instead of the *IDN?; while its
+        /// answer is awaited nothing is sent, since another *IDN? would cancel it. When the answer is overdue the query is
         /// sent again (up to <see cref="Hp34401aCalibrationMessageAttempts"/> in all); after the last one the meter is
         /// identified by model only ("34401A") here, and the next tick promotes it.
         /// </summary>
         public bool HoldIdentificationQuery()
         {
-            var askAgain = false;
+            var ask = false;
             lock (_calibrationMessageLock)
             {
-                if (SN != null || !_calibrationMessageAskedUtc.HasValue)
+                if (SN != null)
                     return false;
-                if (UtcNow() - _calibrationMessageAskedUtc.Value < Hp34401aCalibrationMessageTimeout)
+                if (_calibrationMessageDue && !_calibrationMessageAskedUtc.HasValue)
+                {
+                    _calibrationMessageDue = false;
+                    _calibrationMessageAttempts = 1;
+                    _calibrationMessageAskedUtc = UtcNow();
+                    ask = true;
+                }
+                else if (!_calibrationMessageAskedUtc.HasValue)
+                    return false;
+                else if (UtcNow() - _calibrationMessageAskedUtc.Value < Hp34401aCalibrationMessageTimeout)
                     return true;
-                if (_calibrationMessageAttempts < Hp34401aCalibrationMessageAttempts)
+                else if (_calibrationMessageAttempts < Hp34401aCalibrationMessageAttempts)
                 {
                     _calibrationMessageAttempts++;
                     _calibrationMessageAskedUtc = UtcNow();
-                    askAgain = true;
+                    ask = true;
+                    Libs.Trace.Tracer.Info("[34401A] No reply to {0} yet - asking again.",
+                        ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
                 }
                 else
                 {
@@ -1689,10 +1714,12 @@ namespace Maba.VCT.Core.Device
                     IdentificationDate = DateTime.Now;
                 }
             }
-            if (askAgain)
+            if (ask)
             {
-                Libs.Trace.Tracer.Info("[34401A] No reply to {0} yet - asking again.",
-                    ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
+                // bench, round 3: two *IDN? 30 ms apart (the Start's pass and the tick) leave a stray character in the
+                // meter's input, so the next command is dropped as -101 "Invalid character" - that was the first CAL:STR?.
+                // *CLS takes that hit instead (and clears the error queue; the BL's init sends it anyway).
+                SendPacket(Common.HydraProtocolHelper.buildClearBuffer());
                 SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
                 return true;
             }

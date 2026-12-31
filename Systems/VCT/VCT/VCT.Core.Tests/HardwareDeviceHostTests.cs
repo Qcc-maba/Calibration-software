@@ -297,10 +297,16 @@ namespace Maba.VCT.Core.Tests
             // MBA-1149: the SN waits for the CAL:STR? answer; a lab's note there keeps it model-only.
             Receive("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
             Assert.IsNull(_host.SN, "waits for CAL:STR?");
+            Assert.AreEqual(0, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "the receive thread sends nothing");
+            Assert.IsTrue(_host.AwaitingCalibrationMessage);
+
+            // the device tick sends it in place of its next *IDN? (review of #190, round 3)
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? this tick");
             Assert.AreEqual("CAL:STR?", _comLayer.LastSentString);
 
             Receive("\" 9 JUN 2004 23.9C\"\r\n");
             Assert.AreEqual("34401A", _host.SN);
+            Assert.IsFalse(_host.AwaitingCalibrationMessage);
         }
 
         [TestMethod]
@@ -308,6 +314,7 @@ namespace Maba.VCT.Core.Tests
         {
             // MBA-1149: 21-479 with its manufacturer serial written into CAL:STR
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
             Receive("\"MY41052233\"\r\n");
 
             Assert.AreEqual("34401A_MY41052233", _host.SN);
@@ -317,8 +324,9 @@ namespace Maba.VCT.Core.Tests
         [TestMethod]
         public void HandlePacket_Hp34401a_AnIdnReplyBetweenStillWaitsForTheMessage()
         {
-            // the device tick re-sends *IDN? every 2 s while the SN is unset; a reply to it can come before CAL:STR?'s
+            // an *IDN? the tick sent before the first reply can still be answered after CAL:STR? went out
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
             Assert.IsNull(_host.SN);
 
@@ -336,6 +344,7 @@ namespace Maba.VCT.Core.Tests
             Assert.IsFalse(_host.HoldIdentificationQuery(), "nothing asked yet");
 
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "sends CAL:STR? instead of *IDN?");
             now = now.AddSeconds(2.9);
             Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? while CAL:STR? is awaited");
             Assert.IsNull(_host.SN);
@@ -362,12 +371,31 @@ namespace Maba.VCT.Core.Tests
             var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
             _host.UtcNow = () => now;
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "first ask");
             now = now.AddSeconds(3.1);
             Assert.IsTrue(_host.HoldIdentificationQuery(), "asked again");
 
             Receive("\"MY41052233\"\r\n");
             Assert.AreEqual("34401A_MY41052233", _host.SN);
             Assert.IsFalse(_host.HoldIdentificationQuery());
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_ClearsStatusBeforeEveryCalStr()
+        {
+            // bench, round 3: after an interrupted *IDN? the meter drops the next command (-101); *CLS takes that hit
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            now = now.AddSeconds(3.1);
+            _host.HoldIdentificationQuery();
+
+            var sent = _comLayer.SentStrings.ToList();
+            Assert.AreEqual(2, sent.Count(s => s == "CAL:STR?"));
+            for (int i = 0; i < sent.Count; i++)
+                if (sent[i] == "CAL:STR?")
+                    Assert.AreEqual("*CLS", sent[i - 1], "*CLS right before each CAL:STR?");
         }
 
         [TestMethod]

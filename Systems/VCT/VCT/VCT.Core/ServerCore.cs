@@ -2628,7 +2628,10 @@ namespace Maba.VCT.Core
 
                                     pendinHydra2lenceTime = NowTime - silenceBaseline;
 
-                                    if (pendinHydra2lenceTime > CurrentServerSettings.PendingDevice_MaximumSilence_TimeSpan)
+                                    // MBA-1149 (review of #190, round 3): a 34401A that answered *IDN? and waits for its
+                                    // CAL:STR? answer is not silent - never drop it mid-wait (it ends within ~6 s anyway)
+                                    if (pendinHydra2lenceTime > CurrentServerSettings.PendingDevice_MaximumSilence_TimeSpan
+                                        && (dev.D as Device.HardwareDeviceHost)?.AwaitingCalibrationMessage != true)
                                     {
                                         dev.D.Disconnect();
                                         dev.Remove = true;

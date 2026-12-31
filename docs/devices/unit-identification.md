@@ -134,6 +134,10 @@ Confidence tags:
     - **While the answer is awaited, no `*IDN?` is sent.** The device tick sends `*IDN?` to a pending device every
       500 ms, and the meter answers about 0.5 s later. A new command before the answer is read cancels it: on the
       bench, the next `*IDN?` cancelled the `CAL:STR?` answer.
+    - **`*CLS` goes right before each `CAL:STR?`.** Two `*IDN?` 30 ms apart (the Start and the tick) leave a stray
+      character in the meter's input, and the next command is dropped as `-101 "Invalid character"`. Reproduced on
+      21-479: without `*CLS` the first `CAL:STR?` got no reply; with it, it was answered at once. The device tick sends
+      the two in place of its next `*IDN?`, so nothing crosses them.
   - **The app** matches the serial to `MeasurementDevices.SerialNumber` and preselects the MABA id, as for the Hydras
     (MBA-1129). No app or database change was needed.
   - **Bench, 21-479, 2026-12-31:** discovery read `CAL:STR? "MY41052233"`. `GetDevices` listed
