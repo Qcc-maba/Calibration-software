@@ -186,6 +186,25 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void NoCoefficientsOnFile_IsAnAnswer_AFailedReadIsNot()
+        {
+            var repository = new CalibrationRepository();
+            Assert.IsFalse(repository.IsKnownToHaveNoCoefficients(Prt), "never asked");
+
+            repository.SetNoCoefficientsOnFile(Prt);
+            Assert.IsTrue(repository.IsKnownToHaveNoCoefficients(Prt));
+            var certificates = new ChannelCertificates(new HydraCalculations(repository), "test", null);
+            Assert.AreEqual(ChannelCertificates.CoefficientsState.NoneOnFile, certificates.EnsureCoefficients(Prt));
+            Assert.IsNull(Agilent34401aBL.HoldWhileLoading(certificates, Prt), "answered: ConvertPrt reports NoCoefficients");
+
+            repository.ForgetNoCoefficientsOnFile(Prt);   // what an association of the PRT does
+            Assert.IsFalse(repository.IsKnownToHaveNoCoefficients(Prt));
+
+            repository.SetSensorCoefficients(Prt, Coefficients21_214);
+            Assert.AreEqual(ChannelCertificates.CoefficientsState.Loaded, certificates.EnsureCoefficients(Prt));
+        }
+
+        [TestMethod]
         public void ADroppedMeter_LeavesTheLiveFamilies()
         {
             Assert.IsTrue(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new string[0]));

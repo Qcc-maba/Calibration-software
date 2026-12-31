@@ -81,7 +81,7 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             settings.Agilent.ChannelMastersChanged += sensors =>
             {
                 if (Agilent34401aReadings.RequiresTemperatureConversion(settings.Agilent.Sensor))
-                    _certificates.OnAssociated(sensors);
+                    _certificates.OnAssociated(sensors, needCoefficients: true);
             };
         }
 

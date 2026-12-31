@@ -42,13 +42,6 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         /// </summary>
         private readonly Dictionary<string, Outcome> _alerted = new Dictionary<string, Outcome>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>
-        /// MBA-1127 (review of #186): sensors whose ITS-90 coefficients the database answered about since their last
-        /// association or init. The repository cannot tell "none on file" from a failed coefficients read, so a load
-        /// counts as answered only when the certificate query in the same load answered (loaded, or none on file).
-        /// </summary>
-        private readonly HashSet<string> _coefficientsAnswered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
         /// <summary>Why the BL held a channel back.</summary>
         public enum HoldReason
         {
@@ -165,7 +158,6 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 _retryUtc.Clear();
                 _reported.Clear();
-                _coefficientsAnswered.Clear();
                 // _alerted is kept: a re-init alone does not change what the operator was told
             }
             lock (_loadLock)
@@ -176,24 +168,21 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 foreach (var sensor in certificates)
                 {
-                    if (Answered(sensor)) _coefficientsAnswered.Add(sensor);
-                    // MBA-1127: a PRT has coefficients and often no certificate; either one loaded clears its alert
-                    if (_hc.HasCorrectionValues(sensor) || _hc.HasSensorCoefficients(sensor)) ForgetAlerted(sensor);
+                    if (_hc.HasCorrectionValues(sensor)) ForgetAlerted(sensor);
+                    // MBA-1127: a PRT often has no certificate; its coefficients arriving clear only the alerts about them
+                    else if (_hc.HasSensorCoefficients(sensor)) ForgetCoefficientAlerts(sensor);
                 }
             }
-        }
-
-        /// <summary>Whether a load of <paramref name="sensor"/> reached the database: its certificate query answered.</summary>
-        private bool Answered(string sensor)
-        {
-            return _hc.HasCorrectionValues(sensor) || _hc.IsKnownToHaveNoCorrections(sensor) || _hc.HasSensorCoefficients(sensor);
         }
 
         /// <summary>Where a PT-100's ITS-90 coefficients stand, for <see cref="EnsureCoefficients"/>.</summary>
         public enum CoefficientsState
         {
             Loaded,
-            /// <summary>The database answered: none on file. Asked again at the next association or init.</summary>
+            /// <summary>
+            /// The database answered: none on file (a read that succeeded - a failed one is retried, see
+            /// CalibrationRepository.IsKnownToHaveNoCoefficients). Asked again at the next association or init.
+            /// </summary>
             NoneOnFile,
             /// <summary>Being fetched in the background, or waiting to be retried after a failed read.</summary>
             Pending,
@@ -209,15 +198,15 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             if (string.IsNullOrWhiteSpace(sensor)) return CoefficientsState.NoneOnFile;
             if (_hc.HasSensorCoefficients(sensor)) return CoefficientsState.Loaded;
+            if (_hc.IsKnownToHaveNoCoefficients(sensor)) return CoefficientsState.NoneOnFile;
 
             lock (_lock)
             {
-                if (_coefficientsAnswered.Contains(sensor)) return CoefficientsState.NoneOnFile;
                 if (_loading.Contains(sensor)) return CoefficientsState.Pending;
                 if (_retryUtc.TryGetValue(sensor, out var retryAt) && DateTime.UtcNow < retryAt) return CoefficientsState.Pending;
                 _loading.Add(sensor);
             }
-            System.Threading.Tasks.Task.Run(() => Load(sensor));
+            System.Threading.Tasks.Task.Run(() => Load(sensor, coefficients: true));
             return CoefficientsState.Pending;
         }
 
@@ -237,37 +226,58 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 if (_retryUtc.TryGetValue(sensor, out var retryAt) && DateTime.UtcNow < retryAt) return false;
                 _loading.Add(sensor);
             }
-            System.Threading.Tasks.Task.Run(() => Load(sensor));
+            System.Threading.Tasks.Task.Run(() => Load(sensor, coefficients: false));
             return false;
         }
 
-        /// <summary>
-        /// The app associated sensors: each one missing its certificate or its ITS-90 coefficients is asked about
-        /// afresh and fetched now, in the background. MBA-1127 (review of #186): a PRT with a certificate cached and
-        /// no coefficients is fetched too - coefficients saved after the alert are picked up by the next Confirm, as
-        /// the alert promises, since a Confirm with the same setup does not re-init the BL.
-        /// </summary>
+        /// <summary>The app associated sensors: each is asked about afresh and fetched now, in the background.</summary>
         public void OnAssociated(ChannelMasterMap sensors)
+        {
+            OnAssociated(sensors, needCoefficients: false);
+        }
+
+        /// <summary>
+        /// The app associated sensors: each one missing what the caller converts with is asked about afresh and
+        /// fetched now, in the background. <paramref name="needCoefficients"/> (MBA-1127, review of #186): the caller
+        /// converts with ITS-90 coefficients (the 34401A in PRT mode), so a sensor with a certificate cached and no
+        /// coefficients is fetched too - coefficients saved after the alert are picked up by the next Confirm, as the
+        /// alert promises. Without it, a sensor whose certificate is cached is left alone, as before: a thermocouple
+        /// never has coefficients and must not be reloaded at every Confirm.
+        /// </summary>
+        public void OnAssociated(ChannelMasterMap sensors, bool needCoefficients)
         {
             foreach (var sensor in (sensors ?? ChannelMasterMap.Empty).AllMasters())
             {
                 if (string.IsNullOrWhiteSpace(sensor)) continue;
                 var hasCertificate = _hc.HasCorrectionValues(sensor);
-                if (hasCertificate && _hc.HasSensorCoefficients(sensor)) continue;
+                var hasCoefficients = _hc.HasSensorCoefficients(sensor);
+                if (hasCertificate && (!needCoefficients || hasCoefficients)) continue;
                 if (!hasCertificate) _hc.ForgetNoCorrectionsOnFile(sensor);
+                if (needCoefficients && !hasCoefficients) _hc.ForgetNoCoefficientsOnFile(sensor);
                 lock (_lock)
                 {
                     _retryUtc.Remove(sensor);
-                    _coefficientsAnswered.Remove(sensor);
                     ForgetReported(sensor);
                     ForgetAlerted(sensor);
+                }
+                if (!needCoefficients)
+                {
+                    Ensure(sensor);
+                    continue;
+                }
+                lock (_lock)
+                {
                     if (!_loading.Add(sensor)) continue;   // a load already running answers this association too
                 }
-                System.Threading.Tasks.Task.Run(() => Load(sensor));
+                System.Threading.Tasks.Task.Run(() => Load(sensor, coefficients: true));
             }
         }
 
-        private void Load(string sensor)
+        /// <param name="coefficients">
+        /// MBA-1127: the caller converts with the sensor's ITS-90 coefficients, so the load has answered only when
+        /// the coefficients read did (loaded, or none on file); a failed read is retried. Otherwise the certificate decides.
+        /// </param>
+        private void Load(string sensor, bool coefficients)
         {
             try
             {
@@ -284,19 +294,19 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 var loaded = _hc.HasCorrectionValues(sensor);
                 var none = !loaded && _hc.IsKnownToHaveNoCorrections(sensor);
-                var coefficients = _hc.HasSensorCoefficients(sensor);
+                var hasCoefficients = _hc.HasSensorCoefficients(sensor);
+                var answered = coefficients
+                    ? hasCoefficients || _hc.IsKnownToHaveNoCoefficients(sensor)
+                    : loaded || none;
                 lock (_lock)
                 {
                     _loading.Remove(sensor);
-                    if (loaded || none || coefficients)
-                    {
-                        _retryUtc.Remove(sensor);
-                        _coefficientsAnswered.Add(sensor);
-                    }
+                    if (answered) _retryUtc.Remove(sensor);
                     else _retryUtc[sensor] = DateTime.UtcNow + RetryInterval;
                     ForgetReported(sensor);
-                    // MBA-1127: a PRT whose coefficients arrived drops its stale alert even without a certificate
-                    if (loaded || coefficients) ForgetAlerted(sensor);
+                    if (loaded) ForgetAlerted(sensor);
+                    // MBA-1127: a PRT often has no certificate; its coefficients arriving clear only the alerts about them
+                    else if (coefficients && hasCoefficients) ForgetCoefficientAlerts(sensor);
                 }
                 Libs.Trace.Tracer.Info(loaded
                     ? "[{0} Correction] Sensor '{1}': correction certificate loaded"
@@ -317,6 +327,19 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
         {
             var prefix = sensor + "|";
             foreach (var key in _alerted.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList())
+                _alerted.Remove(key);
+        }
+
+        /// <summary>
+        /// MBA-1127 (review of #186): forgets only the alerts the coefficients answer - "none on file" and a failed
+        /// read - so a ConversionFailed already told is not raised again by a reload.
+        /// </summary>
+        private void ForgetCoefficientAlerts(string sensor)
+        {
+            var prefix = sensor + "|";
+            foreach (var key in _alerted.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                                                     && (kv.Value == Outcome.NoCoefficients || kv.Value == Outcome.ReadFailed))
+                                        .Select(kv => kv.Key).ToList())
                 _alerted.Remove(key);
         }
 

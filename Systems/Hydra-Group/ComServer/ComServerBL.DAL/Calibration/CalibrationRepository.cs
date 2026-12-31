@@ -43,6 +43,12 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         /// <summary>MBA-1007: sensors whose last load answered "no certificate on file", as opposed to failing.</summary>
         private readonly ConcurrentDictionary<string, bool> _noCorrectionsOnFile = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// MBA-1127 (review of #186): sensors whose last ITS-90 coefficients read succeeded and found none on file.
+        /// A failed read (exception, no reader) is not that answer and leaves the sensor out, so it is asked again.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, bool> _noCoefficientsOnFile = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
         private static readonly object _correctionLogLock = new object();
 
         #endregion
@@ -176,6 +182,8 @@ namespace ComServerBL.Hydra2.DAL.Calibration
 
                 if (dbResults == null)
                 {
+                    // MBA-1127: no reader is a failed read, not "none on file"
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);
                     return null;
                 }
 
@@ -183,9 +191,11 @@ namespace ComServerBL.Hydra2.DAL.Calibration
                 {
                     if (!dbResults.Read())
                     {
+                        _noCoefficientsOnFile[mabaID] = true;   // MBA-1127: the database answered - none on file
                         return null;
                     }
 
+                    _noCoefficientsOnFile.TryRemove(mabaID, out _);
                     return new SensorCoefficients(
                         Convert.ToDouble(dbResults["RTP"]),
                         Convert.ToDouble(dbResults["A4"]),
@@ -203,6 +213,7 @@ namespace ComServerBL.Hydra2.DAL.Calibration
             }
             catch (Exception e)
             {
+                _noCoefficientsOnFile.TryRemove(mabaID, out _);   // MBA-1127: a failed read, asked again
                 AppendCorrectionLog(DateTime.Now.ToString("HH:mm:ss") + $" GetSensorCoefficientsAsync ERROR for '{mabaID}': {e.Message}" + Environment.NewLine);
                 Trace.WriteLine($"CalibrationRepository.GetSensorCoefficientsAsync error for '{mabaID}': {e.Message}");
                 return null;
@@ -375,6 +386,28 @@ namespace ComServerBL.Hydra2.DAL.Calibration
         public void ForgetNoCorrectionsOnFile(string mabaID)
         {
             if (!string.IsNullOrEmpty(mabaID)) _noCorrectionsOnFile.TryRemove(mabaID, out _);
+        }
+
+        /// <summary>
+        /// MBA-1127 (review of #186): whether the last coefficients read of <paramref name="mabaID"/> succeeded and
+        /// found none. False when never asked or when the read failed - both are worth asking again.
+        /// </summary>
+        public bool IsKnownToHaveNoCoefficients(string mabaID)
+        {
+            return !string.IsNullOrEmpty(mabaID) && _noCoefficientsOnFile.ContainsKey(mabaID);
+        }
+
+        /// <summary>MBA-1127: forgets a "no coefficients on file" answer - for a PRT associated anew.</summary>
+        public void ForgetNoCoefficientsOnFile(string mabaID)
+        {
+            if (!string.IsNullOrEmpty(mabaID)) _noCoefficientsOnFile.TryRemove(mabaID, out _);
+        }
+
+        /// <summary>Records "no coefficients on file" for <paramref name="mabaID"/> without the database.</summary>
+        public void SetNoCoefficientsOnFile(string mabaID)
+        {
+            _coefficientsDic.TryRemove(mabaID, out _);
+            _noCoefficientsOnFile[mabaID] = true;
         }
 
         /// <summary>Records "no certificate on file" for <paramref name="mabaID"/> without the database.</summary>
