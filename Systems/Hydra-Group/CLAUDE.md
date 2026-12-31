@@ -169,9 +169,13 @@ all 21 readings were corrected with 21-449: 22.1 became 22.0701 instead of 22.23
   association's sensor, because that is the label it reaches the app under.
 - **`Masters` keeps two other jobs:** it routes a logger's messages to a family, and it compensates for an
   app that sends no association at all. Do not put an operator's sensor into it.
-- **Only families listed in `HardwareBL_Settings.ChannelMasterFamilies` (Hydra2) record a sensor.** The others,
-  `Agilent34401aBL` among them, still compensate with `Masters[0]`. Recording a sensor for them would only make
-  the log name a sensor that no reading is corrected with.
+- **Only families listed in `HardwareBL_Settings.ChannelMasterFamilies` (Hydra2, Daq9600, Agilent) record a
+  sensor.** The 34401A (`Agilent`, MBA-1127) converts its PRT reading with the associated sensor's ITS-90
+  coefficients through `ChannelCertificates`, like the DAQ-9600. The others still compensate with `Masters[0]`;
+  recording a sensor for them would only make the log name a sensor that no reading is corrected with.
+- **A PT-100's coefficients are not its certificate (MBA-1127).** A PRT often has coefficients and no correction
+  certificate. Use `ChannelCertificates.EnsureCoefficients` before converting: until the database has answered,
+  the reading is held as `CoefficientsLoading` (no alert), never as "no coefficients on file".
 - **The map is per family, not per connection like the labels.** A reading is compensated once, in the BL,
   before it is broadcast to every client. So the last client to configure the logger decides, as it already
   does for the channel list. MBA-1129: once two units of a family are configured by serial on one station,

@@ -156,5 +156,65 @@ namespace Maba.VCT.Core.Tests
         }
 
         #endregion
+
+        #region review of #186
+
+        [TestMethod]
+        public void CoefficientsStillLoading_AreNotSettled()
+        {
+            // a PRT associated mid-run: no alert until the database has answered about its coefficients
+            Assert.AreEqual(ChannelCertificates.Outcome.Loading,
+                ChannelCertificates.Settle(ChannelCertificates.HoldReason.CoefficientsLoading, noneOnFile: false, readFailed: false));
+            // its certificate being "none on file" says nothing about its coefficients
+            Assert.AreEqual(ChannelCertificates.Outcome.Loading,
+                ChannelCertificates.Settle(ChannelCertificates.HoldReason.CoefficientsLoading, noneOnFile: true, readFailed: false));
+            Assert.AreEqual(ChannelCertificates.Outcome.ReadFailed,
+                ChannelCertificates.Settle(ChannelCertificates.HoldReason.CoefficientsLoading, noneOnFile: false, readFailed: true));
+            // once answered, none on file is still alerted at once
+            Assert.AreEqual(ChannelCertificates.Outcome.NoCoefficients,
+                ChannelCertificates.Settle(ChannelCertificates.HoldReason.NoCoefficients, noneOnFile: false, readFailed: false));
+        }
+
+        [TestMethod]
+        public void LoadedCoefficients_AreNotHeldWhileLoading()
+        {
+            var certificates = new ChannelCertificates(WithCoefficients(Prt, Coefficients21_214), "test", null);
+
+            Assert.AreEqual(ChannelCertificates.CoefficientsState.Loaded, certificates.EnsureCoefficients(Prt));
+            Assert.IsNull(Agilent34401aBL.HoldWhileLoading(certificates, Prt));
+            Assert.IsNull(Agilent34401aBL.HoldWhileLoading(certificates, null), "no PRT is ConvertPrt's NoSensor, not a load");
+        }
+
+        [TestMethod]
+        public void ADroppedMeter_LeavesTheLiveFamilies()
+        {
+            Assert.IsTrue(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new string[0]));
+            Assert.IsTrue(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new[] { "Hydra2", null }));
+            Assert.IsFalse(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new[] { "agilent" }),
+                "another connected 34401A still drives the family");
+            Assert.IsFalse(ServerCore.DropsLiveFamily("Hydra2", new string[0]), "families that keep units follow their units");
+            Assert.IsFalse(ServerCore.DropsLiveFamily("Daq9600", new string[0]));
+            Assert.IsFalse(ServerCore.DropsLiveFamily(null, new string[0]));
+        }
+
+        [TestMethod]
+        public void AHydraSetup_IsAppliedOnceTheMeterHasDropped()
+        {
+            var s = HardwareBL_Settings.Read();
+            HardwareBL_Settings.RegisterActiveFamily("Hydra2");
+            HardwareBL_Settings.RegisterActiveFamily(Agilent34401aBL.SETTINGS_FAMILY);
+
+            // a logger outside every Masters list, with no serial: two live families, so no honest choice
+            Assert.IsNull(s.ApplyWebSocketConfig("21-999", "1", "2", "1,2,3"));
+            Assert.IsTrue(HardwareBL_Settings.IsWebSocketConfigHeld("21-999"));
+
+            // the 34401A's link drops (ServerCore.MainEventsBus_DeviceConnectionForUnits)
+            Assert.IsTrue(ServerCore.DropsLiveFamily(Agilent34401aBL.SETTINGS_FAMILY, new[] { "Hydra2" }));
+            HardwareBL_Settings.UnregisterActiveFamily(Agilent34401aBL.SETTINGS_FAMILY);
+
+            StringAssert.Contains(s.ApplyWebSocketConfig("21-999", "1", "2", "1,2,3"), "Hydra2");
+        }
+
+        #endregion
     }
 }

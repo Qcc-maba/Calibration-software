@@ -32,6 +32,12 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
 
         private const string LogTag = "34401A";
 
+        /// <summary>
+        /// MBA-1127 (review of #186): the family this BL drives, so a Confirm re-inits the meter (ServerCore marks the
+        /// devices of the family it routed to) and a dropped link takes the family off the live list.
+        /// </summary>
+        public override string SettingsFamily => SETTINGS_FAMILY;
+
         public CommonBL.SingleState StateMachine_InitSystem { get; private set; }
         public CommonBL.SingleState StateMachine_Logs { get; private set; }
         #endregion
@@ -70,7 +76,13 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             _workRange = new MasterWorkRangeMonitor(HC);
             settings = parent.DeviceSettings;
             _certificates = new ChannelCertificates(HC, LogTag, (type, message, channel) => HW_Device?.RaiseAlert(type, message, channel));
-            settings.Agilent.ChannelMastersChanged += _certificates.OnAssociated;
+            // Review of #186: only a PRT reading is converted; in DC-volts or thermocouple mode an association changes
+            // nothing, and fetching its certificate would be a query for nothing.
+            settings.Agilent.ChannelMastersChanged += sensors =>
+            {
+                if (Agilent34401aReadings.RequiresTemperatureConversion(settings.Agilent.Sensor))
+                    _certificates.OnAssociated(sensors);
+            };
         }
 
         #endregion
@@ -93,7 +105,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                 Libs.Trace.Tracer.Info("[WS->HW] Configurations for loggers {0} were held before any device was identified; " +
                                        "cannot tell which is this one, so none was applied. Using the current settings until the next Confirm.", ambiguous);
 
-            _certificates.LoadForInit(settings.Agilent.Masters, settings.Agilent.ChannelMasters);
+            // Review of #186: the init waits for these queries, so only when a reading will be converted (PRT mode)
+            if (Agilent34401aReadings.RequiresTemperatureConversion(settings.Agilent.Sensor))
+                _certificates.LoadForInit(settings.Agilent.Masters, settings.Agilent.ChannelMasters);
             _workRange.Reset();
 
             if (this.StateMachine_InitSystem == null)
@@ -217,7 +231,8 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
                             var prt = ChannelCertificates.SensorFor(Channel, settings.Agilent.ChannelMasters, settings.Agilent.Masters);
                             // No sensor, or no usable coefficients (MBA-831): no temperature, so nothing is sent
                             // rather than a number the app would plot. The finally still queues the next READ?.
-                            var holdBack = ConvertPrt(HC, raw, prt, out var celsius);
+                            var celsius = double.NaN;
+                            var holdBack = HoldWhileLoading(_certificates, prt) ?? ConvertPrt(HC, raw, prt, out celsius);
                             if (holdBack.HasValue)
                             {
                                 _certificates.ReportHeldBack(new Dictionary<int, ChannelCertificates.HeldBack>
@@ -242,6 +257,19 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.Device
             {
                 RequestNextReading();
             }
+        }
+
+        /// <summary>
+        /// MBA-1127 (review of #186): the reading waits, unalerted, while <paramref name="prt"/>'s coefficients are
+        /// being fetched or retried - an association made mid-run must not be told "no coefficients on file" before
+        /// the database answered. Null when they are loaded or the database answered (ConvertPrt then decides).
+        /// </summary>
+        internal static ChannelCertificates.HoldReason? HoldWhileLoading(ChannelCertificates certificates, string prt)
+        {
+            if (string.IsNullOrWhiteSpace(prt)) return null;
+            return certificates.EnsureCoefficients(prt) == ChannelCertificates.CoefficientsState.Pending
+                ? ChannelCertificates.HoldReason.CoefficientsLoading
+                : (ChannelCertificates.HoldReason?)null;
         }
 
         /// <summary>
