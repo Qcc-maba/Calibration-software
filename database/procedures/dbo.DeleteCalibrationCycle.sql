@@ -78,6 +78,16 @@ BEGIN
       AND CalibrationCycleStartDate = @CalibrationCycleStartDate
       AND IsDeleted = 0;
 
+    -- Soft delete its graph remarks (MBA-1148), for the same reason as the remarks
+    IF OBJECT_ID('dbo.CalibrationCycleGraphRemarks', 'U') IS NOT NULL
+        UPDATE [dbo].[CalibrationCycleGraphRemarks]
+        SET IsDeleted = 1,
+            UpdatedDate = SYSUTCDATETIME(),
+            UpdateUserID = @LoggedInUserId
+        WHERE OrderDetailsItemId = @OrderDetailsItemId
+          AND CalibrationCycleStartDate = @CalibrationCycleStartDate
+          AND IsDeleted = 0;
+
     COMMIT TRANSACTION;
 END
 GO
