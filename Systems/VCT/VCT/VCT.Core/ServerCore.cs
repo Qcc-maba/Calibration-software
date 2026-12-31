@@ -2279,7 +2279,7 @@ namespace Maba.VCT.Core
                 var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, probeable))
                 {
-                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification);
+                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification, serial.UnitReply);
                     if (serial.SerialPortName != null) answered.Add(serial.SerialPortName);
                     discovered.Add(new ComLayer.Tunnel
                     {

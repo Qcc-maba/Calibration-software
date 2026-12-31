@@ -1616,19 +1616,37 @@ namespace Maba.VCT.Core.Device
         /// "HEWLETT-PACKARD,34401A,0,10-5-2". The vendor may also read "Agilent" (accepted, never seen on a
         /// unit). Both halves are required: the generic "HEWLETT" branch below gives every other HP
         /// instrument (34970A, 3458A, ...) the SN "HEWLETT-PACKARD", which no BL core claims, so an unknown
-        /// HP instrument is no longer driven with multimeter commands.
+        /// HP instrument is no longer driven with multimeter commands. The rule lives in ComLayer, because
+        /// port discovery needs it too (MBA-1149).
         /// </summary>
         internal static bool IsHp34401a(string identificationReply)
         {
-            if (string.IsNullOrEmpty(identificationReply))
-                return false;
+            return ComLayer.TransportDiscovery.IsHp34401aReply(identificationReply);
+        }
 
-            if (identificationReply.IndexOf("HEWLETT", StringComparison.OrdinalIgnoreCase) < 0 &&
-                identificationReply.IndexOf("AGILENT", StringComparison.OrdinalIgnoreCase) < 0)
-                return false;
+        /*  MBA-1149: a 34401A's *IDN? always says serial 0; its unit serial is in the calibration message. After its
+            *IDN? reply the host asks CAL:STR? once and takes the SN from that reply ("34401A_MY41052233", or the
+            model-only "34401A"). The device tick keeps sending *IDN? while the SN is unset, so an *IDN? reply can come
+            between the two; when CAL:STR? got no answer by the Hp34401aIdnRepliesBeforeModelOnly-th further *IDN?
+            reply (about 2 s apart), the meter is taken as model-only, as before. */
+        private bool _calibrationMessageAsked;
+        private int _idnRepliesSinceCalibrationMessageAsked;
+        internal const int Hp34401aIdnRepliesBeforeModelOnly = 3;
 
-            var normalized = identificationReply.Replace(" ", "").Replace("-", "").Replace("_", "");
-            return normalized.IndexOf("34401A", StringComparison.OrdinalIgnoreCase) >= 0;
+        /// <summary>MBA-1149: the SN for a 34401A *IDN? reply - null while its CAL:STR? answer is still awaited.</summary>
+        private string Hp34401aSnOnIdentification()
+        {
+            if (!_calibrationMessageAsked)
+            {
+                _calibrationMessageAsked = true;
+                SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
+                return null;
+            }
+            if (++_idnRepliesSinceCalibrationMessageAsked < Hp34401aIdnRepliesBeforeModelOnly)
+                return null;
+            Libs.Trace.Tracer.Info("[34401A] No reply to {0} - identified by model only.",
+                ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
+            return DeviceUnitSn.Hp34401aModel;
         }
 
         /// <summary>
@@ -1701,6 +1719,13 @@ namespace Maba.VCT.Core.Device
                 {
                     SN = "Optidew";
                 }
+                else if (_calibrationMessageAsked && res.TrimStart().StartsWith("\"", StringComparison.Ordinal))
+                {
+                    // MBA-1149: the 34401A's answer to CAL:STR? - a quoted string, which no *IDN? reply is. Ahead of
+                    // the model branches, so a serial that happens to hold a model token is not read as one.
+                    SN = DeviceUnitSn.Hp34401aSn(res);
+                    Libs.Trace.Tracer.Info("[34401A] Calibration message {0} - SN {1}.", res.Trim(), SN);
+                }
                 else if (res.IndexOf("5522A", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     // Fluke 5522A calibrator. Verified live 2026-09-03: *IDN? answers
@@ -1742,8 +1767,8 @@ namespace Maba.VCT.Core.Device
                 {
                     // MBA-1127: the multimeter is claimed by its model (Agilent34401aBLCore token "34401A"),
                     // so any other HP instrument falls to the branch below and is claimed by nothing.
-                    // Must stay above "HEWLETT". One SN for every 34401A (one unit per station, MBA-1127 gap 3).
-                    SN = "34401A";
+                    // Must stay above "HEWLETT". MBA-1149: the SN waits for its CAL:STR? answer (the unit serial).
+                    SN = Hp34401aSnOnIdentification();
                 }
                 else if (res.Contains("HEWLETT"))
                 {

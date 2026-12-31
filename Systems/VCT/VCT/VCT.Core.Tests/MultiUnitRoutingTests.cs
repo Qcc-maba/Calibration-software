@@ -231,8 +231,39 @@ namespace Maba.VCT.Core.Tests
             Assert.AreEqual("FLUKE,2625A_0021337", ServerCore.SnFromIdentification("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0"));
             Assert.AreEqual("FLUKE,2625A", ServerCore.SnFromIdentification("FLUKE,2625A,0,M5.5.1"));
             Assert.AreEqual("DAQ-9600_GEY150853", ServerCore.SnFromIdentification("GWInstek,DAQ-9600,GEY150853,M1.07_S1.02"));
-            Assert.AreEqual("HEWLETT-PACKARD,34401A", ServerCore.SnFromIdentification("HEWLETT-PACKARD,34401A,0,11-5-2"));
+            Assert.AreEqual("34401A", ServerCore.SnFromIdentification("HEWLETT-PACKARD,34401A,0,11-5-2"));
             Assert.IsNull(ServerCore.SnFromIdentification(" "));
+        }
+
+        [TestMethod]
+        public void SnFromIdentification_34401aTakesItsSerialFromTheCalibrationMessage()
+        {
+            // MBA-1149: port discovery also reads CAL:STR? from a 34401A, so the dialog sees the unit before identification
+            const string idn = "HEWLETT-PACKARD,34401A,0,11-5-2";
+            Assert.AreEqual("34401A_MY41052233", ServerCore.SnFromIdentification(idn, "\"MY41052233\""));
+            Assert.AreEqual("34401A", ServerCore.SnFromIdentification(idn, "\" 9 JUN 2004 23.9C\""), "a lab's note");
+            Assert.AreEqual("34401A", ServerCore.SnFromIdentification(idn, null), "no reply");
+            // another instrument ignores a unit reply
+            Assert.AreEqual("FLUKE,2625A_0021337", ServerCore.SnFromIdentification("FLUKE,2625A,0021337,M5.5.1", "\"MY41052233\""));
+        }
+
+        [TestMethod]
+        public void GetDevices_ListsAnUnidentified34401aWithItsCalibrationMessageSerial()
+        {
+            _server.ListPresentSerialPorts = () => new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "COM4" };
+            _server.RememberDiscoveredIdentity("COM4", "HEWLETT-PACKARD,34401A,0,11-5-2", "\"MY41052233\"");
+
+            var unit = _server.DescribeDevices().Single(d => (string)d["link"] == "COM4");
+
+            Assert.AreEqual("34401A_MY41052233", (string)unit["sn"]);
+            Assert.AreEqual("34401A", (string)unit["model"]);
+            Assert.AreEqual("MY41052233", (string)unit["serial"]);
+            Assert.AreEqual("Agilent", (string)unit["family"]);
+            Assert.IsFalse((bool)unit["identified"]);
+
+            // a later probe that read no serial (message rewritten as a note) is model-only again
+            _server.RememberDiscoveredIdentity("COM4", "HEWLETT-PACKARD,34401A,0,11-5-2", null);
+            Assert.AreEqual("34401A", (string)_server.DescribeDevices().Single(d => (string)d["link"] == "COM4")["sn"]);
         }
 
         #endregion

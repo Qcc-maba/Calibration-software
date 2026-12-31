@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -293,10 +294,66 @@ namespace Maba.VCT.Core.Tests
         public void HandlePacket_Hp34401a_GetsItsOwnSn()
         {
             // MBA-1127: the verified reply of 21-479. Claimed by Agilent34401aBLCore's model token "34401A".
-            byte[] bytes = ASCIIEncoding.ASCII.GetBytes("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
-            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
+            // MBA-1149: the SN waits for the CAL:STR? answer; a lab's note there keeps it model-only.
+            Receive("HEWLETT-PACKARD,34401A,0,10-5-2\r\n");
+            Assert.IsNull(_host.SN, "waits for CAL:STR?");
+            Assert.AreEqual("CAL:STR?", _comLayer.LastSentString);
 
+            Receive("\" 9 JUN 2004 23.9C\"\r\n");
             Assert.AreEqual("34401A", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_SerialInTheCalibrationMessageIsPartOfTheSn()
+        {
+            // MBA-1149: 21-479 with its manufacturer serial written into CAL:STR
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Receive("\"MY41052233\"\r\n");
+
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.AreEqual(1, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "asked once");
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_AnIdnReplyBetweenStillWaitsForTheMessage()
+        {
+            // the device tick re-sends *IDN? every 2 s while the SN is unset; a reply to it can come before CAL:STR?'s
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.IsNull(_host.SN);
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.AreEqual(1, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "not asked again");
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_NoAnswerToTheMessageIsModelOnly()
+        {
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            for (int i = 1; i < HardwareDeviceHost.Hp34401aIdnRepliesBeforeModelOnly; i++)
+            {
+                Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+                Assert.IsNull(_host.SN, "reply " + i);
+            }
+
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            Assert.AreEqual("34401A", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_QuotedReplyWithoutTheQuestion_IsNotAnSn()
+        {
+            // only a host that asked CAL:STR? reads a quoted reply as the 34401A's message
+            Receive("\"MY41052233\"\r\n");
+            Assert.IsNull(_host.SN);
+        }
+
+        private void Receive(string text)
+        {
+            _comLayer.IsConnected = true; // the host sends CAL:STR? only over a live link
+            byte[] bytes = ASCIIEncoding.ASCII.GetBytes(text);
+            _comLayer.SimulateDataReceived(bytes, 0, bytes.Length);
         }
 
         [TestMethod]

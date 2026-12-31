@@ -895,7 +895,8 @@ namespace Maba.VCT.Core
             {
                 if (identifiedLinks.Contains(found.Key)) continue;
                 if (present != null && !present.Contains(found.Key)) continue;
-                var sn = SnFromIdentification(found.Value);
+                _discoveredUnitReplies.TryGetValue(found.Key, out var unitReply);
+                var sn = SnFromIdentification(found.Value, unitReply);
                 devices.Add(new JObject
                 {
                     ["sn"] = sn,
@@ -920,13 +921,26 @@ namespace Maba.VCT.Core
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _discoveredIdentities =
             new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>MBA-1129: keeps the reply port discovery read on <paramref name="port"/>, for GetDevices.</summary>
-        internal void RememberDiscoveredIdentity(string port, string identification)
+        /// <summary>
+        /// MBA-1149: the reply port discovery read to the unit query (a 34401A's <c>CAL:STR?</c>) on each serial port, by
+        /// port name; only for ports whose instrument has one (<see cref="ComLayer.TransportDiscovery.UnitQueryFor"/>).
+        /// </summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _discoveredUnitReplies =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// MBA-1129: keeps the reply port discovery read on <paramref name="port"/>, for GetDevices - with, for a 34401A,
+        /// its reply to <c>CAL:STR?</c> (MBA-1149), so the dialog sees the unit's serial before it is identified.
+        /// </summary>
+        internal void RememberDiscoveredIdentity(string port, string identification, string unitReply = null)
         {
             if (string.IsNullOrWhiteSpace(port) || string.IsNullOrWhiteSpace(identification)) return;
-            _discoveredIdentities[port.Trim()] = identification.Trim();
+            var key = port.Trim();
+            _discoveredIdentities[key] = identification.Trim();
+            if (string.IsNullOrWhiteSpace(unitReply)) _discoveredUnitReplies.TryRemove(key, out _);
+            else _discoveredUnitReplies[key] = unitReply.Trim();
             // review of #181: a setup for this unit's serial waits for it instead of going to another logger's unit
-            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(SnFromIdentification(identification));
+            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(SnFromIdentification(identification, unitReply));
         }
 
         /// <summary>
@@ -936,20 +950,24 @@ namespace Maba.VCT.Core
         internal void ForgetDiscoveredIdentity(string port)
         {
             if (string.IsNullOrWhiteSpace(port)) return;
+            _discoveredUnitReplies.TryRemove(port.Trim(), out var unitReply);
             if (_discoveredIdentities.TryRemove(port.Trim(), out var reply))
-                HardwareBL_Settings.ForgetUnitSeenBeforeIdentification(SnFromIdentification(reply));
+                HardwareBL_Settings.ForgetUnitSeenBeforeIdentification(SnFromIdentification(reply, unitReply));
         }
 
         /// <summary>
-        /// MBA-1129: the SN identification would give a discovery reply - "FLUKE,2625A_0021337", "DAQ-9600_GEY150853" -
-        /// for the families that carry a unit serial; otherwise the reply's first two fields (vendor and model), or null.
+        /// MBA-1129: the SN identification would give a discovery reply - "FLUKE,2625A_0021337", "DAQ-9600_GEY150853",
+        /// "34401A_MY41052233" (from <paramref name="unitReply"/>, its <c>CAL:STR?</c> reply, MBA-1149) - for the families
+        /// that carry a unit serial; otherwise the reply's first two fields (vendor and model), or null.
         /// </summary>
-        internal static string SnFromIdentification(string reply)
+        internal static string SnFromIdentification(string reply, string unitReply = null)
         {
             if (string.IsNullOrWhiteSpace(reply)) return null;
             var text = reply.Trim();
             if (text.IndexOf("DAQ-9600", StringComparison.OrdinalIgnoreCase) >= 0)
                 return HardwareDeviceHost.Daq9600Sn(text);
+            if (HardwareDeviceHost.IsHp34401a(text))
+                return DeviceUnitSn.Hp34401aSn(unitReply);
             var fluke = text.IndexOf("FLUKE", StringComparison.Ordinal);
             if (fluke >= 0)
                 return DeviceUnitSn.FlukeSn(text.Substring(fluke));

@@ -56,6 +56,22 @@ namespace Maba.VCT.Core.Tests
 
         #endregion
 
+        #region the unit query (MBA-1149)
+
+        [TestMethod]
+        public void UnitQueryFor_Only34401aAsksItsCalibrationMessage()
+        {
+            Assert.AreEqual("CAL:STR?", TransportDiscovery.UnitQueryFor("HEWLETT-PACKARD,34401A,0,11-5-2"));
+            Assert.AreEqual("CAL:STR?", TransportDiscovery.UnitQueryFor("Agilent Technologies,34401A,0,11-5-2"));
+
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("HEWLETT-PACKARD,53181A,0,3703"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("FLUKE,2625A,0,M5.5.1 A6.00 D1.0"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor("ACME,34401A,0,1"));
+            Assert.IsNull(TransportDiscovery.UnitQueryFor(null));
+        }
+
+        #endregion
+
         #region telling an identity from line noise
 
         [TestMethod]
