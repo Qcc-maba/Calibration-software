@@ -419,6 +419,27 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
+        public void HandlePacket_Hp34401a_TheLastQuotedStringIsTheAnswer()
+        {
+            // review of #190, round 5: a late first answer cut by the second ask's *CLS is glued in front of the second
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("\"MY4\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+        }
+
+        [TestMethod]
+        public void HandlePacket_Hp34401a_ACutAnswerAloneIsIgnored()
+        {
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            _host.HoldIdentificationQuery();
+            Receive("\"MY4\r\n");
+            Assert.IsNull(_host.SN, "one quote only: not an answer, the retry decides");
+            Receive("\"\"\r\n");
+            Assert.AreEqual("34401A", _host.SN, "an empty message is a complete answer: model-only");
+        }
+
+        [TestMethod]
         public void HandlePacket_Hp34401a_NoOtherBranchNamesItWhileTheAnswerIsAwaited()
         {
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");

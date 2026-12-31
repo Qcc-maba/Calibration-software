@@ -1805,11 +1805,16 @@ namespace Maba.VCT.Core.Device
                         The answer is a quoted string, which no *IDN? reply is; it is taken from the first quote anywhere on
                         the line (review of #190, round 4): the parser splits on CRLF only, so the part of an *IDN? reply
                         cut off when *CLS arrived is glued in front of it ("HEWLETT-PACKARD,34401A,0,1\"MY41052233\"").
-                        Any other line - a late or cut *IDN? reply - is ignored. */
-                    var quote = res.IndexOf('"');
-                    if (CalibrationMessageAsked && quote >= 0)
+                        Any other line - a late or cut *IDN? reply - is ignored.
+                        Review of #190, round 5: the LAST complete quoted string is the answer. A first answer that came
+                        late and was cut by the second ask's *CLS sits in front of it ("\"MY4\"MY41052233\""); from the
+                        first quote that whole line read as no serial, and the good answer was lost. A line with a single
+                        quote (a cut answer alone) is ignored too: the retry or the timeout decides. */
+                    var end = res.LastIndexOf('"');
+                    var start = end > 0 ? res.LastIndexOf('"', end - 1) : -1;
+                    if (CalibrationMessageAsked && start >= 0)
                     {
-                        var answer = res.Substring(quote);
+                        var answer = res.Substring(start, end - start + 1);
                         lock (_calibrationMessageLock)
                         {
                             if (SN == null) SN = DeviceUnitSn.Hp34401aSn(answer); // unless the timeout took it model-only
