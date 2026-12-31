@@ -15,7 +15,8 @@ GO
     database/_rollback/STAGE.dbo.DeleteCalibrationCycle.before-MBA-848.sql). The only change is the
     remarks step; MBA-983 added the markers step (deploy dbo.CalibrationCycleMarkers first) and
     put the four steps in one transaction with XACT_ABORT ON, so a failing step leaves the cycle
-    and everything on it as it was instead of half deleted.
+    and everything on it as it was instead of half deleted. MBA-502 added the special calculations
+    step (deploy dbo.CalibrationCycleSpecialCalculations first).
 
     Why the remarks must go too: dbo.AddCalibrationCycle does not insert when a row already exists at
     the same (OrderDetailsItemId, CalibrationCycleStartDate) - it revives the deleted one. Remarks
@@ -71,6 +72,15 @@ BEGIN
 
     -- Soft delete its markers (MBA-983), for the same reason as the remarks
     UPDATE [dbo].[CalibrationCycleMarkers]
+    SET IsDeleted = 1,
+        UpdatedDate = SYSUTCDATETIME(),
+        UpdateUserID = @LoggedInUserId
+    WHERE OrderDetailsItemId = @OrderDetailsItemId
+      AND CalibrationCycleStartDate = @CalibrationCycleStartDate
+      AND IsDeleted = 0;
+
+    -- Soft delete its special calculations (MBA-502), for the same reason; their channel rows go with them
+    UPDATE [dbo].[CalibrationCycleSpecialCalculations]
     SET IsDeleted = 1,
         UpdatedDate = SYSUTCDATETIME(),
         UpdateUserID = @LoggedInUserId

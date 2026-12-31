@@ -10,8 +10,8 @@
     back, so deleted rows are returned too.
 
     LastChangedUtc is the latest Created/Updated date of the cycle's row and of the rows that hang
-    on it by (OrderDetailsItemId, CalibrationCycleStartDate): its markers, its remarks and its
-    measurement points, live or soft-deleted (a save soft-deletes the set it replaces, which stamps
+    on it by (OrderDetailsItemId, CalibrationCycleStartDate): its markers, its special calculations
+    (MBA-502), its remarks and its measurement points, live or soft-deleted (a save soft-deletes the set it replaces, which stamps
     UpdatedDate, and inserts the new one). Measurement points name it CreateDate.
 
     MBA-1020: every writer stamps these columns in UTC (SYSUTCDATETIME), and the existing rows were
@@ -51,6 +51,11 @@ BEGIN
               CROSS APPLY (VALUES (m.CreatedDate), (m.UpdatedDate)) AS x (Changed)
               WHERE m.OrderDetailsItemId = c.OrderDetailsItemId
                 AND m.CalibrationCycleStartDate = c.CalibrationCycleStartDate)),
+            ((SELECT MAX(x.Changed)
+              FROM dbo.CalibrationCycleSpecialCalculations AS s
+              CROSS APPLY (VALUES (s.CreatedDate), (s.UpdatedDate)) AS x (Changed)
+              WHERE s.OrderDetailsItemId = c.OrderDetailsItemId
+                AND s.CalibrationCycleStartDate = c.CalibrationCycleStartDate)),
             ((SELECT MAX(x.Changed)
               FROM dbo.CalibrationRemarks AS r
               CROSS APPLY (VALUES (r.CreatedDate), (r.UpdatedDate)) AS x (Changed)
