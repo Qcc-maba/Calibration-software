@@ -15,22 +15,28 @@
 
 .EXAMPLE
     .\Write-UnitSerial.ps1 -Port COM4 -Serial MY41052233            # read only
-    .\Write-UnitSerial.ps1 -Port COM4 -Serial MY41052233 -Write     # write
+    .\Write-UnitSerial.ps1 -Port COM4 -Serial MY41052233 -Write -SecurityCode <code>     # write
 #>
 param(
     [Parameter(Mandatory)] [string]$Port,
     [Parameter(Mandatory)] [ValidatePattern('^(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{5,20}$')] [string]$Serial,
-    [string]$SecurityCode = 'HP034401',   # factory default; change if the lab set another
+    # The meter's calibration security code - the factory default is in the HP 34401A user guide unless the lab
+    # changed it. Never commit or document it (root CLAUDE.md, Secrets). Needed only with -Write.
+    [string]$SecurityCode,
     [switch]$Write
 )
+if ($Write -and -not $SecurityCode) { throw 'With -Write, pass -SecurityCode (see the user guide; not kept in the repo).' }
 $ErrorActionPreference = 'Stop'
 
 $sp = New-Object System.IO.Ports.SerialPort $Port, 9600, 'None', 8, 'One'
 $sp.NewLine = "`r`n"; $sp.DtrEnable = $true; $sp.RtsEnable = $true; $sp.ReadTimeout = 3000; $sp.WriteTimeout = 3000
 
 function Query([string]$q) {
+    # a reply that arrived after an earlier timeout must not be read as this query's answer
+    Start-Sleep -Milliseconds 100
+    $sp.DiscardInBuffer()
     $sp.WriteLine($q)
-    try { return $sp.ReadLine().Trim() } catch { return '<no reply>' }
+    try { return $sp.ReadLine().Trim() } catch { throw "No reply to '$q' - stopping, so later replies are not mismatched." }
 }
 function Send([string]$c) {
     $sp.WriteLine($c)
@@ -40,7 +46,7 @@ function Errors {
     $all = @()
     for ($i = 0; $i -lt 10; $i++) {
         $e = Query 'SYST:ERR?'
-        if ($e -like '+0,*' -or $e -eq '<no reply>') { break }
+        if ($e -like '+0,*') { break }
         $all += $e
     }
     return $all
@@ -61,20 +67,21 @@ try {
     if ($before['CAL:STR?'] -eq "`"$Serial`"") { "Already written - nothing to do."; return }
     if (-not $Write) { "Read only. With -Write it would set CAL:STR `"$Serial`"."; return }
 
+    $remote = $true
     Send 'SYST:REM'                                   # writes are refused in local over RS-232 (error 550)
-    Send "CAL:SEC:STAT OFF,$SecurityCode"
-    if ((Query 'CAL:SEC:STAT?') -ne '0') {
-        $err = Errors; Send 'SYST:LOC'
-        throw "Not unsecured - wrong security code? $($err -join '; ') Nothing was written."
-    }
+    $unsecureSent = $false
     try {
+        Send "CAL:SEC:STAT OFF,$SecurityCode"
+        $unsecureSent = $true
+        if ((Query 'CAL:SEC:STAT?') -ne '0') {
+            throw "Not unsecured - wrong security code? $((Errors) -join '; ') Nothing was written."
+        }
         Send "CAL:STR `"$Serial`""
     } finally {
-        Send "CAL:SEC:STAT ON,$SecurityCode"           # always secure again, even if the write failed
+        if ($unsecureSent) { Send "CAL:SEC:STAT ON,$SecurityCode" }   # always secure again, whatever failed
     }
     $after = [ordered]@{ 'CAL:STR?' = (Query 'CAL:STR?'); 'CAL:SEC:STAT?' = (Query 'CAL:SEC:STAT?'); 'CAL:COUN?' = (Query 'CAL:COUN?') }
     $err = Errors
-    Send 'SYST:LOC'
 
     ''
     'After:'
@@ -86,5 +93,6 @@ try {
     if ($err) { "Errors: $($err -join '; ')"; $ok = $false }
     if ($ok) { "OK: $Serial written; the meter is secured." }
 } finally {
+    if ($remote -and $sp.IsOpen) { try { Send 'SYST:LOC' } catch { } }   # front panel back to the operator
     if ($sp.IsOpen) { $sp.Close() }
 }

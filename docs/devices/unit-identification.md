@@ -120,8 +120,9 @@ Confidence tags:
   - **How to write it:** [`temperature/Agilent-34401A/Write-UnitSerial.ps1`](temperature/Agilent-34401A/Write-UnitSerial.ps1),
     one unit at a time, with no ComServer holding the port. Without `-Write` it only reads. With `-Write` it sends
     `SYST:REM` (writes are refused in local over RS-232), `CAL:SEC:STAT OFF,<code>`, `CAL:STR "<serial>"`,
-    `CAL:SEC:STAT ON,<code>` and `SYST:LOC`. It then reads everything back. The security code is the factory
-    default `HP034401` (it worked on 21-479).
+    `CAL:SEC:STAT ON,<code>` and `SYST:LOC`. It then reads everything back. The security code is passed as
+    `-SecurityCode`, and is never kept in the repo or the docs. On our units it is the factory default from the HP user
+    guide.
   - **How the station reads it:**
     - At identification, after a 34401A's `*IDN?`, the host asks `CAL:STR?` once.
     - A reply that is one token of 5 to 20 letters and digits, with at least one digit, is the serial. The SN
@@ -200,7 +201,7 @@ Confidence tags:
 | Device | Command | Limits |
 |---|---|---|
 | Fluke 2625A | `SERIAL` | 7 digits, **write-once** |
-| Agilent 34401A | `CAL:STR` | 40 characters; needs unsecuring (`CAL:SEC:STAT OFF,HP034401`); a calibration lab may overwrite it. **In use (MBA-1149)** |
+| Agilent 34401A | `CAL:STR` | 40 characters; needs unsecuring (`CAL:SEC:STAT OFF,<code>`); a calibration lab may overwrite it. **In use (MBA-1149)** |
 | Fluke 5522A | `*PUD` | 64 characters; rear CAL switch must be on ENABLE; survives recalibration |
 | Wavetek 9100 | `*PUD` | 63 bytes; needs calibration mode (switch + password) |
 | GW DAQ-9600 | `SYST:SLOT:LABel` | 10 characters per slot; persistence unverified |
@@ -249,7 +250,7 @@ Confidence tags:
     - Done 2026-12-29: written on 21-337 (M5.5.1) and 21-357, and `*IDN?` reports both.
   - ~~Whether `CAL:STR` can be written on the 34401A without unsecuring it.~~
     - Answered 2026-12-29: it can't; the meter is secured.
-    - 2026-12-31 (MBA-1149): unsecured with the factory code `HP034401` and written on 21-479. The other five units
+    - 2026-12-31 (MBA-1149): unsecured with the factory default code and written on 21-479. The other five units
       are still to be written (table in the 34401A section).
   - Optidew registers 2–3 on 21-711.
   - The `GET STATUS` reply on the TTI-22.

@@ -936,11 +936,23 @@ namespace Maba.VCT.Core
         {
             if (string.IsNullOrWhiteSpace(port) || string.IsNullOrWhiteSpace(identification)) return;
             var key = port.Trim();
+            var newSn = SnFromIdentification(identification, unitReply);
+
+            // review of #190: the SN now also depends on the unit reply, which can differ from one pass to the next -
+            // forget the SN noted for the port's previous reply, or a setup would wait for a serial no longer seen
+            if (_discoveredIdentities.TryGetValue(key, out var previousIdentity))
+            {
+                _discoveredUnitReplies.TryGetValue(key, out var previousUnitReply);
+                var previousSn = SnFromIdentification(previousIdentity, previousUnitReply);
+                if (previousSn != null && !string.Equals(previousSn, newSn, StringComparison.Ordinal))
+                    HardwareBL_Settings.ForgetUnitSeenBeforeIdentification(previousSn);
+            }
+
             _discoveredIdentities[key] = identification.Trim();
             if (string.IsNullOrWhiteSpace(unitReply)) _discoveredUnitReplies.TryRemove(key, out _);
             else _discoveredUnitReplies[key] = unitReply.Trim();
             // review of #181: a setup for this unit's serial waits for it instead of going to another logger's unit
-            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(SnFromIdentification(identification, unitReply));
+            HardwareBL_Settings.NoteUnitSeenBeforeIdentification(newSn);
         }
 
         /// <summary>

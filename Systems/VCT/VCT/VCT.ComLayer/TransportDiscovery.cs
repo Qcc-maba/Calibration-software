@@ -444,6 +444,13 @@ namespace Maba.VCT.ComLayer
             return IsHp34401aReply(identificationReply) ? Hp34401aCalibrationMessageQuery : null;
         }
 
+        /// <summary>
+        /// MBA-1149 (review of #190): how long port discovery waits for the whole unit-query reply, up to its line end.
+        /// The IDN probe's per-speed wait (300 ms) is too short to rely on: the 34401A answered in 27 ms on the bench,
+        /// but takes about 0.5 s when busy, and a reply cut short has no closing quote and reads as "no serial".
+        /// </summary>
+        internal const int UnitQueryReplyTimeoutMs = 1500;
+
         /// <summary>MBA-1149: asks <see cref="UnitQueryFor"/> on the open probe link; its reply, or null for none.</summary>
         private static string AskUnitQuery(SerialPort sp, string identification, int timeoutMs)
         {
@@ -454,12 +461,24 @@ namespace Maba.VCT.ComLayer
             {
                 sp.DiscardInBuffer();
                 sp.Write(query + "\r\n");
-                System.Threading.Thread.Sleep(timeoutMs);
-                if (sp.BytesToRead <= 0)
-                    return null;
-                var buffer = new byte[sp.BytesToRead];
-                sp.Read(buffer, 0, buffer.Length);
-                var reply = Encoding.ASCII.GetString(buffer).Trim();
+
+                // read until the reply's line end, or the deadline - never just what one fixed wait happened to catch
+                var text = new StringBuilder();
+                var deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(timeoutMs, UnitQueryReplyTimeoutMs));
+                while (DateTime.UtcNow < deadline && text.ToString().IndexOf('\n') < 0)
+                {
+                    if (sp.BytesToRead > 0)
+                    {
+                        var buffer = new byte[sp.BytesToRead];
+                        var read = sp.Read(buffer, 0, buffer.Length);
+                        text.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                    }
+                    else
+                    {
+                        System.Threading.Thread.Sleep(20);
+                    }
+                }
+                var reply = text.ToString().Trim();
                 return reply.Length == 0 ? null : reply;
             }
             catch (Exception)

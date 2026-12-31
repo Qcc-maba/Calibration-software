@@ -22,11 +22,12 @@
 - **כתיבה (פעם אחת לכל יחידה, על ה-bench):** [Write-UnitSerial.ps1](Write-UnitSerial.ps1). הסקריפט שולח:
   ```
   SYST:REM                       # כתיבה ב-RS-232 נדחית במצב local (שגיאה 550)
-  CAL:SEC:STAT OFF,HP034401      # קוד האבטחה של היצרן; עבד על 21-479
+  CAL:SEC:STAT OFF,<code>        # קוד האבטחה; ברירת המחדל של היצרן במדריך למשתמש
   CAL:STR "MY41052233"
-  CAL:SEC:STAT ON,HP034401
+  CAL:SEC:STAT ON,<code>
   SYST:LOC
   ```
+  הקוד מועבר לסקריפט ב-`-SecurityCode`. לא שומרים אותו במאגר ולא במסמכים.
   ואז קורא בחזרה: `CAL:STR?`, `CAL:SEC:STAT?` = `1`, ו-`CAL:COUN?` (על 21-479: ‏76 לפני ואחרי - כתיבת ההודעה לא מעלה את מונה הכיולים).
 - **bench 2026-12-31, 21-479:** `*IDN?` → `CAL:STR?` → `"MY41052233"` תוך 30ms, ואז `#34401A_MY41052233 Connected`.
 

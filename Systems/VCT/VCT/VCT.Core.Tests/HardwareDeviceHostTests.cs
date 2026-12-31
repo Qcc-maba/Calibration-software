@@ -340,13 +340,34 @@ namespace Maba.VCT.Core.Tests
             Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? while CAL:STR? is awaited");
             Assert.IsNull(_host.SN);
 
+            // review of #190: one lost answer is asked again before the meter is taken as model-only
             now = now.AddSeconds(0.2);
-            Assert.IsTrue(_host.HoldIdentificationQuery(), "overdue: identified now, promoted on the next tick");
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "overdue: asked again");
+            Assert.IsNull(_host.SN);
+            Assert.AreEqual(2, _comLayer.SentStrings.Count(s => s == "CAL:STR?"));
+
+            now = now.AddSeconds(3.1);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "second one overdue: identified now, promoted on the next tick");
             Assert.AreEqual("34401A", _host.SN);
+            Assert.AreEqual(2, _comLayer.SentStrings.Count(s => s == "CAL:STR?"), "no third ask");
             Assert.IsFalse(_host.HoldIdentificationQuery());
 
             Receive("\"MY41052233\"\r\n");
             Assert.AreEqual("34401A", _host.SN, "a late answer does not change an SN already given");
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_AnswerToTheSecondAskStillGivesTheSerial()
+        {
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            now = now.AddSeconds(3.1);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "asked again");
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A_MY41052233", _host.SN);
+            Assert.IsFalse(_host.HoldIdentificationQuery());
         }
 
         [TestMethod]

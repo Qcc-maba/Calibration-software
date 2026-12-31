@@ -1632,10 +1632,14 @@ namespace Maba.VCT.Core.Device
             a query about 0.5 s later over RS-232 - a new command before the answer is read cancels it (bench,
             2026-12-31: eight *IDN? in 3 s got one reply, and the next *IDN? cancelled the CAL:STR? answer). So while
             the answer is awaited the tick sends nothing (HoldIdentificationQuery); with no answer within
-            Hp34401aCalibrationMessageTimeout the meter is identified by its model only, as before. */
+            Hp34401aCalibrationMessageTimeout the query is sent again, up to Hp34401aCalibrationMessageAttempts in all
+            (review of #190: one lost answer must not leave a unit model-only for its whole link, and the same meter
+            must not come back under another SN after a replug); only then is it identified by its model only. */
         private readonly object _calibrationMessageLock = new object();
         private DateTime? _calibrationMessageAskedUtc;
+        private int _calibrationMessageAttempts;
         internal static readonly TimeSpan Hp34401aCalibrationMessageTimeout = TimeSpan.FromSeconds(3);
+        internal const int Hp34401aCalibrationMessageAttempts = 2;
 
         /// <summary>Clock for the CAL:STR? timeout; replaceable in tests.</summary>
         internal Func<DateTime> UtcNow = () => DateTime.UtcNow;
@@ -1653,25 +1657,44 @@ namespace Maba.VCT.Core.Device
                 if (_calibrationMessageAskedUtc.HasValue)
                     return;
                 _calibrationMessageAskedUtc = UtcNow();
+                _calibrationMessageAttempts = 1;
             }
             SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
         }
 
         /// <summary>
         /// MBA-1149: true while the device tick must not send this pending device its identification query: a
-        /// 34401A's CAL:STR? answer is awaited, and another *IDN? would cancel it. When the answer is overdue the meter
-        /// is identified by model only ("34401A") here, and the next tick promotes it.
+        /// 34401A's CAL:STR? answer is awaited, and another *IDN? would cancel it. When the answer is overdue the query is
+        /// sent again (up to <see cref="Hp34401aCalibrationMessageAttempts"/> in all); after the last one the meter is
+        /// identified by model only ("34401A") here, and the next tick promotes it.
         /// </summary>
         public bool HoldIdentificationQuery()
         {
+            var askAgain = false;
             lock (_calibrationMessageLock)
             {
                 if (SN != null || !_calibrationMessageAskedUtc.HasValue)
                     return false;
                 if (UtcNow() - _calibrationMessageAskedUtc.Value < Hp34401aCalibrationMessageTimeout)
                     return true;
-                SN = DeviceUnitSn.Hp34401aModel;
-                IdentificationDate = DateTime.Now;
+                if (_calibrationMessageAttempts < Hp34401aCalibrationMessageAttempts)
+                {
+                    _calibrationMessageAttempts++;
+                    _calibrationMessageAskedUtc = UtcNow();
+                    askAgain = true;
+                }
+                else
+                {
+                    SN = DeviceUnitSn.Hp34401aModel;
+                    IdentificationDate = DateTime.Now;
+                }
+            }
+            if (askAgain)
+            {
+                Libs.Trace.Tracer.Info("[34401A] No reply to {0} yet - asking again.",
+                    ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
+                SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
+                return true;
             }
             Libs.Trace.Tracer.Info("[34401A] No reply to {0} - identified by model only.",
                 ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
