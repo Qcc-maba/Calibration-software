@@ -319,6 +319,8 @@ namespace Maba.VCT.Core
         /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
         internal int RequestStopScanning(string loggerId, string loggerSerial)
         {
+            // MBA-1129: a Start noted before the logger was identified no longer stands
+            Device.StartsBeforeIdentification.Forget(loggerId, loggerSerial);
             var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
             if (family == null)
             {
@@ -356,18 +358,40 @@ namespace Maba.VCT.Core
         internal int RequestResumeScanning(string loggerId, string loggerSerial)
         {
             var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
-            if (family == null) return 0;
 
             var resumed = 0;
-            DeviceHost_Slim.MyReadLock(list =>
+            var isOwnUnitReached = false;
+            if (family != null)
             {
-                foreach (var dev in list.Values)
+                DeviceHost_Slim.MyReadLock(list =>
                 {
-                    if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
-                    if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
-                        resumed++;
-                }
-            });
+                    foreach (var dev in list.Values)
+                    {
+                        if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
+                        // review of #184: its unit by serial or binding - a device that may be another logger's
+                        // does not stand in for it
+                        if (unitSn != null
+                            || string.Equals(LoggerUnitBindings.LoggerIdOfDevice(dev.SN), loggerId?.Trim(), StringComparison.OrdinalIgnoreCase))
+                            isOwnUnitReached = true;
+                        // review of #184: a device whose first init has not asked the session yet keeps the Start for it
+                        if (dev.NoteStartBeforeJournalCheck())
+                            Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': SN={1} has not asked the session yet; the Start counts at that check", loggerId, dev.SN);
+                        if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
+                            resumed++;
+                    }
+                });
+            }
+
+            /*  MBA-1129 (bench, 2026-12-30): no device certainly this logger's took the Start - on a station that waits for
+                the first Start before it identifies, the first Confirm's Start always comes before its unit. Noted, so the
+                unit's first init does not keep it stopped for a session that ended with it stopped. */
+            if (!isOwnUnitReached && !string.IsNullOrWhiteSpace(loggerId))
+            {
+                // round 3: a logger dialled from the database list is never the unit of a serial-less device
+                var isNetworkLogger = NetworkLoggers?.Loggers?.Any(l => string.Equals(l.MabaId, loggerId.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial, family, isNetworkLogger);
+                Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device certainly its yet; noted for when it is identified", loggerId);
+            }
 
             if (resumed > 0)
                 Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}' ({1}): {2} stopped device(s) set up again at the next tick", loggerId, family, resumed);
@@ -1586,6 +1610,8 @@ namespace Maba.VCT.Core
         public void Stop()
         {
             _stopping = true; // MBA-1096: the links closed from here on are journaled as closed by the stop
+            // MBA-1129 (review of #184): a Start noted in this run is never acted on by a later one
+            Device.StartsBeforeIdentification.Clear();
 
             lock (_hardwareIdentificationLock)
             {

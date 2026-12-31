@@ -401,6 +401,18 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   discovery read (model and serial from that reply, `idn`), and network loggers dialled from the database
   (`loggerId` = the MABA id of their `DB 31-83` tunnel). On a station with configured tunnels
   identification waits for the first Start, and the dialog must still see the unit at the first Confirm.
+- **A Start before identification** (bench, 2026-12-30). That first Confirm's Start reaches no device, so it
+  resumed nothing, and the unit's first init then kept it stopped when the open session ended with it stopped
+  (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no device certainly the logger's (by
+  serial or binding) is now noted (`StartsBeforeIdentification`, with the logger's serial and family); a unit's
+  first init takes the note that matches it - by serial, by the MABA id the session has for it, or, for a unit
+  with no serial, the only note of its family (or of no known family, as after a restart) that could be its
+  logger - whatever the session says, and when
+  the session says stopped it scans and journals `ScanStarted`. A Start that reaches a host before its first
+  init decided is kept on that host (`NoteStartBeforeJournalCheck`; the hold-stopped decision is taken under
+  the same lock). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
+  `ServerCore.Stop` clears them (review of #184). A network logger's Start (database list), and any Start that
+  carries a serial (decision 2026-12-31), is never taken by a unit without a serial, and a Stop that lands while the check decides wins: both go through the same lock.
 
 ## VCT runtime: discovery, the device tick, and identification
 
