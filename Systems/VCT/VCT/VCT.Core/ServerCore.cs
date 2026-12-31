@@ -97,6 +97,7 @@ namespace Maba.VCT.Core
             this.MainEventsBus = new Events.EventsBus();
             this.MainEventsBus.DeviceOnIncomingEvent += MainEventsBus_DeviceOnIncomingEvent;
             this.MainEventsBus.DeviceConnnection += MainEventsBus_DeviceConnectionForAlerts;
+            this.MainEventsBus.DeviceConnnection += MainEventsBus_DeviceConnectionForUnits;
             this.MainEventsBus.DeviceAlert += MainEventsBus_DeviceAlert;
             this.MainEventsBus.LiveHardwareReconfigured += MainEventsBus_LiveHardwareReconfigured;
             CurrentServerSettings = new Settings.VCTSettings();
@@ -128,11 +129,18 @@ namespace Maba.VCT.Core
         {
             if (e == null || string.IsNullOrWhiteSpace(e.FamilyKey)) return;
 
+            // MBA-1129: a change to one unit's own setup re-inits that unit only; a change to the family block,
+            // every unit of the family that still runs it.
+            var settings = HardwareBL_Settings.Read();
             DeviceHost_Slim.MyReadLock(list =>
             {
                 foreach (var dev in list.Values)
                 {
-                    if (string.Equals(dev.BL?.SettingsFamily, e.FamilyKey, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(dev.BL?.SettingsFamily, e.FamilyKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    var runsTheChangedSetup = e.UnitSn != null
+                        ? string.Equals(dev.SN, e.UnitSn, StringComparison.OrdinalIgnoreCase)
+                        : !settings.HasUnitConfig(e.FamilyKey, dev.SN);
+                    if (runsTheChangedSetup)
                         dev.MarkPendingReconfigure(e.Reason);
                 }
             });
@@ -154,6 +162,23 @@ namespace Maba.VCT.Core
                 BroadcastAlertToWebSockets(hw, "ChannelDisconnected",
                     string.Format("Logger {0} disconnected - no data received", Events.DeviceAlertEventArgs.LoggerNameToken));
             }
+        }
+
+        /// <summary>
+        /// Review of #181: an unplugged logger is not a unit a setup can go to. A unit whose link drops stops being
+        /// live (its own setup kept) and its port's discovery reply is forgotten; it is live again when its link is back.
+        /// </summary>
+        private void MainEventsBus_DeviceConnectionForUnits(object o, Events.DeviceConnectionEventArgs e)
+        {
+            if (!(e?.Device is Device.HardwareDeviceHost hw) || string.IsNullOrEmpty(hw.SN)) return;
+            var family = hw.BL?.SettingsFamily;
+            if (hw.IsConnected)
+            {
+                HardwareBL_Settings.ReactivateUnit(family, hw.SN);
+                return;
+            }
+            HardwareBL_Settings.UnregisterActiveUnit(family, hw.SN);
+            ForgetDiscoveredIdentity(DescribeLink(hw.InternalComLayer));
         }
 
         private void MainEventsBus_DeviceOnIncomingEvent(object o, Events.DeviceEventArgs e)
@@ -199,14 +224,14 @@ namespace Maba.VCT.Core
                 {
                     // MBA-967: the logger window's "stop scan". It used to close every hardware link,
                     // which nothing sent and which undid itself at the next 30 s rediscovery (MBA-974).
-                    RequestStopScanning(statusMsg.DeviceID);
+                    RequestStopScanning(statusMsg.DeviceID, statusMsg.LoggerSerial);
                 }
                 else if (string.Equals(statusMsg.Value, "Start", StringComparison.OrdinalIgnoreCase))
                 {
                     Libs.Trace.Tracer.Info("[ServerCore] Received Start from WebSocket — enabling Hydra hardware identification (*IDN? / pending scan).");
                     EnableHardwareIdentification();
                     // MBA-967: a Confirm after a stop scans again, even with the configuration unchanged.
-                    RequestResumeScanning(statusMsg.DeviceID);
+                    RequestResumeScanning(statusMsg.DeviceID, statusMsg.LoggerSerial);
                     // Do not wait for the next timer tick: send identification / run pending-device logic immediately.
                     TriggerImmediatePendingDevicePollAfterWsStart();
                 }
@@ -230,6 +255,56 @@ namespace Maba.VCT.Core
         }
 
         /// <summary>
+        /// MBA-1129: the family a Status message is for, and its one unit when the logger's serial (from the message,
+        /// else from the logger's binding) is a live unit's. Otherwise the family as before (<see cref="ResolveStatusFamily"/>).
+        /// </summary>
+        private string ResolveStatusTarget(string loggerId, string loggerSerial, out string unitSn)
+        {
+            unitSn = null;
+            if (!string.IsNullOrWhiteSpace(loggerId) && DeviceUnitSn.NormalizeSerial(loggerSerial) != null)
+                LoggerUnitBindings.Bind(loggerId, loggerSerial);
+
+            var serial = string.IsNullOrWhiteSpace(loggerId) ? null : LoggerUnitBindings.SerialOf(loggerId);
+            // review of #181 (round 2): an unplugged unit too - a Stop for it must not reach another unit of the family
+            if (serial != null && HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out var family, out var sn, out _))
+            {
+                unitSn = sn;
+                return family;
+            }
+            return ResolveStatusFamily(loggerId);
+        }
+
+        /// <summary>
+        /// MBA-1129: whether a Status message for <paramref name="loggerId"/> reaches <paramref name="dev"/>: its unit
+        /// only, when one was found; else every device of the family except a unit bound to another logger.
+        /// </summary>
+        private static bool IsStatusTarget(Device.HardwareDeviceHost dev, string family, string unitSn, string loggerId)
+        {
+            if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) return false;
+            if (unitSn != null) return string.Equals(dev.SN, unitSn, StringComparison.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(loggerId)) return true;
+            var boundTo = LoggerUnitBindings.LoggerIdOfDevice(dev.SN);
+            if (boundTo != null) return string.Equals(boundTo, loggerId.Trim(), StringComparison.OrdinalIgnoreCase);
+            return CouldBeLoggerOf(loggerId, dev);
+        }
+
+        /// <summary>
+        /// MBA-1129: whether logger <paramref name="loggerId"/> may be the one <paramref name="device"/> is, judged by the
+        /// serial the logger is bound to. Not when that serial is another known unit's (live or unplugged); not when the
+        /// device reports a serial of its own that differs - another device (decision 2026-12-30, Jira 39466). A device
+        /// that reports no serial cannot be told apart and stays a candidate, as does a logger bound to no serial.
+        /// </summary>
+        internal static bool CouldBeLoggerOf(string loggerId, Device.HardwareDeviceHost device)
+        {
+            var serial = LoggerUnitBindings.SerialOf(loggerId);
+            if (serial == null) return true;
+            var ownSerial = DeviceUnitSn.SerialOf(device?.SN);
+            if (ownSerial != null) return DeviceUnitSn.SameSerial(serial, ownSerial);
+            return !HardwareBL_Settings.TryFindKnownUnitBySerial(serial, out _, out var sn, out _)
+                   || string.Equals(sn, device?.SN, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// MBA-967: Status:Stop. Marks the logger stopped and leaves the stop itself to the device tick
         /// (CheckDataTimeouts), like a live reconfiguration: it rewinds the BL's state machine, which
         /// the tick may be running at this moment. With no logger identified there is nothing to stop,
@@ -238,7 +313,15 @@ namespace Maba.VCT.Core
         /// <returns>How many devices were marked.</returns>
         internal int RequestStopScanning(string loggerId)
         {
-            var family = ResolveStatusFamily(loggerId);
+            return RequestStopScanning(loggerId, null);
+        }
+
+        /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
+        internal int RequestStopScanning(string loggerId, string loggerSerial)
+        {
+            // MBA-1129: a Start noted before the logger was identified no longer stands
+            Device.StartsBeforeIdentification.Forget(loggerId, loggerSerial);
+            var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
             if (family == null)
             {
                 Libs.Trace.Tracer.Info("[STOP] Stop scan for logger '{0}': no logger is identified for it; nothing to stop", loggerId);
@@ -250,7 +333,7 @@ namespace Maba.VCT.Core
             {
                 foreach (var dev in list.Values)
                 {
-                    if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
                     dev.RequestStopScanning(string.Format(CultureInfo.InvariantCulture, "stop scan for logger '{0}' from web app", loggerId));
                     marked++;
                 }
@@ -268,19 +351,47 @@ namespace Maba.VCT.Core
         /// <returns>How many stopped devices will resume.</returns>
         internal int RequestResumeScanning(string loggerId)
         {
-            var family = ResolveStatusFamily(loggerId);
-            if (family == null) return 0;
+            return RequestResumeScanning(loggerId, null);
+        }
+
+        /// <param name="loggerSerial">MBA-1129: the serial of the logger's unit, when the app sent it.</param>
+        internal int RequestResumeScanning(string loggerId, string loggerSerial)
+        {
+            var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
 
             var resumed = 0;
-            DeviceHost_Slim.MyReadLock(list =>
+            var isOwnUnitReached = false;
+            if (family != null)
             {
-                foreach (var dev in list.Values)
+                DeviceHost_Slim.MyReadLock(list =>
                 {
-                    if (dev == null || !string.Equals(dev.BL?.SettingsFamily, family, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
-                        resumed++;
-                }
-            });
+                    foreach (var dev in list.Values)
+                    {
+                        if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
+                        // review of #184: its unit by serial or binding - a device that may be another logger's
+                        // does not stand in for it
+                        if (unitSn != null
+                            || string.Equals(LoggerUnitBindings.LoggerIdOfDevice(dev.SN), loggerId?.Trim(), StringComparison.OrdinalIgnoreCase))
+                            isOwnUnitReached = true;
+                        // review of #184: a device whose first init has not asked the session yet keeps the Start for it
+                        if (dev.NoteStartBeforeJournalCheck())
+                            Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': SN={1} has not asked the session yet; the Start counts at that check", loggerId, dev.SN);
+                        if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
+                            resumed++;
+                    }
+                });
+            }
+
+            /*  MBA-1129 (bench, 2026-12-30): no device certainly this logger's took the Start - on a station that waits for
+                the first Start before it identifies, the first Confirm's Start always comes before its unit. Noted, so the
+                unit's first init does not keep it stopped for a session that ended with it stopped. */
+            if (!isOwnUnitReached && !string.IsNullOrWhiteSpace(loggerId))
+            {
+                // round 3: a logger dialled from the database list is never the unit of a serial-less device
+                var isNetworkLogger = NetworkLoggers?.Loggers?.Any(l => string.Equals(l.MabaId, loggerId.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial, family, isNetworkLogger);
+                Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device certainly its yet; noted for when it is identified", loggerId);
+            }
 
             if (resumed > 0)
                 Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}' ({1}): {2} stopped device(s) set up again at the next tick", loggerId, family, resumed);
@@ -357,13 +468,14 @@ namespace Maba.VCT.Core
                         // instrument actually measures rather than assuming temperature.
                         var defaults = new ChannelLabel(device.SN, device.SN, "LIVE",
                             HardwareBL_Settings.Read().DefaultUnitsForDeviceSN(device.SN), "2");
-                        var fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
-                            wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
-
                         // MBA-967 (review of #30): a configured client teaches the device its MABA id
                         // with every scan, so a browser that reconnects later is told about this logger
                         // by that id, not by the serial, before it has sent its setup again.
                         ResolveAndRememberLoggerId(wsHost, device);
+
+                        // MBA-1129: a unit bound to its logger by serial is labelled with that logger's own
+                        // associations - another unit's on the same channel numbers must not label it.
+                        SelectLabels(wsHost, device, out var labels, out var fallback);
 
                         // MBA-1012 PR 3: a reading already in the journal says where, on the plain broadcast
                         // too, so a browser fed from the journal can tell a replay from a reading it has.
@@ -378,7 +490,7 @@ namespace Maba.VCT.Core
                         }
 
                         // MBA-967: one line per sensor, each labelled with its own association.
-                        foreach (var line in BuildLoggerDataLines(parts, wsHost.ChannelLabels, fallback, defaults, timeStr))
+                        foreach (var line in BuildLoggerDataLines(parts, labels, fallback, defaults, timeStr))
                         {
                             var wsMessage = line + position;
                             com.SendString(wsMessage);
@@ -635,8 +747,18 @@ namespace Maba.VCT.Core
         /// </summary>
         internal static string ResolveAndRememberLoggerId(WebSocketDeviceHost wsHost, Device.HardwareDeviceHost device)
         {
-            var known = wsHost.KnownLoggerIds;
-            if (known.Count == 0) return device.LastKnownLoggerId;
+            // MBA-1129: a unit bound to its logger by serial is that logger, whatever the client names
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device.SN);
+            if (bound != null)
+            {
+                device.LastKnownLoggerId = bound;
+                return bound;
+            }
+
+            var named = wsHost.KnownLoggerIds;
+            if (named.Count == 0) return device.LastKnownLoggerId;
+            var known = UnboundLoggerIds(named, device);
+            if (known.Count == 0) return null;
 
             var loggerId = ResolveAlertLoggerId(known, device.BL?.SettingsFamily,
                 known.Count > 1 ? (Func<string, string>)(id => HardwareBL_Settings.Read().ResolveLiveFamilyKey(id)) : null);
@@ -676,6 +798,20 @@ namespace Maba.VCT.Core
             var family = device?.BL?.SettingsFamily;
             if (string.IsNullOrWhiteSpace(family)) return;
 
+            // MBA-1129: a unit bound to its logger by serial needs no client to name it
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device.SN);
+            if (bound != null)
+            {
+                if (string.Equals(bound, device.LastKnownLoggerId, StringComparison.Ordinal))
+                {
+                    device.JournalBindingBySerial();
+                    return;
+                }
+                device.LastKnownLoggerId = bound;
+                Libs.Trace.Tracer.Info("[Journal] #{0} is {1} (by serial, {2})", device.SN, bound, reason);
+                return;
+            }
+
             var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             WSDeviceHost_Slim.MyReadLock(list =>
             {
@@ -685,7 +821,7 @@ namespace Maba.VCT.Core
                     {
                         var com = wsHost.InternalComLayer;
                         if (com == null || !com.IsConnected) continue;
-                        var id = ResolveLoggerIdForFamily(wsHost.KnownLoggerIds, family,
+                        var id = ResolveLoggerIdForFamily(UnboundLoggerIds(wsHost.KnownLoggerIds, device), family,
                             loggerId => HardwareBL_Settings.Read().ResolveLiveFamilyKey(loggerId));
                         if (id != null) named.Add(id);
                     }
@@ -722,15 +858,14 @@ namespace Maba.VCT.Core
         {
             var loggerId = ResolveAndRememberLoggerId(wsHost, device);
 
-            var fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
-                wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
+            SelectLabels(wsHost, device, out var labels, out var fallback);
 
             ChannelLabel channelIds = null;
             if (!IsLoggerWideAlert(channel))
             {
                 if (string.Equals(alertType, "ChannelDisconnected", StringComparison.Ordinal))
                 {
-                    channelIds = ResolveAlertChannelIds(device.SN, wsHost.ChannelLabels, fallback, channel);
+                    channelIds = ResolveAlertChannelIds(device.SN, labels, fallback, channel);
                     wsHost.NoteChannelReportedDown(device.SN, channel, channelIds);
                 }
                 else if (string.Equals(alertType, "DataRestored", StringComparison.Ordinal))
@@ -739,7 +874,52 @@ namespace Maba.VCT.Core
                 }
             }
 
-            return BuildAlertLine(device.SN, loggerId, wsHost.ChannelLabels, fallback, alertType, message, localTime, channel, channelIds);
+            return BuildAlertLine(device.SN, loggerId, labels, fallback, alertType, message, localTime, channel, channelIds);
+        }
+
+        /// <summary>
+        /// MBA-1129: the labels for <paramref name="device"/>'s readings and alerts on one client. A unit bound to its
+        /// logger by serial gets that logger's own labels (<see cref="WebSocketDeviceHost.ChannelLabelsFor"/>); any
+        /// other device the client's labels as before.
+        /// </summary>
+        internal static void SelectLabels(WebSocketDeviceHost wsHost, Device.HardwareDeviceHost device,
+                                          out IReadOnlyDictionary<int, ChannelLabel> labels, out ChannelLabel fallback)
+        {
+            var bound = LoggerUnitBindings.LoggerIdOfDevice(device?.SN);
+            if (bound != null)
+            {
+                labels = wsHost.ChannelLabelsFor(bound);
+                fallback = wsHost.FallbackFor(bound);
+                return;
+            }
+            labels = wsHost.ChannelLabels;
+            fallback = new ChannelLabel(wsHost.AssociatedDeviceId, wsHost.AssociatedLoggerId,
+                wsHost.AssociatedBatchId, wsHost.AssociatedUnits, wsHost.AssociatedResolution);
+
+            // Review of #181 (round 3): a label of a logger that cannot be this device (bound to another unit's serial,
+            // or to a serial other than the one this device reports) does not label its readings.
+            if (!LoggerUnitBindings.Any || device == null) return;
+            if (labels.Values.Any(l => l != null && !string.IsNullOrWhiteSpace(l.LoggerId) && !CouldBeLoggerOf(l.LoggerId, device)))
+            {
+                labels = labels.Where(kv => kv.Value == null || string.IsNullOrWhiteSpace(kv.Value.LoggerId)
+                                            || CouldBeLoggerOf(kv.Value.LoggerId, device))
+                               .ToDictionary(kv => kv.Key, kv => kv.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(fallback.LoggerId) && !CouldBeLoggerOf(fallback.LoggerId, device))
+                fallback = new ChannelLabel(null, null, null, null, null);
+        }
+
+        /// <summary>
+        /// MBA-1129: the ids a client names that may be this device's logger - all of them, less any bound by serial
+        /// to another unit (one tab per logger: 21-337's tab must not name 21-357's unit).
+        /// </summary>
+        private static IReadOnlyList<string> UnboundLoggerIds(IReadOnlyList<string> known, Device.HardwareDeviceHost device)
+        {
+            if (known == null || known.Count == 0 || !LoggerUnitBindings.Any) return known;
+            // review of #181: only an id whose serial is ANOTHER known unit's (live or unplugged) - a logger bound to a serial no live unit
+            // reports (a unit with serial 0, or a database serial that differs) is still this device's candidate
+            // round 3: and not one bound to a serial other than the one this device reports (CouldBeLoggerOf)
+            return known.Where(id => CouldBeLoggerOf(id, device)).ToList();
         }
 
         /// <summary>
@@ -1428,6 +1608,8 @@ namespace Maba.VCT.Core
         public void Stop()
         {
             _stopping = true; // MBA-1096: the links closed from here on are journaled as closed by the stop
+            // MBA-1129 (review of #184): a Start noted in this run is never acted on by a later one
+            Device.StartsBeforeIdentification.Clear();
 
             lock (_hardwareIdentificationLock)
             {
@@ -2059,8 +2241,12 @@ namespace Maba.VCT.Core
                     discovered.Add(new ComLayer.Tunnel { Name = gpib.Name, GpibPrimaryAddress = gpib.GpibPrimaryAddress });
                 }
 
-                foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, ListProbeableSerialPorts()))
+                var probeable = ListProbeableSerialPorts();
+                var answered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var serial in ComLayer.TransportDiscovery.DiscoverSerial(claimedSerial, probeable))
                 {
+                    RememberDiscoveredIdentity(serial.SerialPortName, serial.Identification);
+                    if (serial.SerialPortName != null) answered.Add(serial.SerialPortName);
                     discovered.Add(new ComLayer.Tunnel
                     {
                         Name = serial.Name,
@@ -2068,6 +2254,14 @@ namespace Maba.VCT.Core
                         SerialBaudRate = serial.SerialBaudRate,
                         SerialTimeout = 100
                     });
+                }
+
+                // review of #181: a port probed this pass that did not answer no longer holds the unit it held
+                if (probeable != null)
+                {
+                    var claimedPorts = new HashSet<string>(claimedSerial ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                    foreach (var port in probeable.Where(p => !claimedPorts.Contains(p) && !answered.Contains(p)))
+                        ForgetDiscoveredIdentity(port);
                 }
 
                 Libs.Trace.Tracer.Info("[{0}] Discovery added {1} tunnel(s).", phase, discovered.Count);

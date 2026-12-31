@@ -372,7 +372,7 @@ BEGIN
     /* what the app does: insert the new cycle row, move, soft-delete the old row */
     INSERT dbo.CalibrationCycles (OrderDetailsItemId, CalibrationCycleStartDate, CalibrationCycleEndDate,
                                   CalibrationCycleStatusId, CreatedUserID, CreatedDate, IsDeleted)
-    SELECT OrderDetailsItemId, @NewCycle, CalibrationCycleEndDate, CalibrationCycleStatusId, CreatedUserID, GETDATE(), 0
+    SELECT OrderDetailsItemId, @NewCycle, CalibrationCycleEndDate, CalibrationCycleStatusId, CreatedUserID, SYSUTCDATETIME(), 0
     FROM dbo.CalibrationCycles WHERE OrderDetailsItemId = @Item AND CalibrationCycleStartDate = @Cycle;
     INSERT @M EXEC dbo.MoveCalibrationCycleRemarks @Email, @Item, @Cycle, @NewCycle;
     UPDATE dbo.CalibrationCycles SET IsDeleted = 1 WHERE OrderDetailsItemId = @Item AND CalibrationCycleStartDate = @Cycle;

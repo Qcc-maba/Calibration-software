@@ -73,7 +73,7 @@ BEGIN
         N'INSERT #Receipt (DOC, CustPack, ReceivedAt)
           SELECT q.DOC,
                  IIF(LTRIM(RTRIM(q.MBA_CUSTPACK)) = ''Y'', 1, 0),
-                 DATEADD(MINUTE, q.CURDATE, ''1988-01-01'')
+                 dbo.fnPriorityMinutesToDate(q.CURDATE)  /* MBA-1020: the day the goods arrived, not shifted */
           FROM OPENQUERY(' + @PriorityLink + N', ''
                 SELECT DOC, MBA_CUSTPACK, CURDATE
                 FROM amaba.dbo.DOCUMENTS

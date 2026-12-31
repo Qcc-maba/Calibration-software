@@ -217,9 +217,10 @@ BEGIN TRY
                AND CAST(i.AUTHNAME AS NVARCHAR(20)) COLLATE DATABASE_DEFAULT = @UserName, N'PASS', N'FAIL')
     FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT AS i WHERE i.COMPUTER_NAME = @Computer AND i.DOC = @DocA AND i.STATCODE = 'H1';
 
-    INSERT @Out SELECT TOP 1 N'2 send', N'AC: Priority minutes, next calibration +732 days', N'CDATE = EventAt, +1054080',
-           CONCAT(i.CDATE - DATEDIFF(MINUTE, '19880101', o.EventAt), N' off, +', i.NEXTCALIBDATE - i.CDATE),
-           IIF(i.CDATE = DATEDIFF(MINUTE, '19880101', o.EventAt) AND i.NEXTCALIBDATE - i.CDATE = 732 * 1440
+    /* MBA-1020: EventAt is UTC; Priority gets local minutes (dbo.fnUtcToPriorityMinutes) */
+    INSERT @Out SELECT TOP 1 N'2 send', N'AC: Priority local minutes, next calibration +732 days', N'CDATE = EventAt, +1054080',
+           CONCAT(i.CDATE - dbo.fnUtcToPriorityMinutes(o.EventAt), N' off, +', i.NEXTCALIBDATE - i.CDATE),
+           IIF(i.CDATE = dbo.fnUtcToPriorityMinutes(o.EventAt) AND i.NEXTCALIBDATE - i.CDATE = 732 * 1440
                AND i.SDATE IS NOT NULL AND CAST(i.MBANUM AS NVARCHAR(20)) COLLATE DATABASE_DEFAULT = o.MbaReportNumber, N'PASS', N'FAIL')
     FROM priority_kyul.dbo.MBA_CALIBLOAD_INIT AS i JOIN dbo.PriorityStatusOutbox AS o ON o.OutboxId = i.CALIBLOAD
     WHERE i.COMPUTER_NAME = @Computer AND i.DOC = @DocA AND i.STATCODE = 'AC';

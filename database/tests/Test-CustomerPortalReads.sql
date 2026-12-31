@@ -450,11 +450,11 @@ INSERT @Procs (ProcName, Tmp, Extra, NeedsPriority, OwnershipCheck) VALUES
 UPDATE @Procs SET Setup =
  N'IF @OwnOrder IS NOT NULL AND @ForeignOrder IS NOT NULL AND @Calibrator IS NOT NULL
        INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate)
-       VALUES (@OwnOrder,     @Calibrator, DATEADD(DAY, 2, CAST(GETDATE() AS DATE))),
-              (@ForeignOrder, @Calibrator, DATEADD(DAY, 1, CAST(GETDATE() AS DATE)));
+       VALUES (@OwnOrder,     @Calibrator, DATEADD(DAY, 2, dbo.fnIsraelToday())),
+              (@ForeignOrder, @Calibrator, DATEADD(DAY, 1, dbo.fnIsraelToday()));
    IF @InactiveOrder IS NOT NULL AND @Calibrator IS NOT NULL
        INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate)
-       VALUES (@InactiveOrder, @Calibrator, DATEADD(DAY, 3, CAST(GETDATE() AS DATE))); '
+       VALUES (@InactiveOrder, @Calibrator, DATEADD(DAY, 3, dbo.fnIsraelToday())); '
 WHERE ProcName = N'GetCustomerUpcommingCalibrationInfo';
 
 DECLARE @Callers TABLE (K INT IDENTITY, Kind NVARCHAR(20), Email NVARCHAR(100), Deactivate BIT);
@@ -949,9 +949,9 @@ BEGIN
     BEGIN
         BEGIN TRY
             TRUNCATE TABLE #Dev;
-            SET @T0 = SYSDATETIME();
+            SET @T0 = SYSUTCDATETIME();
             INSERT #Dev EXEC dbo.GetCustomerDeviceList @LoggedInUserEmail = @TimedEmail;
-            SET @Ms = DATEDIFF(MILLISECOND, @T0, SYSDATETIME());
+            SET @Ms = DATEDIFF(MILLISECOND, @T0, SYSUTCDATETIME());
             SELECT @N = COUNT(*) FROM #Dev;
         END TRY
         BEGIN CATCH

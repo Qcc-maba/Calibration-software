@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.EditUserRecord                                                                     MBA-1005
     ---------------------------------------------------------------------------------------------
@@ -136,7 +137,7 @@ BEGIN TRY
 		  ,u.[Password] = COALESCE(@Password,u.[Password])
 		  ,u.[Phone] = COALESCE(@Phone,u.[Phone])
 		  ,u.[IsActive] = COALESCE(@IsActive,u.[IsActive])
-		  ,u.[UpdatedDate] = GETDATE()
+		  ,u.[UpdatedDate] = SYSUTCDATETIME()
 		  ,u.[UpdateUserID] = @LoggedInUserId
 		  ,u.[UserAddress] = COALESCE(@UserAddress,u.[UserAddress])
 		  ,u.[LocationArea] = COALESCE(@LocationArea,u.[LocationArea])
@@ -173,7 +174,7 @@ BEGIN TRY
 	IF @CertificationAuthoritiesIdsList IS NOT NULL
 	BEGIN
 	UPDATE ctc
-	SET IsDeleted = 1,UpdateUserID = @LoggedInUserId, UpdatedDate = GETDATE()
+	SET IsDeleted = 1,UpdateUserID = @LoggedInUserId, UpdatedDate = SYSUTCDATETIME()
 	FROM [dbo].[CalibratorsToCertificationAuthoritiesAuthorities] as ctc
 	LEFT JOIN #CertificationAuthoritiesIdsList as ci ON ctc.CalibratorId = @UserId and ci.CertificationAuthorityId = ctc.CalibratorCertificationAuthorityId 
 	WHERE ctc.CalibratorId = @UserId  AND ci.CertificationAuthorityId IS NULL

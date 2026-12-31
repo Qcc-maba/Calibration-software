@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
@@ -229,7 +230,7 @@ BEGIN
         SET cc.IsActive     = CASE WHEN @DoActive = 1 AND ch.NewActive    <> ch.OldActive    THEN ch.NewActive    ELSE cc.IsActive  END,
             cc.IsPrimary    = CASE WHEN @DoFlags  = 1 AND ch.NewPrimary   <> ch.OldPrimary   THEN ch.NewPrimary   ELSE cc.IsPrimary END,
             cc.DoNotMail    = CASE WHEN @DoFlags  = 1 AND ch.NewDoNotMail <> ch.OldDoNotMail THEN ch.NewDoNotMail ELSE cc.DoNotMail END,
-            cc.UpdatedDate  = GETDATE(),
+            cc.UpdatedDate  = SYSUTCDATETIME(),
             cc.UpdateUserID = 0
         FROM dbo.CustomerContacts AS cc
         INNER JOIN #Chg AS ch

@@ -311,7 +311,8 @@ legacy       CMD:"Alert", DeviceID:"FLUKE,2625A", LoggerID:"FLUKE,2625A", BatchI
   USB replug, sensor out  Channel 14 disconnected ... → Logger 21-337 disconnected → Logger 21-337 reconnected → nothing more about 14
   ```
 - Same limit as LoggerData: labels are per socket and per channel number, so two loggers on one socket
-  with overlapping channel numbers would share a label.
+  with overlapping channel numbers would share a label - except a unit bound to its logger by serial,
+  which is labelled from its own logger's labels (MBA-1129, below).
 
 ## Several sensors on one logger: channels add up, readings carry their own sensor (MBA-967)
 
@@ -334,8 +335,84 @@ and every reading labelled as B's:
   `ServerCore.BuildLoggerDataLines` sends **one `LoggerData` line per distinct label**, same `Time`, in
   the unchanged line format; unlabelled channels go under `Associated*` (the last association) as
   before. With no labels the output is byte-identical to the old single line. Labels are keyed by
-  channel number only, per socket — with two loggers on one socket using the same channel numbers they
-  would collide (as the single association always did).
+  channel number, per socket — with two loggers on one socket using the same channel numbers they
+  would collide (as the single association always did). The host also keeps them per logger
+  (`ChannelLabelsFor` / `FallbackFor`); a unit bound by serial uses those (MBA-1129).
+
+## Two units of one model on one station (MBA-1129)
+
+Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 comment 39457.
+
+- **Identity.** A unit that reports a serial in `*IDN?` gets its own SN: `FLUKE,2625A_0021337`,
+  `DAQ-9600_GEY150853` (`DeviceUnitSn`). A 2625A reports serial 0 until `SERIAL` is written once on the
+  bench (write-once EEPROM); then it is model-only (`FLUKE,2625A`), as before. Family matching looks at the
+  model part only (`DeviceUnitSn.ModelOf`). Two units with no serial share one SN and cannot share a
+  station: the second link takes the host over and `GetDevices` reports `conflictLink`.
+- **Which logger is which unit.** The app sends `LoggerSerial` (the logger's
+  `MeasurementDevices.SerialNumber`) in LoggerConfiguration - after `LoggerID`, **before `BatchChannels`**,
+  which closes the entry - and in SensorsAssociation and Status, never last. `LoggerUnitBindings` keeps
+  MABA id ↔ serial, one to one, compared without spaces, case or leading zeros.
+- **Setup per unit, only when needed.** `HardwareBL_Settings.ConfigFor(family, sn)` is the family block
+  until a message for one unit arrives while another unit of the family is live (`RegisterActiveUnit`).
+  Then every live unit of the family gets its own copy (`EnsureUnitConfig`, frozen at what it runs) and the
+  message changes only its unit. A lone unit, a model-only SN and a message without a serial keep the
+  family block - byte-for-byte the old behaviour. Hydra2 and DAQ-9600 read `ConfigFor`; Hydra3 and the
+  rest still read their family block.
+- **Routing** (`TryRoute`), for a message with a serial (from `LoggerSerial`, else the logger's binding):
+  - the live unit with that serial;
+  - else a known unit whose link dropped (`TryFindKnownUnitBySerial`): its own copy takes the setup, or
+    the setup waits for it - never another unit;
+  - else a unit port discovery heard but that is not identified yet (`NoteUnitSeenBeforeIdentification`):
+    the setup waits for it;
+  - else the family as before (Masters, else the one live family). One unit of it that reports a
+    different serial is another device: the setup waits and the dialog blocks Confirm (decision
+    2026-12-30). One unit with no serial cannot be told apart and takes it (the app warns). Several:
+    only a unit without a serial can be the logger's, else the setup waits. None: the setup waits - for
+    `UnitFamilies` (Hydra2, Daq9600) only; the other families never register a unit and are routed as before.
+- **Which logger a device can be** (`ServerCore.CouldBeLoggerOf`, for names, labels and Status): a logger
+  bound to a serial is not a device that reports a different serial, nor another known unit. A device
+  that reports no serial stays a candidate.
+- **A message with no serial** (an older app) writes the family block while no unit of the family has a
+  copy, as before. After a split it goes to the one unit not bound to another logger; with none or
+  several it is neither applied nor held.
+- **Held setups.** `ApplyPendingWebSocketConfig(family, sn, …)` applies a setup held for that unit's serial
+  first. With another unit of the family live, a held setup is written to the unit's own copy. When the
+  pick is ambiguous only the setups that name no serial are dropped; one held for a serial waits.
+- **Unplugged units** stop being live (`UnregisterActiveUnit`, from ServerCore's connection event; the copy
+  is kept) and are live again when their link is back (`ReactivateUnit`). A discovered port that stops
+  answering, or whose link closes, drops out of `GetDevices`.
+- **Re-init, Stop/Start.** `LiveHardwareReconfiguredEventArgs.UnitSn` marks only that unit; a family-block
+  change marks the units without a copy. Status reaches the logger's unit by serial or binding (an
+  unplugged one included); without one, the family less any unit bound to another logger. A logger's id
+  is never given to another unit while its serial is a known unit's, live or unplugged.
+- **Names and labels.** A bound unit is named by its own logger (`ResolveAndRememberLoggerId`,
+  `LearnLoggerIdFromClients`), never by a tab that configured another logger, and is labelled from
+  that logger's labels (`ServerCore.SelectLabels`) in LoggerData, alerts and the journal feed.
+- **Journal.** `LoggerBound` carries `"by":"serial"` for a binding made by serial. After a restart that
+  binding holds again, and a session that bound two or more units of a family restores each into its own
+  copy (`RestoreUnitConfig`); a one-unit session restores into the family block. A session written before
+  MBA-1129 named a Fluke unit by its model only: the journal takes that one logger for the unit's full SN
+  and renames it (`FindLoggerLocked`, only for a `legacySn` logger - new sessions say `"unitSn":true`).
+- **Sign-in DB reload** (`CalibratorDeviceConfigFromDb`) still writes the family block only. A unit with its
+  own copy keeps the page's last Confirm.
+- **`{"op":"GetDevices"}`** lists each identified unit (`sn, model, serial, family, link, tunnel,
+  connected, loggerId, identified:true, boundLoggerId, config: unit|family, conflictLink`), plus links
+  that are up but not identified yet (`identified:false`): serial ports whose `*IDN?` reply port
+  discovery read (model and serial from that reply, `idn`), and network loggers dialled from the database
+  (`loggerId` = the MABA id of their `DB 31-83` tunnel). On a station with configured tunnels
+  identification waits for the first Start, and the dialog must still see the unit at the first Confirm.
+- **A Start before identification** (bench, 2026-12-30). That first Confirm's Start reaches no device, so it
+  resumed nothing, and the unit's first init then kept it stopped when the open session ended with it stopped
+  (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no device certainly the logger's (by
+  serial or binding) is now noted (`StartsBeforeIdentification`, with the logger's serial and family); a unit's
+  first init takes the note that matches it - by serial, by the MABA id the session has for it, or, for a unit
+  with no serial, the only note of its family (or of no known family, as after a restart) that could be its
+  logger - whatever the session says, and when
+  the session says stopped it scans and journals `ScanStarted`. A Start that reaches a host before its first
+  init decided is kept on that host (`NoteStartBeforeJournalCheck`; the hold-stopped decision is taken under
+  the same lock). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
+  `ServerCore.Stop` clears them (review of #184). A network logger's Start (database list), and any Start that
+  carries a serial (decision 2026-12-31), is never taken by a unit without a serial, and a Stop that lands while the check decides wins: both go through the same lock.
 
 ## VCT runtime: discovery, the device tick, and identification
 
@@ -457,30 +534,29 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   were set to `IP` on 2026-12-14, on STAGE and PROD, by `database/data/Set-NetworkLoggerConnection.sql`
   (PR #128). Until MBA-1126 a COM save with no station name wrote its port over the address, and only
   re-running `Set-NetworkLoggerIPs.sql` brought it back; since MBA-1126 **no COM save writes `IP`**.
-- **`IP` also holds COM ports** (`COM1`, `COM7`) on some legacy rows, written before MBA-1126, although a
-  `Connection` column exists. Do not assume an `IP` value is an address.
-- **A serial logger's COM port is kept per station PC (MBA-1122).** The browser asks VCT
-  `{"op":"GetStation"}` and gets `{"op":"Station","name":<Environment.MachineName>}`; a save that names the
-  station writes `dbo.LoggerStationComPort` and leaves `IP` alone. `GetLogersConfiguredByCalibrator
-  @WorkstationName` returns that station's port (`PortSavedOnStation` = 1) when the connection it resolves
-  for the station is `COM` (MBA-1126), else the old `IP` value, and
-  `CalibratorLoggerSettingsFromDb` passes its own machine name and prefers a port saved on it. With no
-  station name (older VCT or a page off the station) reads fall back to `IP` as before; since MBA-1126 a
-  COM save there no longer writes its port anywhere (`IP` keeps the network address).
+- **No COM port is kept anywhere (MBA-1129).** MBA-1122 saved one per station PC
+  (`dbo.LoggerStationComPort`) and ComServer wrote it into the serial tunnel. No station ever used it (Jira
+  39336): it was read only with a calibrator e-mail, which a station lacks at startup, and a sign-in
+  applied it after the serial ports were open, so it only claimed the port and rediscovery skipped it.
+  The table and `GetLoggerStationComPorts` are dropped, the app's dialog has no port, and
+  `CalibratorLoggerSettingsFromDb` loads only network loggers. Serial loggers are found by discovery; one
+  that does not answer `*IDN?` is pinned by hand in the station's `VCT.json`.
+  `database/data/Clean-LoggerConnectionData.sql` cleared the legacy COM ports from `IP` (written before
+  MBA-1126), so **`IP` holds only network addresses**, and turned the imported `Connection` text
+  (`RS-232`, `USB`, `… + LAN`) into `COM` / `IP`.
+- **The station name.** The browser asks VCT `{"op":"GetStation"}` and gets
+  `{"op":"Station","name":<Environment.MachineName>}` (MBA-1122); saves send it as `@WorkstationName`,
+  for the per-station connection below.
 - **USB or network is chosen per station PC (MBA-1126)** for a logger that has both (Nofar, Jira 39310
   point 2): `dbo.LoggerLastStation.Connection`, written by every COM or IP save made on a station. A
   station save no longer writes a `COM` or `IP` `MeasurementDevices.Connection`; it is the default for every
-  other station and for a page off the station. Any other value there (`RS-232`, `USB + LAN`, NULL) is
-  replaced by the station's choice, because ComServer takes the baud rate from the digits in `Connection`
-  (`RS-232` would open at 232 baud). `IP` keeps the logger's network address: only an IP save writes
-  it; no COM save does, on a station or off it. `GetLogersConfiguredByCalibrator @WorkstationName` reports
-  the station's connection when the logger was last set up there, so `CalibratorLoggerSettingsFromDb`
-  opens the serial port only where USB was chosen (no C# change: it already skipped non-COM rows). Two
-  exceptions: an `IP` choice is ignored on a legacy row with a COM port in `IP` (the station opens that
-  port, as before), and a logger last set up by USB on another station stays `COM` on a station
-  that saved a port for it. `GetLoggerStationConnections` applies the same rules. The
-  app's logger setup offers LAN only for a logger with an address, pre-selects this station's choice
-  (`dbo.GetLoggerStationConnections`), and switching keeps both the station's port and the address.
+  other station and for a page off the station. Any other value there (NULL, or imported text the
+  MBA-1129 clean-up missed) is replaced by the station's choice. `IP` keeps the logger's network address:
+  only an IP save writes it; no COM save does, on a station or off it. `GetLogersConfiguredByCalibrator
+  @WorkstationName` and `GetLoggerStationConnections` report the station's connection when the logger was
+  last set up there, else the logger row's (MBA-1129 removed the two review-of-#168 exceptions with the
+  saved port). The app's logger setup offers LAN only for a logger with an address and pre-selects this
+  station's choice (`dbo.GetLoggerStationConnections`).
 - **The station dials the network loggers that were set up on it, from `MeasurementDevices.IP`**
   (MBA-1071). A logger belongs to the computer it was last set up on, not to the signed-in calibrator:
   one calibrator account is often on several stations at once - several computers taken out to a site,
@@ -492,10 +568,10 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   station name leaves it. The table starts empty: each network logger has to be saved once on its
   station. `CalibratorLoggerSettingsFromDb.LoadNetworkLoggers` calls
   `dbo.GetStationNetworkLoggers @WorkstationName = Environment.MachineName`: loggers whose row says this
-  station and `IP`, with an address in `MeasurementDevices.IP` (not a COM port), and a live sensor
+  station and `IP`, with an address in `MeasurementDevices.IP`, and a live sensor
   relation. It adds one in-memory
   tunnel per address, named `DB <MABA no.>` (`Settings/DatabaseTunnels.cs`; recognised by the object, not
-  the name). It runs at startup (no sign-in needed, on the same connection as the serial settings) and every
+  the name). It runs at startup (`LoadNetworkLoggersAtStartup`, no sign-in needed) and every
   `RediscoverIntervalSeconds` (`RefreshNetworkLoggers`, quiet unless the list changes; the timer starts after
   the startup load and never overlaps itself), because a save in the app sends the station nothing. A
   sign-in does not reload it. To move a logger, open its setup on the other computer and save: within one
@@ -504,7 +580,7 @@ III 21-527 and 21-596, are out of use (Nofar, Jira 39310) and have no record; th
   one client), and the new station dials it on a pass after that. The rediscovery pass dials them, so that
   timer now always runs; with `RediscoverIntervalSeconds` 0 the list is read only at startup and nothing is
   closed. A failed read keeps the list already dialled and is logged once.
-  `SkipCalibratorLoggerFromDatabase` turns this off together with the serial override. They are never
+  `SkipCalibratorLoggerFromDatabase` turns this off. They are never
   written to `VCT.json`. A logger is dialled only after someone saves its setup in the app on a station
   (then within one refresh interval, about 30 s, plus one rediscovery pass). Moving a logger in the middle of a
   calibration ends that station's scan of it. A hand-written

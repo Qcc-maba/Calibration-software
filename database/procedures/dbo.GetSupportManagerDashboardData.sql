@@ -31,6 +31,7 @@ CREATE OR ALTER PROCEDURE [dbo].[GetSupportManagerDashboardData]
 AS
 BEGIN
     SET NOCOUNT ON;
+    DECLARE @IsraelNow DATETIME2(7) = dbo.fnIsraelNow();  /* MBA-1020: read once */
 
     -- Resolve the signed-in manager (org-wide view; used for auth/identity only)
     DECLARE @UserId INT;
@@ -94,8 +95,8 @@ BEGIN
         ,s.Code                                            AS StatusCode
         ,s.StatusDescriptionHEB                            AS StatusHEB
         ,s.StatusDescriptionENG                            AS StatusENG
-        ,CONVERT(NVARCHAR(10), ls.CreatedDate, 104)        AS WaitingSince
-        ,DATEDIFF(DAY, ls.CreatedDate, GETDATE())          AS DaysWaiting
+        ,CONVERT(NVARCHAR(10), dbo.fnUtcToIsrael(ls.CreatedDate), 104) AS WaitingSince  /* MBA-1020: CreatedDate is UTC */
+        ,DATEDIFF(DAY, dbo.fnUtcToIsrael(ls.CreatedDate), @IsraelNow) AS DaysWaiting  /* Israel calendar days */
         ,u.FirstName                                       AS CalibratorFirstName
         ,u.LastName                                        AS CalibratorLastName
     FROM latestStatus                       AS ls

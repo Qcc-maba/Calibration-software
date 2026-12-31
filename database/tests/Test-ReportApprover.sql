@@ -179,7 +179,7 @@ BEGIN
     SET @Err = NULL;
     BEGIN TRY
     BEGIN TRANSACTION;
-        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, ReportApproverId = @IdA, RemarksLockedDate = SYSDATETIME(),
+        UPDATE dbo.OrderDetailsItems SET MainCalibratorId = @IdA, ReportApproverId = @IdA, RemarksLockedDate = SYSUTCDATETIME(),
                                          ReportPageSettings = N'{"showDrawing":false}'
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
@@ -253,7 +253,7 @@ BEGIN
     BEGIN TRY
     BEGIN TRANSACTION;
         UPDATE dbo.Users SET CanApproveReports = 1 WHERE ID IN (@IdA, @IdB);
-        UPDATE dbo.OrderDetailsItems SET ReportApproverId = @IdA, RemarksLockedDate = SYSDATETIME()
+        UPDATE dbo.OrderDetailsItems SET ReportApproverId = @IdA, RemarksLockedDate = SYSUTCDATETIME()
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @CalibA, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @ReportApproverId = @IdB;

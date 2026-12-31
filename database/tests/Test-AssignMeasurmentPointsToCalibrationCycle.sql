@@ -16,7 +16,14 @@
     6. two differently named points on NO_SENSOR, real channel - both saved;
     7. refusals (51000, before any write): the same unnamed placeholder twice, two points on one
        real sensor + channel;
-    9. the soft delete touches only the (line, cycle) pairs in the request, not every line x date.
+    9. the soft delete touches only the (line, cycle) pairs in the request, not every line x date;
+    10. MBA-1132: MinValue / MaxValue (a cycle with live points, its own points resent):
+       10a. stored as sent, at 4 decimals;
+       10b. a change in only one of them (MaxValue of one point) is written, to that point only;
+       10c. a resend with no change leaves every row alone;
+       10d. a payload without them clears them;
+       10e. ValueRole 1 on a point with no PairId (a single-value RH cycle's temperature channel,
+            review of app #343 round 5) is accepted and stored.
 
     Run on STAGE:
         Invoke-CalibratorStageSqlFile.ps1 -Path database\tests\Test-AssignMeasurmentPointsToCalibrationCycle.sql
@@ -300,6 +307,152 @@ BEGIN
     INSERT @Results SELECT N'9 soft delete scoped per line + cycle',
         CASE WHEN @Err IS NULL AND @N = @YRows THEN N'PASS' ELSE N'FAIL' END,
         CONCAT(N'line ', @A, N': cycle Y points ', @YRows, N' -> ', @N, CASE WHEN @Err IS NOT NULL THEN N'; ' + @Err END);
+END;
+
+/* 10. MBA-1132: MinValue / MaxValue. Line A's cycle X (step 9) resends its own points with them, in one
+   transaction that is rolled back. */
+IF @A IS NULL
+    INSERT @Results VALUES (N'10 Min / Max', N'SKIP', N'no line with two live cycles');
+ELSE
+BEGIN
+    CREATE TABLE #MM (
+        RowId INT IDENTITY PRIMARY KEY, Id INT,
+        MeasurmentPointName NVARCHAR(100) COLLATE DATABASE_DEFAULT, SensorMeasurementDeviceId INT, ChannelNumber INT,
+        MeasurmentPointCoordX DECIMAL(10,4), MeasurmentPointCoordY DECIMAL(10,4),
+        MasterValue DECIMAL(10,4), MasterValueUnitId INT, AdditionalValue DECIMAL(10,4),
+        AdditionalValueUnitId INT, StabilityValue DECIMAL(10,4), UncertancyValue DECIMAL(10,4),
+        MeasuredValue DECIMAL(10,4), MeasuredValueUnitId INT, PairId UNIQUEIDENTIFIER, ValueRole TINYINT,
+        MinValue DECIMAL(18,6), MaxValue DECIMAL(18,6));
+    INSERT #MM (Id, MeasurmentPointName, SensorMeasurementDeviceId, ChannelNumber, MeasurmentPointCoordX,
+                MeasurmentPointCoordY, MasterValue, MasterValueUnitId, AdditionalValue, AdditionalValueUnitId,
+                StabilityValue, UncertancyValue, MeasuredValue, MeasuredValueUnitId, PairId, ValueRole)
+    SELECT c.MeasurmentPointsToCalibrationCycleId, c.MeasurmentPointName, c.SensorMeasurementDeviceId, c.ChannelNumber,
+           c.MeasurmentPointCoordX, c.MeasurmentPointCoordY, c.MasterValue, c.MasterValueUnitId, c.AdditionalValue,
+           c.AdditionalValueUnitId, c.StabilityValue, c.UncertancyValue, c.MeasuredValue, c.MeasuredValueUnitId,
+           c.PairId, c.ValueRole
+    FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+    WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X AND c.IsDeleted = 0;
+    /* each point its own Min / Max, with more decimals than are kept */
+    UPDATE #MM SET MinValue = 10 + RowId + 0.123456, MaxValue = 20 + RowId + 0.987654;
+
+    DECLARE @FirstRow INT = (SELECT MIN(RowId) FROM #MM);
+    DECLARE @FirstId INT = (SELECT Id FROM #MM WHERE RowId = @FirstRow);
+    DECLARE @MmRows INT = (SELECT COUNT(*) FROM #MM);
+    DECLARE @MmBefore NVARCHAR(MAX), @MmAfter NVARCHAR(MAX);
+
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        /* 10a. stored as sent, at 4 decimals */
+        SET @Json = (SELECT @A AS OrderDetailsItemId, @X AS CalibrationCycleStartDate,
+                            JSON_QUERY((SELECT m.MeasurmentPointName, m.SensorMeasurementDeviceId, m.ChannelNumber,
+                                               m.MeasurmentPointCoordX, m.MeasurmentPointCoordY, m.MasterValue,
+                                               m.MasterValueUnitId, m.AdditionalValue, m.AdditionalValueUnitId,
+                                               m.StabilityValue, m.UncertancyValue, m.MeasuredValue,
+                                               m.MeasuredValueUnitId, m.PairId, m.ValueRole, m.MinValue, m.MaxValue
+                                        FROM #MM AS m FOR JSON PATH, INCLUDE_NULL_VALUES)) AS Points
+                     FOR JSON PATH, INCLUDE_NULL_VALUES);
+        EXEC dbo.AssignMeasurmentPointsToCalibrationCycle @LoggedInUserEmail = @UserEmail, @Data = @Json;
+        SET @N = (SELECT COUNT(*) FROM #MM AS m
+                  JOIN dbo.MeasurmentPointsToCalibrationCycles AS c ON c.MeasurmentPointsToCalibrationCycleId = m.Id
+                  WHERE c.IsDeleted = 0
+                    AND c.MinValue = CAST(m.MinValue AS DECIMAL(10,4))
+                    AND c.MaxValue = CAST(m.MaxValue AS DECIMAL(10,4)));
+        INSERT @Results SELECT N'10a Min / Max stored as sent',
+            CASE WHEN @N = @MmRows AND @MmRows > 0 THEN N'PASS' ELSE N'FAIL' END,
+            CONCAT(N'line ', @A, N': ', @N, N' of ', @MmRows, N' points');
+
+        /* 10b. only one point's MaxValue changes: that row is written, the others are not */
+        SET @MmBefore = (SELECT c.MeasurmentPointsToCalibrationCycleId, c.UpdatedDate
+                         FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                         WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X
+                           AND c.MeasurmentPointsToCalibrationCycleId <> @FirstId
+                         ORDER BY 1 FOR JSON PATH);
+        WAITFOR DELAY '00:00:01';
+        UPDATE #MM SET MaxValue = MaxValue + 1 WHERE RowId = @FirstRow;
+        SET @Json = (SELECT @A AS OrderDetailsItemId, @X AS CalibrationCycleStartDate,
+                            JSON_QUERY((SELECT m.MeasurmentPointName, m.SensorMeasurementDeviceId, m.ChannelNumber,
+                                               m.MeasurmentPointCoordX, m.MeasurmentPointCoordY, m.MasterValue,
+                                               m.MasterValueUnitId, m.AdditionalValue, m.AdditionalValueUnitId,
+                                               m.StabilityValue, m.UncertancyValue, m.MeasuredValue,
+                                               m.MeasuredValueUnitId, m.PairId, m.ValueRole, m.MinValue, m.MaxValue
+                                        FROM #MM AS m FOR JSON PATH, INCLUDE_NULL_VALUES)) AS Points
+                     FOR JSON PATH, INCLUDE_NULL_VALUES);
+        EXEC dbo.AssignMeasurmentPointsToCalibrationCycle @LoggedInUserEmail = @UserEmail, @Data = @Json;
+        SET @MmAfter = (SELECT c.MeasurmentPointsToCalibrationCycleId, c.UpdatedDate
+                        FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                        WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X
+                          AND c.MeasurmentPointsToCalibrationCycleId <> @FirstId
+                        ORDER BY 1 FOR JSON PATH);
+        INSERT @Results SELECT N'10b a change in MaxValue alone is written, to its point only',
+            CASE WHEN (SELECT c.MaxValue FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                       WHERE c.MeasurmentPointsToCalibrationCycleId = @FirstId)
+                      = (SELECT CAST(m.MaxValue AS DECIMAL(10,4)) FROM #MM AS m WHERE m.RowId = @FirstRow)
+                  AND (SELECT c.MinValue FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                       WHERE c.MeasurmentPointsToCalibrationCycleId = @FirstId)
+                      = (SELECT CAST(m.MinValue AS DECIMAL(10,4)) FROM #MM AS m WHERE m.RowId = @FirstRow)
+                  AND (@MmBefore = @MmAfter OR (@MmBefore IS NULL AND @MmAfter IS NULL))
+                 THEN N'PASS' ELSE N'FAIL' END, CONCAT(N'row ', @FirstId);
+
+        /* 10c. the same request again: no row changes */
+        SET @MmBefore = (SELECT c.MeasurmentPointsToCalibrationCycleId, c.UpdatedDate, c.MinValue, c.MaxValue, c.IsDeleted
+                         FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                         WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X
+                         ORDER BY 1 FOR JSON PATH);
+        WAITFOR DELAY '00:00:01';
+        EXEC dbo.AssignMeasurmentPointsToCalibrationCycle @LoggedInUserEmail = @UserEmail, @Data = @Json;
+        SET @MmAfter = (SELECT c.MeasurmentPointsToCalibrationCycleId, c.UpdatedDate, c.MinValue, c.MaxValue, c.IsDeleted
+                        FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                        WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X
+                        ORDER BY 1 FOR JSON PATH);
+        INSERT @Results SELECT N'10c resend with no change leaves the rows alone',
+            CASE WHEN @MmBefore = @MmAfter THEN N'PASS' ELSE N'FAIL' END, NULL;
+
+        /* 10e. ValueRole 1 without a PairId, on a point that has neither (skipped when every point is paired) */
+        DECLARE @SoloRow INT = (SELECT MIN(RowId) FROM #MM WHERE PairId IS NULL AND ValueRole IS NULL);
+        IF @SoloRow IS NULL
+            INSERT @Results VALUES (N'10e ValueRole 1 without a pair stored', N'SKIP', N'every point of the cycle has a role');
+        ELSE
+        BEGIN
+            UPDATE #MM SET ValueRole = 1 WHERE RowId = @SoloRow;
+            SET @Json = (SELECT @A AS OrderDetailsItemId, @X AS CalibrationCycleStartDate,
+                                JSON_QUERY((SELECT m.MeasurmentPointName, m.SensorMeasurementDeviceId, m.ChannelNumber,
+                                                   m.MeasurmentPointCoordX, m.MeasurmentPointCoordY, m.MasterValue,
+                                                   m.MasterValueUnitId, m.AdditionalValue, m.AdditionalValueUnitId,
+                                                   m.StabilityValue, m.UncertancyValue, m.MeasuredValue,
+                                                   m.MeasuredValueUnitId, m.PairId, m.ValueRole, m.MinValue, m.MaxValue
+                                            FROM #MM AS m FOR JSON PATH, INCLUDE_NULL_VALUES)) AS Points
+                         FOR JSON PATH, INCLUDE_NULL_VALUES);
+            EXEC dbo.AssignMeasurmentPointsToCalibrationCycle @LoggedInUserEmail = @UserEmail, @Data = @Json;
+            INSERT @Results SELECT N'10e ValueRole 1 without a pair stored',
+                CASE WHEN (SELECT c.ValueRole FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                           JOIN #MM AS m ON m.Id = c.MeasurmentPointsToCalibrationCycleId
+                           WHERE m.RowId = @SoloRow AND c.IsDeleted = 0) = 1
+                     THEN N'PASS' ELSE N'FAIL' END, NULL;
+        END;
+
+        /* 10d. the same points without MinValue / MaxValue: both cleared */
+        SET @Json = (SELECT @A AS OrderDetailsItemId, @X AS CalibrationCycleStartDate,
+                            JSON_QUERY((SELECT m.MeasurmentPointName, m.SensorMeasurementDeviceId, m.ChannelNumber,
+                                               m.MeasurmentPointCoordX, m.MeasurmentPointCoordY, m.MasterValue,
+                                               m.MasterValueUnitId, m.AdditionalValue, m.AdditionalValueUnitId,
+                                               m.StabilityValue, m.UncertancyValue, m.MeasuredValue,
+                                               m.MeasuredValueUnitId, m.PairId, m.ValueRole
+                                        FROM #MM AS m FOR JSON PATH, INCLUDE_NULL_VALUES)) AS Points
+                     FOR JSON PATH, INCLUDE_NULL_VALUES);
+        EXEC dbo.AssignMeasurmentPointsToCalibrationCycle @LoggedInUserEmail = @UserEmail, @Data = @Json;
+        INSERT @Results SELECT N'10d a payload without them clears them',
+            CASE WHEN NOT EXISTS (SELECT 1 FROM dbo.MeasurmentPointsToCalibrationCycles AS c
+                                  WHERE c.OrderDetailsItemId = @A AND c.CalibrationCycleStartDate = @X AND c.IsDeleted = 0
+                                    AND (c.MinValue IS NOT NULL OR c.MaxValue IS NOT NULL))
+                  AND (SELECT COUNT(*) FROM dbo.MeasurmentPointsToCalibrationCycles
+                       WHERE OrderDetailsItemId = @A AND CalibrationCycleStartDate = @X AND IsDeleted = 0) = @MmRows
+                 THEN N'PASS' ELSE N'FAIL' END, NULL;
+    END TRY
+    BEGIN CATCH
+        INSERT @Results VALUES (N'10 unexpected error', N'FAIL', ERROR_MESSAGE());
+    END CATCH;
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    DROP TABLE #MM;
 END;
 
 /* nothing persisted */

@@ -98,6 +98,36 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public IReadOnlyDictionary<int, ChannelLabel> ChannelLabels => _channelLabels;
 
+        /*  MBA-1129: the same labels kept per logger. Two units of one model on one station both scan channels
+            1-3, say, and ChannelLabels has one label per channel number: the second logger's associations took
+            the first's channels over. A unit bound to its logger by serial is labelled from its own logger's
+            map instead. Swapped whole under _channelLabelsLock, like _channelLabels. */
+        private volatile IReadOnlyDictionary<string, IReadOnlyDictionary<int, ChannelLabel>> _labelsByLogger =
+            new Dictionary<string, IReadOnlyDictionary<int, ChannelLabel>>(StringComparer.OrdinalIgnoreCase);
+        private volatile IReadOnlyDictionary<string, ChannelLabel> _lastAssociationByLogger =
+            new Dictionary<string, ChannelLabel>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly IReadOnlyDictionary<int, ChannelLabel> NoLabels = new Dictionary<int, ChannelLabel>();
+
+        /// <summary>MBA-1129: the channel labels of logger <paramref name="loggerId"/> on this connection; empty when it named none.</summary>
+        public IReadOnlyDictionary<int, ChannelLabel> ChannelLabelsFor(string loggerId)
+        {
+            var id = (loggerId ?? "").Trim();
+            return id.Length > 0 && _labelsByLogger.TryGetValue(id, out var labels) ? labels : NoLabels;
+        }
+
+        /// <summary>
+        /// MBA-1129: the label of a channel of logger <paramref name="loggerId"/> that no association named - its last
+        /// association on this connection, else the logger's id alone (the rest from the device's defaults).
+        /// </summary>
+        public ChannelLabel FallbackFor(string loggerId)
+        {
+            var id = (loggerId ?? "").Trim();
+            return id.Length > 0 && _lastAssociationByLogger.TryGetValue(id, out var last)
+                ? last
+                : new ChannelLabel(null, id.Length > 0 ? id : null, null, null, null);
+        }
+
         /// <summary>
         /// MBA-967: every logger MABA id this connection has named - in a LoggerConfiguration, in a
         /// channel's label, or in the last SensorsAssociation. Lets an alert about a whole logger name
@@ -195,13 +225,15 @@ namespace Maba.VCT.Core.Device
                 // Celsius or Volt. ServerCore resolves it per broadcasting device instead.
                 AssociatedUnits = association.Units;
                 AssociatedResolution = !string.IsNullOrEmpty(association.Resolution) ? association.Resolution : "2";
+                RememberLastAssociation(new ChannelLabel(AssociatedDeviceId, AssociatedLoggerId, AssociatedBatchId,
+                    AssociatedUnits, AssociatedResolution));
                 Libs.Trace.Tracer.Info("[WS] SensorsAssociation: DeviceID={0}, LoggerID={1}, BatchID={2}, Units={3}, Resolution={4}",
                     AssociatedDeviceId, AssociatedLoggerId, AssociatedBatchId, AssociatedUnits, AssociatedResolution);
 
                 // MBA-1007: this sensor compensates its channels. Recorded before the channel list is
                 // applied, so a re-init that the list triggers already sees it. Replaced or added exactly
                 // as the channels and their labels are below.
-                var masters = HardwareBL_Settings.Read().SetWebSocketChannelMasters(association.LoggerId,
+                var masters = HardwareBL_Settings.Read().SetWebSocketChannelMasters(association.LoggerId, association.LoggerSerial,
                     association.BatchChannels, association.DeviceId,
                     replace: !string.IsNullOrEmpty(association.BatchChannels) && !HasConfiguredLogger(association.LoggerId));
                 if (masters != null)
@@ -215,12 +247,14 @@ namespace Maba.VCT.Core.Device
                 {
                     var settings = HardwareBL_Settings.Read();
                     string summary;
+                    HardwareBL_Settings.WebConfigTarget routed;
                     if (HasConfiguredLogger(association.LoggerId))
                     {
                         // MBA-967: a full channel list came first, so this sensor's channels are added to
                         // it, not replacing it - with one SensorsAssociation per sensor, replacing left
                         // only the last sensor's channels scanned.
-                        summary = settings.AddWebSocketSensorChannels(association.LoggerId, association.BatchChannels);
+                        summary = settings.AddWebSocketSensorChannels(association.LoggerId, association.LoggerSerial,
+                            association.BatchChannels, out routed);
                     }
                     else
                     {
@@ -228,7 +262,8 @@ namespace Maba.VCT.Core.Device
                         // #21. It replaces the list and the logger's labels, so the scan narrows and a
                         // device no longer calibrated stops being recorded (see _configuredLoggers).
                         ClearChannelLabels(association.LoggerId, association.BatchChannels);
-                        summary = settings.ApplyWebSocketConfig(association.LoggerId, null, null, association.BatchChannels);
+                        summary = settings.ApplyWebSocketConfig(association.LoggerId, association.LoggerSerial, null, null,
+                            association.BatchChannels, out routed);
                     }
 
                     // MBA-967: these channels are this sensor's - label their readings with it.
@@ -240,10 +275,10 @@ namespace Maba.VCT.Core.Device
                         Libs.Trace.Tracer.Info("[WS->HW] Applied channels from SensorsAssociation: {0}", summary);
                         // MBA-974: the line above only updated in-memory settings - push it to the
                         // live instrument too, or it keeps scanning whatever it was told at connect.
+                        // MBA-1129: only the unit the setup went to, when it went to one unit's own copy.
                         MainEventsBus.Fire_LiveHardwareReconfigured(this,
-                            new Events.LiveHardwareReconfiguredEventArgs(
-                                settings.ResolveLiveFamilyKey(association.LoggerId),
-                                "SensorsAssociation channel change from web app"));
+                            new Events.LiveHardwareReconfiguredEventArgs(routed?.Family,
+                                "SensorsAssociation channel change from web app", routed?.UnitSn));
                     }
                 }
             }
@@ -264,19 +299,19 @@ namespace Maba.VCT.Core.Device
 
                     // MBA-1007 (review of #41): and the sensor each channel was compensated with, for the
                     // same reason - keeping the last one, which the cleared channels are labelled with.
-                    var clearedMasters = settings.ClearWebSocketChannelMasters(cfg.LoggerId);
+                    var clearedMasters = settings.ClearWebSocketChannelMasters(cfg.LoggerId, cfg.LoggerSerial);
                     if (clearedMasters != null)
                         Libs.Trace.Tracer.Info("[WS->HW] {0}", clearedMasters);
 
-                    var summary = settings.ApplyWebSocketConfig(cfg.LoggerId, cfg.Rate, cfg.Interval, cfg.BatchChannels);
+                    var summary = settings.ApplyWebSocketConfig(cfg.LoggerId, cfg.LoggerSerial, cfg.Rate, cfg.Interval,
+                        cfg.BatchChannels, out var routed);
                     if (summary != null)
                     {
                         Libs.Trace.Tracer.Info("[WS->HW] Applied logger configuration from web app: {0}", summary);
                         // MBA-974: same as SensorsAssociation above - push the change to the live instrument.
                         MainEventsBus.Fire_LiveHardwareReconfigured(this,
-                            new Events.LiveHardwareReconfiguredEventArgs(
-                                settings.ResolveLiveFamilyKey(cfg.LoggerId),
-                                "LoggerConfiguration change from web app"));
+                            new Events.LiveHardwareReconfiguredEventArgs(routed?.Family,
+                                "LoggerConfiguration change from web app", routed?.UnitSn));
                     }
                     else if (HardwareBL_Settings.IsWebSocketConfigHeld(cfg.LoggerId))
                         Libs.Trace.Tracer.Info("[WS->HW] LoggerConfiguration for '{0}': no logger identified yet; held, and applied when it is (MBA-967).", cfg.LoggerId);
@@ -301,6 +336,29 @@ namespace Maba.VCT.Core.Device
                 foreach (var kv in _channelLabels) next[kv.Key] = kv.Value;
                 foreach (var ch in channels) next[ch] = label;
                 _channelLabels = next;
+
+                var id = (label?.LoggerId ?? "").Trim();
+                if (id.Length == 0) return;
+                var mine = new Dictionary<int, ChannelLabel>();
+                if (_labelsByLogger.TryGetValue(id, out var current))
+                    foreach (var kv in current) mine[kv.Key] = kv.Value;
+                foreach (var ch in channels) mine[ch] = label;
+                var byLogger = _labelsByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                byLogger[id] = mine;
+                _labelsByLogger = byLogger;
+            }
+        }
+
+        /// <summary>MBA-1129: the last association naming each logger, for its channels no association named.</summary>
+        private void RememberLastAssociation(ChannelLabel label)
+        {
+            var id = (label?.LoggerId ?? "").Trim();
+            if (id.Length == 0) return;
+            lock (_channelLabelsLock)
+            {
+                var next = _lastAssociationByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                next[id] = label;
+                _lastAssociationByLogger = next;
             }
         }
 
@@ -323,6 +381,14 @@ namespace Maba.VCT.Core.Device
                     if (!sameLogger && !channels.Contains(kv.Key)) next[kv.Key] = kv.Value;
                 }
                 if (next.Count != _channelLabels.Count) _channelLabels = next;
+
+                // MBA-1129: the logger's own labels start over too; other loggers keep theirs
+                if (id.Length > 0 && _labelsByLogger.ContainsKey(id))
+                {
+                    var byLogger = _labelsByLogger.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+                    byLogger.Remove(id);
+                    _labelsByLogger = byLogger;
+                }
             }
         }
 

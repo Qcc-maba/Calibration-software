@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.CreateOrderWorkPlans
 -- Jira:        MBA-96 (parent MBA-88 "Send order")
@@ -93,7 +94,7 @@ BEGIN
 				)
 			UPDATE ow
 			SET ow.WorkPlanOpenDate = COALESCE(@WorkPlanOpenDate, ow.WorkPlanOpenDate)
-				,ow.UpdatedDate = GETDATE()
+				,ow.UpdatedDate = SYSUTCDATETIME()
 				,ow.UpdateUserID = COALESCE(@LoggedInUserId, ow.UpdateUserID)
 				,ow.Notes = COALESCE(@Notes, ow.Notes)
 				,ow.SourceId = COALESCE(@SourceId, ow.SourceId)
@@ -132,7 +133,7 @@ BEGIN
 			@OrderNumber
 			,@WorkPlanOpenDate
 			,0
-			,GETDATE()
+			,SYSUTCDATETIME()
 			,NULL
 			,@LoggedInUserId
 			,@Notes

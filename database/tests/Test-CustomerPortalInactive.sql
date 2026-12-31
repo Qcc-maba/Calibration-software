@@ -72,7 +72,7 @@ SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #Chk;
     INSERT INTO #Chk EXEC dbo.CheckCustomerPortalSession @Email = @Email, @IssuedAtUnix = 1767225600 /* 2026-01-01 */;
@@ -95,7 +95,7 @@ SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
     SET @Id1 = SCOPE_IDENTITY();
 
     INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, CustomerId, CustomerContactId, AttemptsLeft, CreatedAt, ExpiresAt)
@@ -146,8 +146,8 @@ SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0),
-           (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 0),
+           (@CustB, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PortalRevokeCandidates;
     INSERT INTO #PortalRevokeCandidates VALUES (@Email);
@@ -172,7 +172,7 @@ SET @Hash = HASHBYTES('SHA2_256', 'mba-1085');
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 0);
     SET @Id1 = SCOPE_IDENTITY();
     INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, CustomerId, CustomerContactId, AttemptsLeft, CreatedAt, ExpiresAt)
     VALUES (@Email, @Hash, @CustA, @Id1, 5, SYSUTCDATETIME(), DATEADD(MINUTE, 10, SYSUTCDATETIME()));
@@ -187,7 +187,7 @@ IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
     SET @Id1 = SCOPE_IDENTITY();
     INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, CustomerId, CustomerContactId, AttemptsLeft, CreatedAt, ExpiresAt)
     VALUES (@Email, @Hash, @CustA, @Id1, 5, SYSUTCDATETIME(), DATEADD(MINUTE, 10, SYSUTCDATETIME()));
@@ -209,7 +209,7 @@ SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'
 
 INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                   IsDeleted, IsPrimary, DoNotMail, IsActive)
-VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0);
+VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 0);
 
 EXEC dbo.CreateCustomerPortalOtp @Email = @Email, @CodeHash = 0x01;
 SET @A = CONVERT(NVARCHAR(60), (SELECT COUNT(*) FROM dbo.CustomerPortalOtp WHERE Email = @Email));
@@ -234,11 +234,11 @@ SET @Email = CONCAT(N'mba1085.', LEFT(REPLACE(CONVERT(NVARCHAR(36), NEWID()), N'
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 0);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 0);
     SET @Id1 = SCOPE_IDENTITY();
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustB, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
     SET @Id2 = SCOPE_IDENTITY();
 
     SET @A = (SELECT CONVERT(NVARCHAR(60), IsInactive) FROM dbo.fnOrderApprovalContactInactive(@Id1, @Email));
@@ -268,7 +268,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, -1085, @MabaSource, SYSDATETIME(), 0, 0, 0, 0);
+    VALUES (@CustA, N'MBA-1085 test', @Email, -1085, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 0);
     SET @Id1 = SCOPE_IDENTITY();
 
     INSERT INTO stg.stg_CustomerContacts (CustomerContactIdFromSource, CustomerContactName, CustomerContactEmail,
@@ -294,9 +294,9 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
-           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1),
-           (@CustA, N'MBA-1085 sync hand-made', @Email, NULL, NULL, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSUTCDATETIME(), 1, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync hand-made', @Email, NULL, NULL, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE)
@@ -327,8 +327,8 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
-           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSDATETIME(), 1, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 sync', @Email, -10851, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1085 sync deleted', @Email, -10852, @MabaSource, SYSUTCDATETIME(), 1, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE)
@@ -356,9 +356,9 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 sync on',      @Email, -10854, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
-           (@CustA, N'MBA-1115 sync inactive', @Email, -10855, @MabaSource, SYSDATETIME(), 0, 1, 0, 0),
-           (@CustA, N'MBA-1115 sync unknown',  @Email, -10856, @MabaSource, SYSDATETIME(), 0, 1, 1, 1);
+    VALUES (@CustA, N'MBA-1115 sync on',      @Email, -10854, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 sync inactive', @Email, -10855, @MabaSource, SYSUTCDATETIME(), 0, 1, 0, 0),
+           (@CustA, N'MBA-1115 sync unknown',  @Email, -10856, @MabaSource, SYSUTCDATETIME(), 0, 1, 1, 1);
 
     DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE, ORDFLAG, NOTMAIL)
@@ -401,8 +401,8 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
-           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE, ORDFLAG, NOTMAIL)
@@ -430,8 +430,8 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSDATETIME(), 0, 0, 0, 1),
-           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1115 guard active', @Email,  -10857, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1),
+           (@CustA, N'MBA-1115 guard flags',  @Email2, -10858, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     /* again: 8f's fixture rows went with its rollback (temp tables are transactional) */
     DELETE FROM #PhonebookFixture;
@@ -470,7 +470,7 @@ BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail,
                                       CustomerContactIdFromSource, SourceId, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 refresh', @OldEmail, -10853, @MabaSource, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 refresh', @OldEmail, -10853, @MabaSource, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     DELETE FROM #PhonebookFixture;
     INSERT INTO #PhonebookFixture (PHONE, CUST, EMAIL, INACTIVE) VALUES (-10853, @CustAFromSource, @Email, N'Y');
@@ -506,11 +506,11 @@ SET @Hash = HASHBYTES('SHA2_256', 'mba-1085-partial');
 BEGIN TRANSACTION;
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustA, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustA, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
     SET @Id1 = SCOPE_IDENTITY();
     INSERT INTO dbo.CustomerContacts (CustomerId, CustomerContactName, CustomerContactEmail, CreateDate,
                                       IsDeleted, IsPrimary, DoNotMail, IsActive)
-    VALUES (@CustB, N'MBA-1085 test', @Email, SYSDATETIME(), 0, 0, 0, 1);
+    VALUES (@CustB, N'MBA-1085 test', @Email, SYSUTCDATETIME(), 0, 0, 0, 1);
 
     INSERT INTO dbo.CustomerPortalOtp (Email, CodeHash, CustomerId, CustomerContactId, AttemptsLeft, CreatedAt, ExpiresAt)
     VALUES (@Email, @Hash, @CustA, @Id1, 5, SYSUTCDATETIME(), DATEADD(MINUTE, 10, SYSUTCDATETIME()));

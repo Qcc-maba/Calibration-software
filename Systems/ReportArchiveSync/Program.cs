@@ -118,8 +118,22 @@ builder.Services.AddSingleton<IPdfConverter>(sp => new OfficePdfConverter(
 builder.Services.AddSingleton<PdfConverterRegistry>();
 builder.Services.AddSingleton<PdfCombiner>();
 builder.Services.AddSingleton<AttachmentConverter>();
-builder.Services.AddSingleton<OrderAttachmentRepository>();
-builder.Services.AddSingleton<OrderAttachmentMirror>();
+
+// One mirror per channel: order attachments (MBA-930), then customer files (MBA-804). They share
+// the converter and the share; each has its own tables, procedures and S3 prefix.
+foreach (var channel in new[] { AttachmentChannel.Orders, AttachmentChannel.Customers })
+{
+    builder.Services.AddSingleton(sp => new AttachmentMirror(
+        new AttachmentRepository(sp.GetRequiredService<IOptions<ReportArchiveSyncOptions>>(), channel),
+        sp.GetRequiredService<AttachmentConverter>(),
+        sp.GetRequiredService<AttachmentShareMap>(),
+        sp.GetRequiredService<ReportBlobStore>(),
+        sp.GetRequiredService<IOptions<ReportArchiveSyncOptions>>(),
+        sp.GetRequiredService<ILogger<AttachmentMirror>>()));
+}
+
+// MBA-804: the customers' instructions text, cached for the "client remark" column.
+builder.Services.AddSingleton<CustomerInstructionsRefresher>();
 
 builder.Services.AddHostedService<SyncWorker>();
 

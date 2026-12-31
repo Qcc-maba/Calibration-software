@@ -534,7 +534,7 @@ BEGIN TRY
     BEGIN TRAN;
     INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
     VALUES (@Od, @Item, 1, @DeciderId, @DeciderId);
-    DECLARE @OtherDate DATETIME2(0) = DATEADD(DAY, -3, ISNULL(@CalDate, SYSDATETIME()));
+    DECLARE @OtherDate DATETIME2(0) = DATEADD(DAY, -3, ISNULL(@CalDate, SYSUTCDATETIME()));
     EXEC dbo.AssignProductIdentificationData @UserEmail = @Decider, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
         @ActualCalibrationDate = @OtherDate;
     ROLLBACK;

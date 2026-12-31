@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.RefreshCustomerRemarksFromPriority                                     MBA-902, MBA-941
     ---------------------------------------------------------------------------------------------
@@ -125,7 +126,7 @@ BEGIN
     BEGIN
         UPDATE r
         SET CustomerRemark = COMPRESS(d.Rebuilt),
-            UpdatedDate    = GETDATE()
+            UpdatedDate    = SYSUTCDATETIME()
         FROM dbo.CustomerRemarks AS r
         INNER JOIN #Diff AS d
             ON d.CustomerId = r.CustomerId

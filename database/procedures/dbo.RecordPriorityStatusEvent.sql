@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.RecordPriorityStatusEvent                                                      MBA-911
     ---------------------------------------------------------------------------------------------
@@ -72,8 +73,9 @@
     together are checked one after the other against the same history. If the lock cannot be had
     within 10 seconds the call throws rather than carrying on unlocked.
 
-    Times: @EventAt is LOCAL time, like the app's other dates and like Priority's; it defaults to the
-    server's local now. RecordedAt (the outbox's own bookkeeping) is UTC, like FetchedAt elsewhere.
+    Times (MBA-1020): @EventAt is UTC, like every other moment in this database; it defaults to
+    SYSUTCDATETIME(). SendPriorityStatusOutbox converts it to Priority's local minutes with
+    dbo.fnUtcToPriorityMinutes. RecordedAt (the outbox's own bookkeeping) is UTC too.
 */
 /*
     QUOTED_IDENTIFIER / ANSI_NULLS must be ON: this procedure inserts into dbo.PriorityStatusOutbox, which has a filtered unique index. A
@@ -299,7 +301,7 @@ BEGIN
          END,
          @Reason, @OrderDetailsItemId, @Mba,
          NULLIF(LTRIM(RTRIM(@UpdateReportNumber)), N''), @UserId,
-         COALESCE(@EventAt, CAST(SYSDATETIME() AS DATETIME2(0))), @Conclusion);
+         COALESCE(@EventAt, CAST(SYSUTCDATETIME() AS DATETIME2(0))), @Conclusion);
 
     SET @OutboxId = SCOPE_IDENTITY();
 

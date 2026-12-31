@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.AssignCustomerDevicesData                                                       MBA-996
     ---------------------------------------------------------------------------------------------
@@ -171,7 +172,7 @@ BEGIN
         BEGIN TRAN;
             UPDATE d
             SET  d.IsDeleted    = 1
-                ,d.UpdatedDate  = GETDATE()
+                ,d.UpdatedDate  = SYSUTCDATETIME()
                 ,d.UpdateUserID = NULL
             OUTPUT inserted.CustomerDeviceID INTO @Written (CustomerDeviceID)
             FROM dbo.CustomerDevices AS d
@@ -381,7 +382,7 @@ BEGIN
                     ,d.MeasurementsSpecificationId = ISNULL(@MeasurementsSpecificationId, d.MeasurementsSpecificationId)
                     ,d.PrimaryMeasurmentUnitId     = ISNULL(@PrimaryMeasurmentUnitId,     d.PrimaryMeasurmentUnitId)
                     ,d.SecondaryMeasurmentUnitId   = ISNULL(@SecondaryMeasurmentUnitId,   d.SecondaryMeasurmentUnitId)
-                    ,d.UpdatedDate                 = GETDATE()
+                    ,d.UpdatedDate                 = SYSUTCDATETIME()
                     ,d.UpdateUserID                = NULL
                 OUTPUT inserted.CustomerDeviceID INTO @Written (CustomerDeviceID)
                 FROM dbo.CustomerDevices AS d
@@ -405,7 +406,7 @@ BEGIN
                      @DateFormat, @NextCalibrationDate, @CalibrationIntervalMonths, @Language,
                      ISNULL(@IsThirdPartyCalibration, 0), ISNULL(@BatteriesReplacement, 0), @Method,
                      @SpecificationReferenceId, @MeasurementsSpecificationId, @PrimaryMeasurmentUnitId,
-                     @SecondaryMeasurmentUnitId, GETDATE(), NULL, 0,
+                     @SecondaryMeasurmentUnitId, SYSUTCDATETIME(), NULL, 0,
                      1);   /* the view keeps showing it once Priority registers it */
         COMMIT;
     END

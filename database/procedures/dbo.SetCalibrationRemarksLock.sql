@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SetCalibrationRemarksLock                                                          MBA-848
     ---------------------------------------------------------------------------------------------
@@ -38,7 +39,7 @@ BEGIN
     /* UpdatedDate / UpdateUserID are left alone: DBA/sql/02_usp_SyncHealthCheck.sql reads
        MAX(UpdatedDate) on this table as the last sync time, and a signature is not a sync */
     UPDATE dbo.OrderDetailsItems
-    SET RemarksLockedDate = CASE WHEN @IsLocked = 1 THEN GETDATE() ELSE NULL END
+    SET RemarksLockedDate = CASE WHEN @IsLocked = 1 THEN SYSUTCDATETIME() ELSE NULL END
     WHERE OrderDetailsItemId = @OrderDetailsItemId
       AND (   (@IsLocked = 1 AND RemarksLockedDate IS NULL)
            OR (@IsLocked = 0 AND RemarksLockedDate IS NOT NULL));

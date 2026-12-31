@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.ImportInstrumentPrecisionFromKyulan                                            MBA-843
     ---------------------------------------------------------------------------------------------
@@ -237,14 +238,14 @@ BEGIN
             UPDATE r
             SET r.DefaultDecimalPlaces = c.NewDefault,
                 r.HighestDecimalPlaces = c.NewHighest,
-                r.UpdateDate           = GETDATE()
+                r.UpdateDate           = SYSUTCDATETIME()
             FROM dbo.MeasurementDeviceRanges AS r
             JOIN #RangeChange AS c ON c.TargetId = r.MeasurementDeviceRangeId;
 
             UPDATE md
             SET md.DefaultDecimalPlaces = c.NewDefault,
                 md.HighestDecimalPlaces = c.NewHighest,
-                md.UpdateDate           = GETDATE()
+                md.UpdateDate           = SYSUTCDATETIME()
             FROM dbo.MeasurementDevices AS md
             JOIN #DeviceChange AS c ON c.DeviceId = md.ID;
 

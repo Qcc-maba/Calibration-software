@@ -25,7 +25,8 @@ public sealed class SyncWorker(
     CalibrationReportRepository repository,
     ReportBlobStore blobStore,
     InvoiceMirror invoiceMirror,
-    OrderAttachmentMirror orderAttachmentMirror,
+    IEnumerable<AttachmentMirror> attachmentMirrors,
+    CustomerInstructionsRefresher customerInstructions,
     IOptions<ReportArchiveSyncOptions> options,
     ILogger<SyncWorker> logger) : BackgroundService
 {
@@ -34,14 +35,23 @@ public sealed class SyncWorker(
     // In memory on purpose (MBA-1054): after a restart the sweep starts again at the top.
     private readonly PendingSweep _sweep = new(options.Value.BatchSize);
 
+    // Orders first, then customer files (MBA-804), in the order Program.cs registers them.
+    private readonly IReadOnlyList<AttachmentMirror> _attachmentMirrors = attachmentMirrors.ToList();
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var share = string.IsNullOrWhiteSpace(_options.OrderAttachmentShare)
+            ? "off (OrderAttachmentShare not set)"
+            : _options.OrderAttachmentShare;
+        var channels = string.Join(", ", _attachmentMirrors.Select(m => $"{m.Channel.Name} {(m.IsEnabled ? "on" : "off")}"));
+
         logger.LogInformation(
             "ReportArchiveSync starting. Archive={Archive} SourceId={SourceId} DryRun={DryRun} Interval={Interval} "
-            + "Invoices={Invoices} OrderAttachments={OrderAttachments}",
+            + "Invoices={Invoices} AttachmentShare={Share} Channels={Channels} CustomerInstructions={CustomerInstructions}",
             _options.ArchiveRoot, _options.SourceId, _options.DryRun, _options.Interval,
             invoiceMirror.IsEnabled ? _options.InvoiceRoot : "off (InvoiceRoot not set)",
-            orderAttachmentMirror.IsEnabled ? _options.OrderAttachmentShare : "off (OrderAttachmentShare not set)");
+            share, channels,
+            customerInstructions.IsEnabled ? $"every {_options.CustomerInstructionsRefreshInterval}" : "off");
 
         if (_options.DryRun)
         {
@@ -82,10 +92,29 @@ public sealed class SyncWorker(
                 logger.LogError(ex, "Invoice cycle failed; retrying at the next interval");
             }
 
-            // Order attachments (MBA-930), last and in their own try for the same reason.
+            // Order attachments (MBA-930) and customer files (MBA-804), each in its own try for the
+            // same reason. A cancelled stop returns rather than breaks: break would only leave the
+            // foreach.
+            foreach (var mirror in _attachmentMirrors)
+            {
+                try
+                {
+                    await mirror.RunCycleAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "{Channel} cycle failed; retrying at the next interval", mirror.Channel.Name);
+                }
+            }
+
+            // The customers' instructions text (MBA-804). Needs no share.
             try
             {
-                await orderAttachmentMirror.RunCycleAsync(stoppingToken);
+                await customerInstructions.RunCycleAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -93,7 +122,7 @@ public sealed class SyncWorker(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Order-attachment cycle failed; retrying at the next interval");
+                logger.LogError(ex, "Customer-instructions refresh failed; retrying at the next interval");
             }
 
             await Task.Delay(_options.Interval, stoppingToken);

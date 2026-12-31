@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SaveSensorCoefficients                                                         MBA-816
     ---------------------------------------------------------------------------------------------
@@ -152,7 +153,7 @@ BEGIN
               (MeasurementDevicesId, OrderDetailsItemId, RTP, A4, B4, A7, B7, C7,
                CreatedDate, IsDeleted, UpdateUserID)
         VALUES (@MeasurementDevicesId, @OrderDetailsItemId, @RTP, @A4, @B4, @A7, @B7, @C7,
-                GETDATE(), 0, @UserId);
+                SYSUTCDATETIME(), 0, @UserId);
         SET @SavedId = SCOPE_IDENTITY();
     END;
 

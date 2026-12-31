@@ -1,4 +1,5 @@
-﻿-- Mirrors the deployed definition, regenerated 2026-08-23 (identical on STAGE and PROD, 2026-12-06),
+﻿-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
+-- Mirrors the deployed definition, regenerated 2026-08-23 (identical on STAGE and PROD, 2026-12-06),
 -- plus MBA-1073 (cancelled service calls). Redeploy after editing.
 -- MBA-940: no longer carries the special-care type into OrderDetails - every staged row had it NULL
 -- (PROD 0 of 1,002, 2026-12-13). Deploy before the column is dropped from either table.
@@ -23,6 +24,7 @@ AS
 BEGIN
 
 SET NOCOUNT ON;
+DECLARE @ReturnCutoff DATE = DATEADD(DAY, -100, dbo.fnIsraelToday());  /* MBA-1020: Israel's today, read once */
 
 /*Clean-up Main categories*/
 
@@ -87,7 +89,7 @@ USING (
 SELECT DISTINCT
 	     o.ORDNAME as [OrderNumber]
 		,o.OpenDate as [WorkPlanOpenDate]
-		,GETDATE() AS [CreatedDate]
+		,SYSUTCDATETIME() AS [CreatedDate]
 		,0 as [UpdateUserID]
 		,0 as [CreatedByUserId]
 		,0 as [IsCancelled]
@@ -148,8 +150,8 @@ USING (
 		,o.[PartName]
 		--,o.[KLINE]
 		,o.[PART]
-		,GETDATE() as [CreatedDate]
-		,GETDATE() as [UpdatedDate]
+		,SYSUTCDATETIME() as [CreatedDate]
+		,SYSUTCDATETIME() as [UpdatedDate]
 		,0 as [CreatedByUserId]
 		,0 as [UpdateUserID]
 		,o.OrderLineCnt
@@ -292,8 +294,8 @@ USING (
 		,o.[SERN]
 	    ,o.[ProductLocation]
 		,NULL AS [StatusId]
-		,GETDATE() as [CreatedDate]
-		,GETDATE() as [UpdatedDate]
+		,SYSUTCDATETIME() as [CreatedDate]
+		,SYSUTCDATETIME() as [UpdatedDate]
 		,0 as [CreatedByUserId]
 		,0 as [UpdateUserID]
 		,o.[Doc]
@@ -306,8 +308,9 @@ USING (
 		,IIF(LEN(o.ShippingDoc) > 1,o.ShippingDoc,NULL) as ShippingDoc
 		,IIF(LEN(o.ShippingAddress) > 1,o.ShippingAddress,NULL) as  ShippingAddress
 		,o.DOC_N
-	    ,IIF(o.[ActualReturnDate] > GETDATE()-100,o.[ActualReturnDate],NULL) as [ActualReturnDate]
-	    ,IIF(o.[ExpectedReturnDate] > GETDATE()-100,o.[ExpectedReturnDate],NULL) as [ExpectedReturnDate]
+	    /* MBA-1020: the 100-day window in Israel calendar days; both are calendar dates */
+	    ,IIF(o.[ActualReturnDate] > @ReturnCutoff,o.[ActualReturnDate],NULL) as [ActualReturnDate]
+	    ,IIF(o.[ExpectedReturnDate] > @ReturnCutoff,o.[ExpectedReturnDate],NULL) as [ExpectedReturnDate]
 		,o.OrdersDeviceManufacturer
 	FROM [stg].[stg_Orders] as o
 	JOIN [dbo].[Source] as s ON o.SourceSystem = s.SourceName

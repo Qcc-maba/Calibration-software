@@ -77,7 +77,7 @@ BEGIN
         IsDeleted                 BIT               NOT NULL
             CONSTRAINT DF_CalibrationCycleMarkers_IsDeleted DEFAULT (0),
         CreatedDate               DATETIME2(0)      NOT NULL
-            CONSTRAINT DF_CalibrationCycleMarkers_CreatedDate DEFAULT (GETDATE()),
+            CONSTRAINT DF_CalibrationCycleMarkers_CreatedDate DEFAULT (SYSUTCDATETIME()),
         CreatedByUserId           INT               NULL,
         UpdatedDate               DATETIME2(0)      NULL,
         UpdateUserID              INT               NULL,

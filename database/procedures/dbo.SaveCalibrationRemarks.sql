@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 /*
     dbo.SaveCalibrationRemarks                                                             MBA-848
     ---------------------------------------------------------------------------------------------
@@ -234,7 +235,7 @@ BEGIN
     IF @Apply = 1 AND @NoChange = 0
     BEGIN
         UPDATE r
-        SET IsDeleted = 1, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         FROM dbo.CalibrationRemarks AS r
         JOIN #Old AS o ON o.CalibrationRemarkId = r.CalibrationRemarkId;
 

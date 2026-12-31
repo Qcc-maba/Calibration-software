@@ -101,7 +101,7 @@ BEGIN
                            AND (UpdatedDate = @Updated OR (UpdatedDate IS NULL AND @Updated IS NULL))), N'PASS', N'FAIL');
 
         /* signed report: re-sending the stored value is accepted */
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = GETDATE()
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSUTCDATETIME()
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 0;
         INSERT @Out SELECT N'signed report: re-sending the same value is accepted', N'0 NoChange',
@@ -156,7 +156,7 @@ BEGIN
     SET @Err = NULL;
     BEGIN TRY
         BEGIN TRANSACTION;
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = GETDATE() WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSUTCDATETIME() WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         INSERT #R EXEC dbo.SetReportDisplayOptions @Email, @Od, @Item, 1;
         ROLLBACK TRANSACTION;
     END TRY

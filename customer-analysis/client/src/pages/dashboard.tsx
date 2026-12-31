@@ -1,3 +1,4 @@
+import { israelToday } from "@shared/dates";
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearch, useLocation, useParams } from "wouter";
@@ -407,7 +408,7 @@ export default function Dashboard() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `דוח_${customer.companyName}_${new Date().toISOString().split('T')[0]}.csv`;
+    a.download = `דוח_${customer.companyName}_${israelToday()}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Author:		Eduard Kudlaiev
 -- Create date: 17/09/2025
@@ -98,7 +99,7 @@ BEGIN
             cwp.CalibratorID
            ,o.OrderWorkPlanId
            ,CONCAT('Order ',LTRIM(RTRIM(o.OrderNumber)),' was cancelled.') AS [NotificationText]
-           ,GETDATE()
+           ,SYSUTCDATETIME()
            ,0
            ,0
            ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG='CancelOrderNotification')
@@ -139,7 +140,7 @@ SELECT
         cwp.CalibratorID
         ,o.OrderWorkPlanId
         ,CONCAT('Order ',LTRIM(RTRIM(o.OrderNumber)),' was delayed.') AS [NotificationText]
-        ,GETDATE()
+        ,SYSUTCDATETIME()
         ,0
         ,0
         ,(SELECT StatusId FROM [dbo].[Statuses] WHERE StatusDescriptionENG='DelayOrderNotification')

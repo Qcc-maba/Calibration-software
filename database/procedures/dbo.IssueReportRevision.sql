@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
@@ -189,7 +190,7 @@ BEGIN
     /* 3. the calibrator's task for this report is done */
     IF @RequestItemId IS NOT NULL
         UPDATE n
-        SET IsRead = 1, UpdatedDate = GETDATE(), UpdateUserID = @UserId
+        SET IsRead = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         FROM dbo.CalibratorNotifications AS n
         INNER JOIN dbo.Statuses AS s ON s.StatusId = n.NotificationTypeId
         WHERE s.StatusDescriptionENG = N'ReportUpdateNotification'

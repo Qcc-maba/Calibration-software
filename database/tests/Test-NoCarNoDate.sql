@@ -82,7 +82,7 @@ BEGIN TRY
     /* A car-day with the calibrator and the device on it. */
     EXEC dbo.AssignCarToOrder @CarID = @Car, @OrderNumber = @Order, @Date = @D1, @QuartersOfDay = N'0,1', @LoggedInUserEmail = @Email;
     INSERT dbo.CalibratorsToWorkPlan (OrderWorkPlanId, CalibratorId, AssigmentDate, UpdateUserID, CarId, CreatedDate, IsDeleted)
-    VALUES (@Wp, @Cal, @D1, NULL, @Car, GETDATE(), 0);
+    VALUES (@Wp, @Cal, @D1, NULL, @Car, SYSUTCDATETIME(), 0);
     INSERT dbo.MeasurementDevicesToOrderHeaders (OrderWorkPlanId, MeasurementDeviceId, CreatedByUserId, AssigmentDate, CarId)
     VALUES (@Wp, @Dev, 0, @D1, @Car);
 

@@ -141,6 +141,16 @@ namespace Maba.VCT.Common.Protocol_Parser
             return null;
         }
 
+        /// <summary>
+        /// MBA-1129: a LoggerSerial value with only its letters and digits ("0021337" from "0021337}" when it is the
+        /// last field). Null when nothing is left, or when it is zeros only - a unit that reports serial 0 has none.
+        /// </summary>
+        private static string SerialValue(string value)
+        {
+            var serial = new string((value ?? "").Where(char.IsLetterOrDigit).ToArray());
+            return serial.Length == 0 || serial.All(c => c == '0') ? null : serial;
+        }
+
         private BaseMessage CreateReportParser()
         {
             var currentConfig = new CreateReportMessage();
@@ -203,6 +213,9 @@ namespace Maba.VCT.Common.Protocol_Parser
                         case "DeviceID":
                             currentConfig.DeviceId = value;
                             break;
+                        case "LoggerSerial":
+                            currentConfig.LoggerSerial = SerialValue(value);
+                            break;
                         case "BatchID":
                             currentConfig.BatchId = value;
                             break;
@@ -261,6 +274,10 @@ namespace Maba.VCT.Common.Protocol_Parser
                         case "LoggerID":
                             currentConfig.LoggerId = value;
                             break;
+                        case "LoggerSerial":
+                            // MBA-1129: send it before BatchChannels, which closes the logger's entry
+                            currentConfig.LoggerSerial = SerialValue(value);
+                            break;
                         case "IP":
                             currentConfig.IP = value;
                             break;
@@ -302,6 +319,9 @@ namespace Maba.VCT.Common.Protocol_Parser
                             break;
                         case "DeviceID":
                             msg.DeviceID = value;
+                            break;
+                        case "LoggerSerial":
+                            msg.LoggerSerial = SerialValue(value);
                             break;
                     }
                 }

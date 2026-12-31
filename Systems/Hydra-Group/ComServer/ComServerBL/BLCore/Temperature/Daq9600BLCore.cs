@@ -9,8 +9,9 @@ namespace Maba.VCT.CommServer.BL.HydraDevices.BLCore
     /// model ("GWInstek,DAQ-9600,GEY150853,M1.07_S1.02"), ahead of the vendor-wide "Instek" branch, so the old
     /// <c>InstekBLCore</c> never claims it.
     /// <para>
-    /// Two units on one station get a BL each, but share the one Daq9600 settings family: the same channel list,
-    /// sensor type and interval, and the operator's Confirm configures both.
+    /// Two units on one station get a BL each. They share the Daq9600 settings family until one of them is configured
+    /// by serial while the other is live (MBA-1129); from then on each unit keeps its own copy of the setup, and a
+    /// Confirm reaches only its own unit.
     /// </para>
     /// See docs/devices/temperature/GW-Instek-DAQ-9600/protocol.md.
     /// </summary>

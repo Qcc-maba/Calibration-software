@@ -1,3 +1,4 @@
+-- MBA-1020: moments are written in UTC (SYSUTCDATETIME), not in the server's local time.
 -- =============================================
 -- Proc:        dbo.AssignEquipmentToOrder
 -- Jira:        MBA-158 "Create a SP To save the equipment placement"
@@ -185,7 +186,7 @@ BEGIN
         /* Rules 1, 2, 4: unticked devices leave the set; duplicates of a kept device are dropped. */
         UPDATE md
         SET IsDeleted    = 1,
-            UpdatedDate  = GETDATE(),
+            UpdatedDate  = SYSUTCDATETIME(),
             UpdateUserID = @LoggedInUserId
         FROM [dbo].[MeasurementDevicesToOrderHeaders] AS md
         JOIN #Current AS cur ON cur.Id = md.MeasurementDevicesToOrderHeadersId
@@ -210,7 +211,7 @@ BEGIN
         IF @Car IS NOT NULL
             UPDATE md
             SET IsDeleted    = 1,
-                UpdatedDate  = GETDATE(),
+                UpdatedDate  = SYSUTCDATETIME(),
                 UpdateUserID = @LoggedInUserId
             FROM [dbo].[MeasurementDevicesToOrderHeaders] AS md
             JOIN #Wanted AS w ON w.EquipmentId = md.MeasurementDeviceId

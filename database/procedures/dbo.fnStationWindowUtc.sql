@@ -4,6 +4,9 @@ GO
 /*
     dbo.fnStationWindowUtc                                                        MBA-1012 6a
     ---------------------------------------------------------------------------------------------
+    MBA-1020: no longer called. Cycle and marker times are stored in UTC, so a window needs no
+    conversion. Kept for one release so a rollback of the procedures still finds it; drop it after.
+
     A window kept in the stations' wall-clock time (a calibration cycle: start and end) as UTC, so it can
     be matched with dbo.CalibrationSamples.ScanTimeUtc. Stations, and the cycles they keep, run on Israel
     time whatever zone the SQL Server runs in, so the zone is fixed.

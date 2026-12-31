@@ -112,7 +112,7 @@ BEGIN
     BEGIN TRANSACTION;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @CalibrationConclusion = '99';
-        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSDATETIME()   /* the calibrator's Send */
+        UPDATE dbo.OrderDetailsItems SET RemarksLockedDate = SYSUTCDATETIME()   /* the calibrator's Send */
         WHERE OrderDetailId = @Od AND OrderDetailsItemId = @Item;
         EXEC dbo.AssignProductIdentificationData @UserEmail = @Email, @OrderDetailId = @Od, @OrderDetailsItemId = @Item,
              @CalibrationConclusion = '37';
@@ -247,7 +247,7 @@ BEGIN
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
         /* e1. an AC recorded as ReportOnly (the dry run, never sent): Priority's log is still the official result */
         INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt)
-        VALUES (@FDoc, 'AC', N'mba1074t:ac', 'ReportOnly', @FItem, SYSDATETIME());
+        VALUES (@FDoc, 'AC', N'mba1074t:ac', 'ReportOnly', @FItem, SYSUTCDATETIME());
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
         /* The app reports it to Priority (its AC is being sent): */
         UPDATE dbo.PriorityStatusOutbox SET State = 'Pending' WHERE Doc = @FDoc AND EventKey = N'mba1074t:ac';
@@ -255,7 +255,7 @@ BEGIN
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '45', @Signed, @Met)));
         /* f. the approver signed (H2) with 37: that, whatever was generated since */
         INSERT dbo.PriorityStatusOutbox (Doc, StatusCode, EventKey, State, OrderDetailsItemId, EventAt, Conclusion)
-        VALUES (@FDoc, 'H2', N'mba1074t:h2', 'Pending', @FItem, SYSDATETIME(), '37');
+        VALUES (@FDoc, 'H2', N'mba1074t:h2', 'Pending', @FItem, SYSUTCDATETIME(), '37');
         SET @V = CONCAT(@V, '/', (SELECT ISNULL(CalibrationConclusion, '-') FROM dbo.fnCalibrationConclusion(@FOd, @FItem, @FDoc, '99', @Signed, @Met)));
         /* f2. a ReportOnly AC whose Doc Priority's log has no conclusion for: the app's H2, not the saved draft */
         UPDATE dbo.PriorityStatusOutbox SET State = 'ReportOnly' WHERE Doc = @FDoc;
