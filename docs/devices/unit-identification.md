@@ -124,11 +124,11 @@ Confidence tags:
     `-SecurityCode`, and is never kept in the repo or the docs. On our units it is the factory default from the HP user
     guide.
   - **How the station reads it:**
-    - At identification, after a 34401A's `*IDN?`, the host asks `CAL:STR?` once.
+    - At identification, after a 34401A's `*IDN?`, the host asks `CAL:STR?`, up to twice, 3 s each.
     - A reply that is one token of 5 to 20 letters and digits, with at least one digit, is the serial. The SN
       becomes `34401A_MY41052233` (`DeviceUnitSn.Hp34401aSn`).
     - Anything else stays model-only `34401A`, as before: an empty message, a note with spaces like the 2004 one,
-      or no answer within 3 s.
+      or no answer to either ask (about 6 s).
     - Port discovery asks the same query, so `GetDevices` shows the serial before identification. On a station,
       identification waits for the first Start, so this is what lets the dialog preselect the unit at the first Confirm.
     - **While the answer is awaited, no `*IDN?` is sent.** The device tick sends `*IDN?` to a pending device every

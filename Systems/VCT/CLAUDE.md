@@ -352,7 +352,7 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   once (`docs/devices/temperature/Agilent-34401A/Write-UnitSerial.ps1`). The host asks `CAL:STR?` after the first
   `*IDN?` reply and the SN waits for the answer: `34401A_MY41052233`, else `34401A`. Port discovery asks it too
   (`TransportDiscovery.UnitQueryFor`), for `GetDevices` before identification. **While the answer is awaited the
-  tick sends no `*IDN?`** (`HoldIdentificationQuery`; 3 s, then model-only): the meter answers ~0.5 s late and a new
+  tick sends no `*IDN?`** (`HoldIdentificationQuery`; asked up to twice, 3 s each, then model-only): the meter answers ~0.5 s late and a new
   command cancels the answer. The Agilent family is not in `UnitFamilies` - one settings block (MBA-1152).
 - **Which logger is which unit.** The app sends `LoggerSerial` (the logger's
   `MeasurementDevices.SerialNumber`) in LoggerConfiguration - after `LoggerID`, **before `BatchChannels`**,

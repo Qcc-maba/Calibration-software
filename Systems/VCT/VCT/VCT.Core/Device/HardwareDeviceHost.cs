@@ -1625,7 +1625,7 @@ namespace Maba.VCT.Core.Device
         }
 
         /*  MBA-1149: a 34401A's *IDN? always says serial 0; its unit serial is in the calibration message. After its
-            first *IDN? reply the host asks CAL:STR? once and takes the SN from that reply ("34401A_MY41052233", or the
+            first *IDN? reply the host asks CAL:STR? (twice at most, see below) and takes the SN from that reply ("34401A_MY41052233", or the
             model-only "34401A"). Further *IDN? replies are ignored meanwhile.
 
             The device tick sends *IDN? to a pending device every ServerTimerInterval (500 ms), and the 34401A answers

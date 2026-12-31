@@ -70,6 +70,20 @@ namespace Maba.VCT.Core.Tests
             Assert.IsNull(TransportDiscovery.UnitQueryFor(null));
         }
 
+        [TestMethod]
+        public void FirstUnitQueryReply_SkipsTheTailOfALateIdnReply()
+        {
+            // review of #190, round 2: the rest of a part-read *IDN? line arrives after the buffer was cleared
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("\n\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"MY41052233\"", TransportDiscovery.FirstUnitQueryReply("\"MY41052233\"\r\n"));
+            Assert.AreEqual("\"\"", TransportDiscovery.FirstUnitQueryReply("\"\"\r\n"), "an empty message is still the answer");
+
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n"), "only the IDN tail so far: keep reading");
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply("1-5-2\r\n\"MY4105"), "answer not complete yet");
+            Assert.IsNull(TransportDiscovery.FirstUnitQueryReply(""));
+        }
+
         #endregion
 
         #region telling an identity from line noise

@@ -451,6 +451,27 @@ namespace Maba.VCT.ComLayer
         /// </summary>
         internal const int UnitQueryReplyTimeoutMs = 1500;
 
+        /// <summary>
+        /// MBA-1149 (review of #190, round 2): the first complete line of <paramref name="received"/> that is a quoted
+        /// string - the <c>CAL:STR?</c> answer - or null while there is none yet. Lines before it are skipped: the tail of
+        /// an <c>*IDN?</c> reply the probe read only in part (it arrives after the buffer was cleared) must not be taken
+        /// for the answer.
+        /// </summary>
+        internal static string FirstUnitQueryReply(string received)
+        {
+            if (string.IsNullOrEmpty(received))
+                return null;
+            var lines = received.Split('\n');
+            // the last piece has no line end yet
+            for (int i = 0; i < lines.Length - 1; i++)
+            {
+                var line = lines[i].Trim();
+                if (line.StartsWith("\"", StringComparison.Ordinal))
+                    return line;
+            }
+            return null;
+        }
+
         /// <summary>MBA-1149: asks <see cref="UnitQueryFor"/> on the open probe link; its reply, or null for none.</summary>
         private static string AskUnitQuery(SerialPort sp, string identification, int timeoutMs)
         {
@@ -465,21 +486,23 @@ namespace Maba.VCT.ComLayer
                 // read until the reply's line end, or the deadline - never just what one fixed wait happened to catch
                 var text = new StringBuilder();
                 var deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(timeoutMs, UnitQueryReplyTimeoutMs));
-                while (DateTime.UtcNow < deadline && text.ToString().IndexOf('\n') < 0)
+                while (DateTime.UtcNow < deadline)
                 {
                     if (sp.BytesToRead > 0)
                     {
                         var buffer = new byte[sp.BytesToRead];
                         var read = sp.Read(buffer, 0, buffer.Length);
                         text.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        var reply = FirstUnitQueryReply(text.ToString());
+                        if (reply != null)
+                            return reply;
                     }
                     else
                     {
                         System.Threading.Thread.Sleep(20);
                     }
                 }
-                var reply = text.ToString().Trim();
-                return reply.Length == 0 ? null : reply;
+                return null;
             }
             catch (Exception)
             {
