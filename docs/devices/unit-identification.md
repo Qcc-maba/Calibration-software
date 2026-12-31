@@ -16,7 +16,7 @@ Confidence tags:
 | Device (our units) | `*IDN?` gives a serial? | How to identify the unit | Confidence |
 |---|---|---|---|
 | Fluke Hydra 2625A (15 loggers) | **No**, `FLUKE,2625A,0,M5.5.1 A6.00 D1.0` | `SERIAL?` / `SERIAL xxxxxxx`: write-once 7-digit serial in EEPROM | M (service manual) + Local |
-| Agilent/HP 34401A (5 + 2 baths) | **No**, `HEWLETT-PACKARD,34401A,0,10-5-2` | **Model only.** `CAL:STR` is secured and holds the calibration lab's note (checked 2026-12-29) | M + Local |
+| Agilent/HP 34401A (6 units) | **No**, `HEWLETT-PACKARD,34401A,0,10-5-2` | **`CAL:STR?`**: MABA writes each unit's manufacturer serial into the calibration message once (MBA-1149) | M + Local |
 | Michell Optidew (21-711) | No `*IDN?` (Modbus) | Modbus holding registers 2–3 = instrument serial; legacy protocol `SER` | M |
 | Isotech TTI-22 (21-422) | No `*IDN?` | `GET STATUS` reply includes `MAC: …` | M |
 | HP 53181A | **No**, `HEWLETT-PACKARD,53181A,0,3703` | **None.** GPIB address + operator confirmation | M + Local |
@@ -99,10 +99,51 @@ Confidence tags:
   | `CAL:STR?` | `" 9 JUN 2004 23.9C"` |
   | `CAL:SEC:STAT?` | `1` (secured) |
 
-  - The calibration lab already uses the string.
   - Writing it needs the security code.
-  - **So `CAL:STR` is not usable as an identity. The 34401A stays model-only.**
-  - The station supports one 34401A per computer anyway (MBA-1127).
+  - That reading concluded "not usable, model-only". **Superseded by MBA-1149, below.**
+- **MBA-1149 (2026-12-31): `CAL:STR` holds the unit's manufacturer serial.**
+  - Why it is free to use: 21-479 was calibrated in 2026, yet its message still read `" 9 JUN 2004 23.9C"`. Nobody
+    maintains the field, and MABA's calibrations don't write it. Ezequiel Lowi approved taking it over (Jira MBA-1149).
+  - **What is written: the manufacturer serial**, exactly as in `MeasurementDevices.SerialNumber`, checked against
+    the rear label first. Not a MABA-id code like the Hydras' `0021337`: the app matches a unit's serial only against
+    `SerialNumber`, and these six rows already hold the real serials (MBA-1149 39517).
+
+    | MABA id | `SerialNumber` = `CAL:STR` | Written |
+    |---|---|---|
+    | 18-172 | `U536140116` | not yet |
+    | 21-114 | `36140200` | not yet |
+    | 21-479 | `MY41052233` | **2026-12-31**, read back; secured again; `CAL:COUN?` 76 before and after |
+    | 21-622 | `MY41054963` | not yet |
+    | 21-639 | `MY47003863` | not yet |
+    | 21-640 | `US36115638` | not yet |
+
+  - **How to write it:** [`temperature/Agilent-34401A/Write-UnitSerial.ps1`](temperature/Agilent-34401A/Write-UnitSerial.ps1),
+    one unit at a time, with no ComServer holding the port. Without `-Write` it only reads. With `-Write` it sends
+    `SYST:REM` (writes are refused in local over RS-232), `CAL:SEC:STAT OFF,<code>`, `CAL:STR "<serial>"`,
+    `CAL:SEC:STAT ON,<code>` and `SYST:LOC`. It then reads everything back. The security code is the factory
+    default `HP034401` (it worked on 21-479).
+  - **How the station reads it:**
+    - At identification, after a 34401A's `*IDN?`, the host asks `CAL:STR?` once.
+    - A reply that is one token of 5 to 20 letters and digits, with at least one digit, is the serial. The SN
+      becomes `34401A_MY41052233` (`DeviceUnitSn.Hp34401aSn`).
+    - Anything else stays model-only `34401A`, as before: an empty message, a note with spaces like the 2004 one,
+      or no answer within 3 s.
+    - Port discovery asks the same query, so `GetDevices` shows the serial before identification. On a station,
+      identification waits for the first Start, so this is what lets the dialog preselect the unit at the first Confirm.
+    - **While the answer is awaited, no `*IDN?` is sent.** The device tick sends `*IDN?` to a pending device every
+      500 ms, and the meter answers about 0.5 s later. A new command before the answer is read cancels it: on the
+      bench, the next `*IDN?` cancelled the `CAL:STR?` answer.
+  - **The app** matches the serial to `MeasurementDevices.SerialNumber` and preselects the MABA id, as for the Hydras
+    (MBA-1129). No app or database change was needed.
+  - **Bench, 21-479, 2026-12-31:** discovery read `CAL:STR? "MY41052233"`. `GetDevices` listed
+    `34401A_MY41052233` (serial `MY41052233`, family `Agilent`) before identification. After a Start:
+    `*IDN?` → `CAL:STR?` → `"MY41052233"` in 30 ms, then `#34401A_MY41052233 Connected`, bound to 21-479 by serial.
+  - **Risk:** a lab that adjusts the meter and writes its own message replaces the serial. Re-check `CAL:STR?`
+    after every outside calibration (the script's read-only run does it), and write it again if needed. A lab note
+    that happens to be one serial-like token would be taken as a serial, and the dialog would then block Confirm
+    and name the device by its model and that serial.
+  - Still one settings block for the whole family: two 34401As on one station each running their own setup is
+    MBA-1152.
 - Source: https://groups.spa.umn.edu/zudovlab/manuals/measurement/HP34401A_user_guide.pdf
 
 ### Michell Optidew
@@ -159,7 +200,7 @@ Confidence tags:
 | Device | Command | Limits |
 |---|---|---|
 | Fluke 2625A | `SERIAL` | 7 digits, **write-once** |
-| Agilent 34401A | `CAL:STR` | 40 characters; may need unsecuring; a calibration lab may overwrite it |
+| Agilent 34401A | `CAL:STR` | 40 characters; needs unsecuring (`CAL:SEC:STAT OFF,HP034401`); a calibration lab may overwrite it. **In use (MBA-1149)** |
 | Fluke 5522A | `*PUD` | 64 characters; rear CAL switch must be on ENABLE; survives recalibration |
 | Wavetek 9100 | `*PUD` | 63 bytes; needs calibration mode (switch + password) |
 | GW DAQ-9600 | `SYST:SLOT:LABel` | 10 characters per slot; persistence unverified |
@@ -173,7 +214,7 @@ Confidence tags:
 
 ## What our code does today
 
-- [HardwareDeviceHost.cs:1570-1691](../../Systems/VCT/VCT/VCT.Core/Device/HardwareDeviceHost.cs) cuts every `*IDN?` reply down to a model name: `FLUKE,2625A`, `5522A`, `CNT-90`, `34401A`, … **The DAQ-9600 is the only family whose name includes the serial** (`DAQ-9600_GEY150853`).
+- [HardwareDeviceHost.cs:1570-1691](../../Systems/VCT/VCT/VCT.Core/Device/HardwareDeviceHost.cs) cuts every `*IDN?` reply down to a model name: `FLUKE,2625A`, `5522A`, `CNT-90`, `34401A`, … **The DAQ-9600 is the only family whose name includes the serial** (`DAQ-9600_GEY150853`). *(Written before MBA-1129, which added the 2625A/2638A serial (`FLUKE,2625A_0021337`), and MBA-1149, which added the 34401A's (`34401A_MY41052233`, from `CAL:STR?`). See `DeviceUnitSn`.)*
 - The server uses that name as the device key ([ServerCore.cs:2433-2446](../../Systems/VCT/VCT/VCT.Core/ServerCore.cs)). **Two units of the same model on one station replace each other.**
 - The MABA id comes only from the operator's choice in the app (`LoggerConfiguration`), plus the COM port or IP stored for each station (MBA-1122 / MBA-1126). Nothing compares the choice with the physical unit.
 - [docs/master-devices-channels.csv](../master-devices-channels.csv) already lists the manufacturer serial for every MABA logger. That is the reference to check the device's reply against.
@@ -192,7 +233,7 @@ Confidence tags:
    |---|---|
    | The `*IDN?` serial field | Families where it is real |
    | `SERIAL?` | 2625A |
-   | None, model only (`CAL:STR` is unusable, see above) | 34401A |
+   | `CAL:STR?`, holding the manufacturer serial MABA wrote there (MBA-1149) | 34401A |
    | Modbus registers 2–3 | Optidew |
    | MAC in the `GET STATUS` reply | TTI-22 |
    | `*IDN?` field 1 | Additel |
@@ -207,7 +248,9 @@ Confidence tags:
   - ~~`SERIAL` over RS-232 on a 2625A with M5.5.1.~~
     - Done 2026-12-29: written on 21-337 (M5.5.1) and 21-357, and `*IDN?` reports both.
   - ~~Whether `CAL:STR` can be written on the 34401A without unsecuring it.~~
-    - Answered 2026-12-29: it can't. The meter is secured, and the string holds the calibration lab's note.
+    - Answered 2026-12-29: it can't; the meter is secured.
+    - 2026-12-31 (MBA-1149): unsecured with the factory code `HP034401` and written on 21-479. The other five units
+      are still to be written (table in the 34401A section).
   - Optidew registers 2–3 on 21-711.
   - The `GET STATUS` reply on the TTI-22.
   - A clean `*IDN?` from the M-142.
