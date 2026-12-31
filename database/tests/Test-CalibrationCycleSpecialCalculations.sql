@@ -2,8 +2,10 @@
     Tests for the cycle special calculations                                               MBA-502
     ---------------------------------------------------------------------------------------------
     dbo.SaveCalibrationCycleSpecialCalculations, dbo.GetCalibrationCycleSpecialCalculations,
-    dbo.MoveCalibrationCycleSpecialCalculations (through dbo.UpdateCalibrationCycle) and the special
-    calculations step of dbo.DeleteCalibrationCycle.
+    dbo.MoveCalibrationCycleSpecialCalculations (through dbo.UpdateCalibrationCycle, including a move
+    onto a revived cycle that still has a deleted cycle's results), the special calculations step of
+    dbo.DeleteCalibrationCycle, and the MBA-1030 report lock (55001) on the save and the move.
+    dbo.GetCalibrationCycleChanges is covered in Test-CalibrationCycleChanges.sql.
 
     Run against a database where the two tables and these procedures are deployed. Anything other
     than 'PASS' in Result is a failure. Every write happens inside a transaction that is rolled back,
@@ -23,7 +25,7 @@ CREATE TABLE #G (CalibrationCycleSpecialCalculationId INT, OrderDetailsItemId IN
                  CalculationType NVARCHAR(30), RangeStart VARCHAR(24), RangeEnd VARCHAR(24),
                  ReferenceTemperature DECIMAL(18,6), ZValue DECIMAL(18,6),
                  ReferenceTemperatureChannel INT, ReferenceHumidityChannel INT, SavedAt VARCHAR(24),
-                 Channel INT, F0Minutes DECIMAL(28,6), NotCalculated NVARCHAR(20), GapSeconds DECIMAL(18,3),
+                 Channel INT, F0Minutes DECIMAL(38,6), NotCalculated NVARCHAR(20), GapSeconds DECIMAL(18,3),
                  HumidityAverage DECIMAL(18,6), HumidityMin DECIMAL(18,6), HumidityMax DECIMAL(18,6));
 DROP TABLE IF EXISTS #U;
 CREATE TABLE #U (Action NVARCHAR(10), CycleUid UNIQUEIDENTIFIER, MovedPoints INT, MovedRemarks INT, MovedMarkers INT,
@@ -171,6 +173,96 @@ ROLLBACK TRANSACTION;
 
 
 /* =============================================================================================
+   Section 2b - a cycle with no calculations moves onto a revived row that still has some
+   (review of #188): the leftovers are retired, not shown on the moved cycle
+   ============================================================================================= */
+BEGIN TRANSACTION;
+
+    /* the cycle leaves @Cycle, whose row is now soft-deleted */
+    INSERT #U EXEC dbo.UpdateCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @OriginalStartDate = @Cycle, @CalibrationCycleStartDate = @NewCycle,
+        @CalibrationCycleEndDate = @End, @CalibrationCycleStatusId = @Status;
+    DELETE #U;
+
+    /* a deleted cycle's results left live at @Cycle (old data, from before DeleteCalibrationCycle retired them) */
+    DECLARE @Leftover INT;
+    INSERT dbo.CalibrationCycleSpecialCalculations (OrderDetailsItemId, CalibrationCycleStartDate, CalculationType,
+        RangeStart, RangeEnd, ReferenceTemperature, ZValue)
+    VALUES (@Item, @Cycle, N'F0', '2026-12-28T07:00:00', '2026-12-28T07:30:00', 121.1, 10);
+    SET @Leftover = SCOPE_IDENTITY();
+    INSERT dbo.CalibrationCycleSpecialCalculationChannels (CalibrationCycleSpecialCalculationId, ChannelNumber, F0Minutes)
+    VALUES (@Leftover, 1, 99);
+
+    /* the cycle, with no calculations of its own, moves back onto @Cycle (the row is revived) */
+    INSERT #U EXEC dbo.UpdateCalibrationCycle @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @OriginalStartDate = @NewCycle, @CalibrationCycleStartDate = @Cycle,
+        @CalibrationCycleEndDate = @End, @CalibrationCycleStatusId = @Status;
+    INSERT #G EXEC dbo.GetCalibrationCycleSpecialCalculations @OrderDetailsItemId = @Item;
+    INSERT @Out SELECT N'2b revive', N'leftovers on the revived row are retired, none moved, none returned',
+        N'Revived / moved 0 / leftover deleted 1 / returned 0',
+        CONCAT((SELECT Action FROM #U), N' / moved ', (SELECT MovedSpecialCalculations FROM #U),
+               N' / leftover deleted ', (SELECT IsDeleted FROM dbo.CalibrationCycleSpecialCalculations
+                                         WHERE CalibrationCycleSpecialCalculationId = @Leftover),
+               N' / returned ', (SELECT COUNT(*) FROM #G WHERE CalibrationCycleStartDate = @CycleText)), NULL;
+    DELETE #G; DELETE #U;
+
+ROLLBACK TRANSACTION;
+
+
+/* =============================================================================================
+   Section 4 - the MBA-1030 report lock: an Open revision refuses a change (55001), not an
+   unchanged re-save. Each case sets up and rolls back on its own (an error dooms the transaction).
+   ============================================================================================= */
+DECLARE @Od INT = (SELECT TOP (1) OrderDetailId FROM dbo.OrderDetailsItems WHERE OrderDetailsItemId = @Item);
+DECLARE @UserId INT = (SELECT TOP (1) ID FROM dbo.Users WHERE Email = @Email ORDER BY ID);
+DECLARE @ErrNo INT;
+
+BEGIN TRANSACTION;
+    INSERT #S EXEC dbo.SaveCalibrationCycleSpecialCalculations @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Calculations = @Both, @Apply = 1;
+    DELETE #S;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+    VALUES (@Od, @Item, 1, @UserId, @UserId);
+    INSERT #S EXEC dbo.SaveCalibrationCycleSpecialCalculations @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Calculations = @Both, @Apply = 1;
+    INSERT @Out SELECT N'4 lock', N'an unchanged re-save passes while the report is being updated', N'2 NoChange',
+        CONCAT((SELECT COUNT(*) FROM #S WHERE Outcome = N'NoChange'), N' NoChange'), NULL;
+    DELETE #S;
+ROLLBACK TRANSACTION;
+
+SET @ErrNo = 0;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+    VALUES (@Od, @Item, 1, @UserId, @UserId);
+    INSERT #S EXEC dbo.SaveCalibrationCycleSpecialCalculations @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @CalibrationCycleStartDate = @Cycle, @Calculations = @Both, @Apply = 1;
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    SET @ErrNo = ERROR_NUMBER();
+END CATCH;
+DELETE #S;
+INSERT @Out SELECT N'4 lock', N'a changed save is refused while the report is being updated', N'55001', @ErrNo, NULL;
+
+SET @ErrNo = 0;
+BEGIN TRY
+    BEGIN TRANSACTION;
+    INSERT dbo.CalibrationReportRevision (OrderDetailId, OrderDetailsItemId, UpdateLevel, CalibratorId, OpenedByUserId)
+    VALUES (@Od, @Item, 1, @UserId, @UserId);
+    EXEC dbo.MoveCalibrationCycleSpecialCalculations @LoggedInUserEmail = @Email, @OrderDetailsItemId = @Item,
+        @OriginalStartDate = @Cycle, @NewStartDate = @NewCycle, @ReturnResult = 0;
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    SET @ErrNo = ERROR_NUMBER();
+END CATCH;
+INSERT @Out SELECT N'4 lock', N'the move is refused while the report is being updated', N'55001', @ErrNo, NULL;
+
+
+/* =============================================================================================
    Section 3 - refusals
    ============================================================================================= */
 DECLARE @R1 NVARCHAR(200) = N'"RangeStart":"2026-12-28T07:00:00Z","RangeEnd":"2026-12-28T07:30:00Z"';
@@ -236,6 +328,20 @@ INSERT @Cases (Test, Calcs, Expected) VALUES
   N'Min must not be greater than Max.'),
  (N'a value that is not a number', N'[{"Type":"HumidityDistribution",' + @R1 + N',"ReferenceTemperatureChannel":3,"ReferenceHumidityChannel":4,"Channels":[{"Channel":1,"Average":"n/a","Min":44,"Max":46}]}]',
   N'F0Minutes, GapSeconds, Average, Min and Max must be numbers.'),
+ (N'a blank F0 (would read as 0)', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":121.1,"ZValue":10,"Channels":[{"Channel":1,"F0Minutes":""}]}]',
+  N'F0Minutes, GapSeconds, Average, Min and Max must be numbers.'),
+ (N'a blank Tref (would read as 0 C)', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":" ","ZValue":10,"Channels":[{"Channel":1,"F0Minutes":1}]}]',
+  N'ReferenceTemperature and ZValue must be numbers.'),
+ (N'an F0 too large for its column', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":121.1,"ZValue":10,"Channels":[{"Channel":1,"F0Minutes":1e33}]}]',
+  N'F0Minutes is out of range (at most 32 digits before the point).'),
+ (N'a humidity too large for its column', N'[{"Type":"HumidityDistribution",' + @R1 + N',"ReferenceTemperatureChannel":3,"ReferenceHumidityChannel":4,"Channels":[{"Channel":1,"Average":1e13,"Min":44,"Max":46}]}]',
+  N'Average, Min or Max is out of range (at most 12 digits before the point).'),
+ (N'a gap too large for its column', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":121.1,"ZValue":10,"Channels":[{"Channel":1,"NotCalculated":"GapTooLong","GapSeconds":1e16}]}]',
+  N'GapSeconds is out of range (at most 15 digits before the point).'),
+ (N'a Tref too large for its column', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":1e13,"ZValue":10,"Channels":[{"Channel":1,"F0Minutes":1}]}]',
+  N'ReferenceTemperature or ZValue is out of range (at most 12 digits before the point).'),
+ (N'accepted: an F0 of 1e23 (350 C with the steam defaults)', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":121.1,"ZValue":10,"Channels":[{"Channel":1,"F0Minutes":1.2e23}]}]',
+  N'(no error)'),
  (N'accepted: an exponent and a large F0 (dry heat)', N'[{"Type":"F0",' + @R1 + N',"ReferenceTemperature":170,"ZValue":20,"Channels":[{"Channel":1,"F0Minutes":3.2e9},{"Channel":2,"F0Minutes":1.5E-4}]}]',
   N'(no error)'),
  (N'accepted: an array after a newline and a tab', NCHAR(13) + NCHAR(10) + NCHAR(9) + N'[]', N'(no error)');

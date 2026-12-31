@@ -232,6 +232,8 @@ CONSTRAINTS | STAGE only | * dbo.CustomerPortalRequestEvent[ .]*               |
 # ResolveCustomerPortalRequest, GetReportRevision, stg.MergeOrdersData, then tests/Test-ReportRevision.sql and
 # tests/Test-ReportUpdateDecision.sql. After part 1; before app PR #297 reaches main. Rollback: _rollback/BOTH.*.before-MBA-1030.sql
 # (STAGE.*.before-MBA-1030-part2.sql for Decide / Resolve). Delete this block in the change that deploys it to PROD.
+# MBA-502: DeleteCalibrationCycle now also writes dbo.CalibrationCycleSpecialCalculations - deploy the MBA-502 block's two
+# tables BEFORE this procedure, or every cycle delete fails at run time (see the MBA-502 block at the end).
 COLUMNS     | STAGE only | dbo.CalibrationReportRevision.*                     | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.fnReportNumberWithUpdate                        | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
 ROUTINES    | STAGE only | dbo.ThrowIfReportResultsLocked                      | MBA-1030 part 2 (PR #134), on STAGE 2026-12-15, not deployed to PROD yet
@@ -261,6 +263,8 @@ ROUTINES    | STAGE only | dbo.CompensateMasterReadings                        |
 # tests/Test-UpdateCalibrationCycle.sql - all before app's updateCalibrationCycle EXEC reaches main.
 # ThrowIfReportResultsLocked (comment only) is covered by the MBA-1030 lines above. Delete this block in the change that
 # deploys it to PROD.
+# MBA-502: UpdateCalibrationCycle now also calls dbo.MoveCalibrationCycleSpecialCalculations - deploy the MBA-502 block's
+# two tables and that procedure BEFORE this one, or every cycle start-time change fails at run time (MBA-502 block at the end).
 ROUTINES    | STAGE only | dbo.UpdateCalibrationCycle                          | MBA-1011 (CS PR #165), STAGE at merge, not deployed to PROD yet
 BODIES      | DIFFERS    | dbo.MoveCalibrationCycleRemarks                     | MBA-1011 (@Moved OUTPUT, @ReturnResult, TOP (1) user), STAGE at merge, not deployed to PROD yet
 ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleRemarks                     | MBA-1011 new @Moved OUTPUT + @ReturnResult, STAGE at merge, not deployed to PROD yet
@@ -270,3 +274,21 @@ ROUTINES    | DIFFERS    | dbo.MoveCalibrationCycleMarkers                     |
 # ORDER ON PROD: this procedure BEFORE app PR #337 reaches main. The app keeps rows by (OrderDetailId, OrderDetailsItemId);
 # against the old procedure that column is missing and the wizard sensors table fails with an error. Delete with the PROD deploy.
 BODIES      | DIFFERS    | dbo.GetCalibrationValuesForManyOrderDetailItems      | MBA-1133 returns OrderDetailId; deploy to PROD BEFORE app #337 reaches main
+
+# ---- MBA-502 chamber Special Calculations (F0, humidity distribution) saved with the cycle (CS PR #188), STAGE at wrap-up ----
+# PROD order: AFTER the MBA-1030 part 2 and MBA-1011 blocks above (the new writers call dbo.ThrowIfReportResultsLocked, and
+# UpdateCalibrationCycle must exist). Then: procedures/dbo.CalibrationCycleSpecialCalculations.table.sql,
+# procedures/dbo.CalibrationCycleSpecialCalculationChannels.table.sql, dbo.SaveCalibrationCycleSpecialCalculations,
+# dbo.GetCalibrationCycleSpecialCalculations, dbo.MoveCalibrationCycleSpecialCalculations, then dbo.UpdateCalibrationCycle,
+# dbo.DeleteCalibrationCycle, dbo.GetCalibrationCycleChanges, dbo.ReconcileCancelledServiceCalls (all four read or call the
+# new objects; deferred name resolution lets them compile without them and then fail on every call), then
+# tests/Test-CalibrationCycleSpecialCalculations.sql and tests/Test-UpdateCalibrationCycle.sql. All before app PR #338 reaches
+# main. ThrowIfReportResultsLocked (comment only), UpdateCalibrationCycle, DeleteCalibrationCycle and
+# ReconcileCancelledServiceCalls are covered by their blocks above. Delete this block in the change that deploys it to PROD.
+COLUMNS     | STAGE only | dbo.CalibrationCycleSpecialCalculations.*            | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+COLUMNS     | STAGE only | dbo.CalibrationCycleSpecialCalculationChannels.*     | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+CONSTRAINTS | STAGE only | * dbo.CalibrationCycleSpecialCalculation*            | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.SaveCalibrationCycleSpecialCalculations          | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.GetCalibrationCycleSpecialCalculations           | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+ROUTINES    | STAGE only | dbo.MoveCalibrationCycleSpecialCalculations          | MBA-502 (CS PR #188), STAGE at wrap-up, not deployed to PROD yet
+BODIES      | DIFFERS    | dbo.GetCalibrationCycleChanges                       | MBA-502 counts special calculations (CS PR #188), STAGE at wrap-up, not deployed to PROD yet

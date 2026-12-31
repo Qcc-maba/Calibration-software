@@ -40,8 +40,10 @@ GO
         key is refused rather than read as absent, and a key of the other type is refused too.
 
     Refused with THROW 51000 and a message: an unknown user, a cycle that does not exist or is
-    deleted, malformed JSON, an unknown key, an unknown or repeated Type, a time or a number that
-    does not convert, and every rule above.
+    deleted, malformed JSON, an unknown key, an unknown or repeated Type, a time that does not
+    convert, a value that is not a number (blank text included), a number too large for its column
+    ("out of range", said apart from "not a number"), and every rule above. A refusal refuses the
+    whole call, so the app shows it and nothing of that save is kept.
 
     @Apply  0 (default) writes nothing and returns what would be saved; 1 saves.
     A type sent exactly as saved writes nothing (Outcome NoChange).
@@ -150,17 +152,36 @@ BEGIN
                   OR TRY_CONVERT(DATETIME2(3), t.v, 126) IS NULL)
         THROW 51000, 'RangeStart or RangeEnd is not a valid date and time: send yyyy-mm-ddThh:mi:ss.mmmZ.', 1;
 
-    /* numbers: a decimal text converts directly, an exponent ("1.2e-5") through FLOAT */
+    /* Numbers, in two steps so each refusal says what is wrong (review of #188):
+       1. a number at all - FLOAT reads both "12.5" and "1.2e-5". Blank text is refused here: FLOAT
+          reads '' as 0, which would store a calculated F0 of 0 minutes or a Tref of 0 C;
+       2. it fits its own column - a decimal text converts directly, an exponent through FLOAT. */
+    IF EXISTS (SELECT 1 FROM #SentCalc AS s
+               CROSS APPLY (VALUES (s.ReferenceTemperature), (s.ZValue)) AS n(v)
+               WHERE n.v IS NOT NULL AND (LTRIM(RTRIM(n.v)) = N'' OR TRY_CONVERT(FLOAT, n.v) IS NULL))
+        THROW 51000, 'ReferenceTemperature and ZValue must be numbers.', 1;
+    IF EXISTS (SELECT 1 FROM #SentCh AS s
+               CROSS APPLY (VALUES (s.F0Minutes), (s.GapSeconds), (s.HumidityAverage), (s.HumidityMin), (s.HumidityMax)) AS n(v)
+               WHERE n.v IS NOT NULL AND (LTRIM(RTRIM(n.v)) = N'' OR TRY_CONVERT(FLOAT, n.v) IS NULL))
+        THROW 51000, 'F0Minutes, GapSeconds, Average, Min and Max must be numbers.', 1;
     IF EXISTS (SELECT 1 FROM #SentCalc AS s
                CROSS APPLY (VALUES (s.ReferenceTemperature), (s.ZValue)) AS n(v)
                WHERE n.v IS NOT NULL
                  AND COALESCE(TRY_CONVERT(DECIMAL(18,6), n.v), TRY_CONVERT(DECIMAL(18,6), TRY_CONVERT(FLOAT, n.v))) IS NULL)
-        THROW 51000, 'ReferenceTemperature and ZValue must be numbers.', 1;
+        THROW 51000, 'ReferenceTemperature or ZValue is out of range (at most 12 digits before the point).', 1;
     IF EXISTS (SELECT 1 FROM #SentCh AS s
-               CROSS APPLY (VALUES (s.F0Minutes), (s.GapSeconds), (s.HumidityAverage), (s.HumidityMin), (s.HumidityMax)) AS n(v)
+               WHERE s.F0Minutes IS NOT NULL
+                 AND COALESCE(TRY_CONVERT(DECIMAL(38,6), s.F0Minutes), TRY_CONVERT(DECIMAL(38,6), TRY_CONVERT(FLOAT, s.F0Minutes))) IS NULL)
+        THROW 51000, 'F0Minutes is out of range (at most 32 digits before the point).', 1;
+    IF EXISTS (SELECT 1 FROM #SentCh AS s
+               WHERE s.GapSeconds IS NOT NULL
+                 AND COALESCE(TRY_CONVERT(DECIMAL(18,3), s.GapSeconds), TRY_CONVERT(DECIMAL(18,3), TRY_CONVERT(FLOAT, s.GapSeconds))) IS NULL)
+        THROW 51000, 'GapSeconds is out of range (at most 15 digits before the point).', 1;
+    IF EXISTS (SELECT 1 FROM #SentCh AS s
+               CROSS APPLY (VALUES (s.HumidityAverage), (s.HumidityMin), (s.HumidityMax)) AS n(v)
                WHERE n.v IS NOT NULL
-                 AND COALESCE(TRY_CONVERT(DECIMAL(28,6), n.v), TRY_CONVERT(DECIMAL(28,6), TRY_CONVERT(FLOAT, n.v))) IS NULL)
-        THROW 51000, 'F0Minutes, GapSeconds, Average, Min and Max must be numbers.', 1;
+                 AND COALESCE(TRY_CONVERT(DECIMAL(18,6), n.v), TRY_CONVERT(DECIMAL(18,6), TRY_CONVERT(FLOAT, n.v))) IS NULL)
+        THROW 51000, 'Average, Min or Max is out of range (at most 12 digits before the point).', 1;
     /* channel numbers are whole: "1.5" or "1.0" is refused, not rounded onto another channel */
     IF EXISTS (SELECT 1 FROM #SentCalc AS s
                CROSS APPLY (VALUES (s.ReferenceTemperatureChannel), (s.ReferenceHumidityChannel)) AS n(v)
@@ -184,7 +205,7 @@ BEGIN
     DROP TABLE IF EXISTS #NewCh;
     SELECT s.Ord,
            ChannelNumber   = CONVERT(INT, s.ChannelNumber),
-           F0Minutes       = CONVERT(DECIMAL(28,6), COALESCE(TRY_CONVERT(DECIMAL(28,6), s.F0Minutes), TRY_CONVERT(DECIMAL(28,6), TRY_CONVERT(FLOAT, s.F0Minutes)))),
+           F0Minutes       = CONVERT(DECIMAL(38,6), COALESCE(TRY_CONVERT(DECIMAL(38,6), s.F0Minutes), TRY_CONVERT(DECIMAL(38,6), TRY_CONVERT(FLOAT, s.F0Minutes)))),
            NotCalculated   = CONVERT(NVARCHAR(20), NULLIF(LTRIM(RTRIM(s.NotCalculated)), N'')) COLLATE DATABASE_DEFAULT,
            GapSeconds      = CONVERT(DECIMAL(18,3), COALESCE(TRY_CONVERT(DECIMAL(18,3), s.GapSeconds), TRY_CONVERT(DECIMAL(18,3), TRY_CONVERT(FLOAT, s.GapSeconds)))),
            HumidityAverage = CONVERT(DECIMAL(18,6), COALESCE(TRY_CONVERT(DECIMAL(18,6), s.HumidityAverage), TRY_CONVERT(DECIMAL(18,6), TRY_CONVERT(FLOAT, s.HumidityAverage)))),

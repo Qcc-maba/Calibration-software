@@ -118,6 +118,12 @@ VALUES (N'AdditionalEquipmentForOrderDetailsItems', N'CreateDate'), (N'Additiona
 DECLARE @Keep TABLE (TableName SYSNAME COLLATE DATABASE_DEFAULT, ColumnName SYSNAME COLLATE DATABASE_DEFAULT, Reason NVARCHAR(100), PRIMARY KEY (TableName, ColumnName));
 INSERT @Keep (TableName, ColumnName, Reason)
 VALUES /* already UTC */
+       /* MBA-502: written in UTC from the start; converting them would shift them by 2-3 hours */
+       (N'CalibrationCycleSpecialCalculations', N'CalibrationCycleStartDate', N'UTC'),
+       (N'CalibrationCycleSpecialCalculations', N'CreatedDate', N'UTC'),
+       (N'CalibrationCycleSpecialCalculations', N'RangeEnd', N'UTC'),
+       (N'CalibrationCycleSpecialCalculations', N'RangeStart', N'UTC'),
+       (N'CalibrationCycleSpecialCalculations', N'UpdatedDate', N'UTC'),
        (N'CalibrationManualReadings', N'ChangedUtc', N'UTC'), (N'CalibrationManualReadings', N'CreatedUtc', N'UTC'),
        (N'CalibrationManualReadings', N'ReadingTimeUtc', N'UTC'), (N'CalibrationManualReadings', N'UpdatedUtc', N'UTC'),
        (N'CalibrationReportFile', N'ArchiveModifiedAt', N'UTC'), (N'CalibrationReportFile', N'SyncedAt', N'UTC'),

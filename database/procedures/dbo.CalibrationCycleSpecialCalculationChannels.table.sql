@@ -16,8 +16,10 @@
     dbo.SaveCalibrationCycleSpecialCalculations checks that; the checks below hold for any row.
 
     The rows have no soft delete of their own: they live and die with their parent row, which a save
-    soft-deletes whole and replaces with a new one. F0Minutes is DECIMAL(28,6): F0 grows tenfold
-    every z degrees above Tref, so a long run in a hot dry-heat chamber outgrows DECIMAL(18,6).
+    soft-deletes whole and replaces with a new one. F0Minutes is DECIMAL(38,6), up to 1e32: F0
+    grows tenfold every z degrees above Tref, so a hot dry-heat chamber calculated with the steam
+    defaults (121.1 / 10) reaches 1e23 near 350 C (review of #188). Real runs are far below that;
+    a value beyond it is refused as out of range.
 */
 IF OBJECT_ID('dbo.CalibrationCycleSpecialCalculationChannels', 'U') IS NULL
 BEGIN
@@ -26,7 +28,7 @@ BEGIN
         CalibrationCycleSpecialCalculationChannelId INT IDENTITY(1,1) NOT NULL,
         CalibrationCycleSpecialCalculationId        INT               NOT NULL,
         ChannelNumber                               INT               NOT NULL,
-        F0Minutes                                   DECIMAL(28,6)     NULL,
+        F0Minutes                                   DECIMAL(38,6)     NULL,
         NotCalculated                               NVARCHAR(20)      NULL,
         GapSeconds                                  DECIMAL(18,3)     NULL,
         HumidityAverage                             DECIMAL(18,6)     NULL,

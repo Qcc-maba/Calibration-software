@@ -6,8 +6,9 @@
     - MBA-1020: the stamps are stored in UTC, so a stored stamp is returned as it is, with a Z, in
       winter, in summer and in the hour that repeats when the clocks go back; no zone is guessed and
       every step holds on any server.
-    - The latest change wins, whichever row holds it: the cycle, its markers, its remarks or its
-      measurement points (live or soft-deleted); rows of another cycle on the line do not count.
+    - The latest change wins, whichever row holds it: the cycle, its markers, its special calculations
+      (MBA-502), its remarks or its measurement points (live or soft-deleted); rows of another cycle on
+      the line do not count.
     - A deleted cycle is returned with IsDeleted = 1 and its id.
 
     Run on STAGE:
@@ -109,6 +110,20 @@ INSERT INTO dbo.MeasurmentPointsToCalibrationCycles (OrderDetailsItemId, Calibra
 VALUES (@Line, @T1, @Sensor, N'MBA-1012 test', 0, 0, 1, '2026-10-01T12:00:00');
 DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
 INSERT @Out SELECT N'5 a later measurement point counts (its column is CreateDate)', '2026-10-01T12:00:00Z',
+    (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
+
+/* 5b. A later special calculation counts (MBA-502), and so does its soft delete */
+INSERT INTO dbo.CalibrationCycleSpecialCalculations (OrderDetailsItemId, CalibrationCycleStartDate, CalculationType,
+    RangeStart, RangeEnd, ReferenceTemperature, ZValue, CreatedDate)
+VALUES (@Line, @T1, N'F0', '2099-01-01T10:00:00', '2099-01-01T10:30:00', 121.1, 10, '2026-11-01T12:00:00');
+DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
+INSERT @Out SELECT N'5b a later special calculation counts', '2026-11-01T12:00:00Z',
+    (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
+
+UPDATE dbo.CalibrationCycleSpecialCalculations SET IsDeleted = 1, UpdatedDate = '2026-11-02T12:00:00'
+WHERE OrderDetailsItemId = @Line AND CalibrationCycleStartDate = @T1;
+DELETE #C; INSERT INTO #C EXEC dbo.GetCalibrationCycleChanges @OrderDetailsItemId = @Line;
+INSERT @Out SELECT N'5b a soft-deleted special calculation counts', '2026-11-02T12:00:00Z',
     (SELECT LastChangedUtc FROM #C WHERE CycleUid = @U1), NULL;
 
 /* 6. Another cycle's rows do not count: the second cycle, dated back, keeps its own date */

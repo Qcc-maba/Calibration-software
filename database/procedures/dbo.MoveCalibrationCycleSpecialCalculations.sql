@@ -18,12 +18,14 @@ GO
 
     Only the key moves: the ranges are absolute times, and the channel rows hang on the calculation's
     id. Calculations left live on the target cycle (it was revived from a deleted row that still had
-    some) are retired first, so one live calculation of each type per cycle still holds.
+    some) are retired whenever the start time changes, even when the moving cycle has none of its
+    own, so one live calculation of each type per cycle still holds and a cycle never shows another
+    cycle's results. (dbo.MoveCalibrationCycleMarkers retires leftovers only when it moves markers.)
 
     No @Apply: this is one step of the app's cycle update, not a standalone change, and a default dry
     run there would drop the calculations silently.
 
-    Nothing to move, or the same time on both sides, writes nothing. One row: Moved - or, with
+    The same time on both sides writes nothing; a different time with nothing on either side writes nothing. One row: Moved - or, with
     @ReturnResult = 0 (dbo.UpdateCalibrationCycle, which returns its own single row), no row, and the
     count in @Moved OUTPUT only.
 
@@ -53,30 +55,38 @@ BEGIN
         THROW 51000, 'Both the original and the new start time are needed.', 1;
 
     IF @OriginalStartDate <> @NewStartDate
-       AND EXISTS (SELECT 1 FROM dbo.CalibrationCycleSpecialCalculations
-                   WHERE OrderDetailsItemId = @OrderDetailsItemId
-                     AND CalibrationCycleStartDate = @OriginalStartDate
-                     AND IsDeleted = 0)
     BEGIN
-        IF NOT EXISTS (SELECT 1 FROM dbo.CalibrationCycles
-                       WHERE OrderDetailsItemId = @OrderDetailsItemId
-                         AND CalibrationCycleStartDate = @NewStartDate)
+        DECLARE @HasOwn BIT = CASE WHEN EXISTS (SELECT 1 FROM dbo.CalibrationCycleSpecialCalculations
+                                                WHERE OrderDetailsItemId = @OrderDetailsItemId
+                                                  AND CalibrationCycleStartDate = @OriginalStartDate
+                                                  AND IsDeleted = 0)
+                                   THEN 1 ELSE 0 END;
+
+        IF @HasOwn = 1
+           AND NOT EXISTS (SELECT 1 FROM dbo.CalibrationCycles
+                           WHERE OrderDetailsItemId = @OrderDetailsItemId
+                             AND CalibrationCycleStartDate = @NewStartDate)
             THROW 51000, 'No calibration cycle at the new start time yet - insert it before moving its special calculations.', 1;
 
         BEGIN TRANSACTION;
 
+        /* leftovers on the target (a revived row) go whether or not the moving cycle has any of its
+           own: a cycle with none must not arrive carrying a deleted cycle's results (review of #188) */
         UPDATE dbo.CalibrationCycleSpecialCalculations
         SET IsDeleted = 1, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
         WHERE OrderDetailsItemId = @OrderDetailsItemId
           AND CalibrationCycleStartDate = @NewStartDate
           AND IsDeleted = 0;
 
-        UPDATE dbo.CalibrationCycleSpecialCalculations
-        SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
-        WHERE OrderDetailsItemId = @OrderDetailsItemId
-          AND CalibrationCycleStartDate = @OriginalStartDate
-          AND IsDeleted = 0;
-        SET @Moved = @@ROWCOUNT;
+        IF @HasOwn = 1
+        BEGIN
+            UPDATE dbo.CalibrationCycleSpecialCalculations
+            SET CalibrationCycleStartDate = @NewStartDate, UpdatedDate = SYSUTCDATETIME(), UpdateUserID = @UserId
+            WHERE OrderDetailsItemId = @OrderDetailsItemId
+              AND CalibrationCycleStartDate = @OriginalStartDate
+              AND IsDeleted = 0;
+            SET @Moved = @@ROWCOUNT;
+        END;
 
         COMMIT TRANSACTION;
     END;
