@@ -55,6 +55,7 @@
     <Compile Include="Device\Sessions\InitSystemSession.cs" />
     <Compile Include="Device\Sessions\LogsSession.cs" />
     <Compile Include="Device\HardwareDeviceHost.cs" />
+    <Compile Include="Device\StartsBeforeIdentification.cs" />
     <Compile Include="Device\DeviceHostPending.cs" />
     <Compile Include="Device\IDeviceBL.cs" />
     <Compile Include="Device\VCTTunnel.cs" />
