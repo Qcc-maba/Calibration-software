@@ -10,9 +10,14 @@
 
     A customer with no files is NOT returned; the caller treats "absent" as zero.
 
+    ServableFiles counts the files that open NOW: converted from the path Priority holds today, with
+    at least one part that has a PDF. The grid turns the icon red only when it is above zero
+    (decided 31/12/2026). A file waiting for its first conversion (up to a cycle), one whose last
+    attempt failed, or one that produced only error parts does not count (review of #185).
+
     UnavailableFiles is the part of FileCount that can never be opened (attached from a user's own
     drive or another server, a truncated path, no path). On PROD 30/12/2026 that is 1,353 of 1,982
-    files, so FileCount > 0 alone does not mean there is anything to open: ServableFiles says that.
+    files. The rest of FileCount is pending or failed.
 
     Param:   @CustomerIds NVARCHAR(MAX) = NULL   CSV of Customers.CustomerId; NULL = all
     Returns: CustomerId, CustomerCode, FileCount, ServableFiles, UnavailableFiles
@@ -45,11 +50,23 @@ BEGIN
          c.CustomerId
         ,c.CustomerCode
         ,FileCount        = COUNT(*)
-        ,ServableFiles    = SUM(CASE WHEN a.Unavailable IS NULL THEN 1 ELSE 0 END)
+        ,ServableFiles    = SUM(o.Opens)
         ,UnavailableFiles = SUM(CASE WHEN a.Unavailable IS NOT NULL THEN 1 ELSE 0 END)
     FROM dbo.Customers AS c
     JOIN dbo.CrmCustomerAttachments AS a
       ON a.CUST = TRY_CAST(LTRIM(RTRIM(c.CustomerIdFromSource)) AS INT)
+    /* Per file, outside the SUM: an aggregate cannot hold a subquery. */
+    CROSS APPLY (
+        SELECT Opens = CASE WHEN a.Unavailable IS NULL AND EXISTS (
+                           SELECT 1
+                           FROM dbo.CrmCustomerAttachmentConversion AS cv
+                           JOIN dbo.CrmCustomerAttachmentPart       AS p
+                             ON p.CUST = cv.CUST AND p.EXTFILENUM = cv.EXTFILENUM
+                           WHERE cv.CUST = a.CUST AND cv.EXTFILENUM = a.EXTFILENUM
+                             AND cv.SourcePath = a.FilePath
+                             AND p.StorageKey IS NOT NULL)
+                       THEN 1 ELSE 0 END
+    ) AS o
     WHERE c.SourceId = @MabaSource
       AND ISNULL(c.IsDeleted, 0) = 0
       AND (@Filtered = 0 OR c.CustomerId IN (SELECT CustomerId FROM @Wanted))

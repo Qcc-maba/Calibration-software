@@ -96,6 +96,10 @@ BEGIN
                WHEN c.Unavailable IS NOT NULL                   THEN NULL
                WHEN CHARINDEX(N'.', REVERSE(c.Path_)) = 0       THEN NULL
                WHEN CHARINDEX(N'\', REVERSE(c.Path_)) < CHARINDEX(N'.', REVERSE(c.Path_)) THEN NULL
+               /* "Agreement v1.signed by customer final" has no extension, only a dot. Its tail
+                  would not fit NVARCHAR(20) and fail the whole refresh, for every customer; NULL
+                  lets the converter report that one file as of unknown type (review of #185). */
+               WHEN CHARINDEX(N'.', REVERSE(c.Path_)) - 1 > 20  THEN NULL
                ELSE LOWER(RIGHT(c.Path_, CHARINDEX(N'.', REVERSE(c.Path_)) - 1))
            END,
            dbo.fnUnreverseVisualText(LEFT(c.DescriptionRaw, 200)),

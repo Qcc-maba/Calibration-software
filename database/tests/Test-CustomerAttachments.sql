@@ -73,14 +73,19 @@ CREATE TABLE #CustExt
 INSERT INTO #CustExt (CUST, EXTFILENUM, FilePath, DescriptionRaw, CURDATE) VALUES
     (@Cust1, 1001, @Root + N'2025\01\contract.msg',                      N'5202 הזוח רקס', 19500000),
     (@Cust1, 1002, N'K:/תירוביצה הירפסה/חוקלל/agreement.pdf',             N'םכסה',           17000000),
-    (@Cust1, 1003, N'//maba-priority/Priority/Attachments/Documents/2024/02/po.PDF', N'הנמזה', 19000000),
+    /* The newest file has a HIGHER number than 1001, so "newest first" cannot pass by sorting on
+       the file number (review of #185). */
+    (@Cust1, 1003, N'//maba-priority/Priority/Attachments/Documents/2024/02/po.PDF', N'הנמזה', 20100000),
     (@Cust1, 1004, N'',                                                   N'ריר',            0),
     (@Cust1, 1005, @Cut,                                                  N'ךותח',           19100000),
     (@Cust1, 1006, N'\\maba-priority\Priority\AttachmentsOld\old.msg',    N'ןשי',            16000000),
+    /* A dot but no extension: its 29-character tail must not fail the refresh. */
+    (@Cust1, 1007, @Root + N'2025\06\Agreement v1.signed by customer final', N'םותח',       19200000),
     (@Cust2, 2001, @Root + N'2026\03\quality.msg',                        N'תוכיא םכסה',     20000000),
     (@NotHeld, 1, @Root + N'2026\01\someone-else.msg',                    N'רחא',            20000000);
 
-DECLARE @Docs TABLE (CustomerId INT, CustomerCode NVARCHAR(50), FileNumber INT, FileName NVARCHAR(200),
+/* Seq keeps the order the procedure returned the rows in. */
+DECLARE @Docs TABLE (Seq INT IDENTITY, CustomerId INT, CustomerCode NVARCHAR(50), FileNumber INT, FileName NVARCHAR(200),
                      FileDescription NVARCHAR(200), FileStatus VARCHAR(12), FileDetail NVARCHAR(600),
                      MergedStorageKey NVARCHAR(400), PartId VARCHAR(40), PartSeq INT, PartName NVARCHAR(400),
                      PartKind VARCHAR(16), PartError NVARCHAR(400), PartStorageKey NVARCHAR(400),
@@ -103,7 +108,7 @@ BEGIN TRAN;
 INSERT INTO @Summary EXEC dbo.ApplyCustomerAttachmentsCache;
 
 SELECT @n = COUNT(*) FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1;
-INSERT INTO @Out VALUES (N'cache: every file of the customer, openable or not', N'6', @n, IIF(@n = 6, 'PASS', 'FAIL'));
+INSERT INTO @Out VALUES (N'cache: every file of the customer, openable or not', N'7', @n, IIF(@n = 7, 'PASS', 'FAIL'));
 
 SELECT @n = COUNT(*) FROM dbo.CrmCustomerAttachments WHERE CUST = @NotHeld;
 INSERT INTO @Out VALUES (N'cache: a customer we do not hold is dropped', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
@@ -111,8 +116,11 @@ INSERT INTO @Out VALUES (N'cache: a customer we do not hold is dropped', N'0', @
 SELECT @s = STRING_AGG(CONCAT(EXTFILENUM, N'=', ISNULL(Unavailable, 'ok')), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
 FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1;
 INSERT INTO @Out VALUES (N'cache: share / drive / slashes / no path / cut / look-alike folder',
-                         N'1001=ok 1002=OffShare 1003=ok 1004=NoPath 1005=Truncated 1006=OffShare', @s,
-                         IIF(@s = N'1001=ok 1002=OffShare 1003=ok 1004=NoPath 1005=Truncated 1006=OffShare', 'PASS', 'FAIL'));
+                         N'1001=ok 1002=OffShare 1003=ok 1004=NoPath 1005=Truncated 1006=OffShare 1007=ok', @s,
+                         IIF(@s = N'1001=ok 1002=OffShare 1003=ok 1004=NoPath 1005=Truncated 1006=OffShare 1007=ok', 'PASS', 'FAIL'));
+
+SELECT @n = COUNT(*) FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1007 AND FileExtension IS NULL;
+INSERT INTO @Out VALUES (N'cache: a dot with a long tail is no extension, and does not fail', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
 
 SELECT @s = CONCAT(FileExtension, N' ', LEFT(FilePath, 46)) FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1003;
 INSERT INTO @Out VALUES (N'cache: forward slashes normalised, extension lower case',
@@ -137,14 +145,14 @@ DELETE FROM #CustExt WHERE CUST = @Cust1 AND EXTFILENUM = 1004;
 DELETE FROM @Summary;
 INSERT INTO @Summary EXEC dbo.ApplyCustomerAttachmentsCache;
 SELECT @n = COUNT(*) FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1;
-INSERT INTO @Out VALUES (N'cache: a file removed in Priority leaves the cache', N'5', @n, IIF(@n = 5, 'PASS', 'FAIL'));
+INSERT INTO @Out VALUES (N'cache: a file removed in Priority leaves the cache', N'6', @n, IIF(@n = 6, 'PASS', 'FAIL'));
 
 /* ── 2. What the sync converts ────────────────────────────────────────────────────────── */
 INSERT INTO @Due EXEC dbo.GetCustomerAttachmentsToConvert @BatchSize = 100000;
 SELECT @s = STRING_AGG(CONCAT(EXTFILENUM, N':', SourceKind), N' ') WITHIN GROUP (ORDER BY EXTFILENUM)
 FROM @Due WHERE CUST IN (@Cust1, @Cust2);
-INSERT INTO @Out VALUES (N'due: only the openable files', N'1001:OutlookMessage 1003:Pdf 2001:OutlookMessage', @s,
-                         IIF(@s = N'1001:OutlookMessage 1003:Pdf 2001:OutlookMessage', 'PASS', 'FAIL'));
+INSERT INTO @Out VALUES (N'due: only the openable files', N'1001:OutlookMessage 1003:Pdf 1007:Other 2001:OutlookMessage', @s,
+                         IIF(@s = N'1001:OutlookMessage 1003:Pdf 1007:Other 2001:OutlookMessage', 'PASS', 'FAIL'));
 
 DECLARE @Path1001 NVARCHAR(200) = (SELECT FilePath FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1001);
 DECLARE @Path1003 NVARCHAR(200) = (SELECT FilePath FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1003);
@@ -159,17 +167,20 @@ EXEC dbo.SaveCustomerAttachmentConversion @CUST = @Cust1, @EXTFILENUM = 1003, @S
 
 DELETE FROM @Due;
 INSERT INTO @Due EXEC dbo.GetCustomerAttachmentsToConvert @BatchSize = 100000;
-SELECT @n = COUNT(*) FROM @Due WHERE CUST = @Cust1;
+SELECT @n = COUNT(*) FROM @Due WHERE CUST = @Cust1 AND EXTFILENUM IN (1001, 1003);
 INSERT INTO @Out VALUES (N'due: converted and just-failed files wait', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
 
 /* ── 3. The dialog ────────────────────────────────────────────────────────────────────── */
-INSERT INTO @Docs EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C1;
+INSERT INTO @Docs (CustomerId, CustomerCode, FileNumber, FileName, FileDescription, FileStatus, FileDetail,
+                   MergedStorageKey, PartId, PartSeq, PartName, PartKind, PartError, PartStorageKey,
+                   PartFileSize, FileAttachedAt)
+EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C1;
 
 SELECT @s = STRING_AGG(CONCAT(FileNumber, N':', FileStatus), N' ') WITHIN GROUP (ORDER BY FileNumber, PartSeq)
 FROM @Docs;
 INSERT INTO @Out VALUES (N'dialog: one row per part, every file listed',
-                         N'1001:Ready 1001:Ready 1002:Unavailable 1003:Failed 1005:Unavailable 1006:Unavailable', @s,
-                         IIF(@s = N'1001:Ready 1001:Ready 1002:Unavailable 1003:Failed 1005:Unavailable 1006:Unavailable', 'PASS', 'FAIL'));
+                         N'1001:Ready 1001:Ready 1002:Unavailable 1003:Failed 1005:Unavailable 1006:Unavailable 1007:Pending', @s,
+                         IIF(@s = N'1001:Ready 1001:Ready 1002:Unavailable 1003:Failed 1005:Unavailable 1006:Unavailable 1007:Pending', 'PASS', 'FAIL'));
 
 SELECT @s = PartError FROM @Docs WHERE PartId = 'abc';
 INSERT INTO @Out VALUES (N'dialog: a failed part keeps its reason', N'LibreOffice is not installed', @s,
@@ -182,12 +193,17 @@ INSERT INTO @Out VALUES (N'dialog: a failed file says why', N'IOException: the f
 SELECT @n = COUNT(*) FROM @Docs WHERE FileNumber = 1002 AND FileDetail LIKE N'%K:\%' AND FileName = N'agreement.pdf';
 INSERT INTO @Out VALUES (N'dialog: an off-share file names where it is', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
 
-SELECT @s = MIN(CONCAT(FileNumber, N'')) FROM (SELECT TOP (1) FileNumber FROM @Docs) AS t;
-SELECT @s2 = CAST((SELECT TOP (1) FileNumber FROM @Docs ORDER BY FileAttachedAt DESC) AS NVARCHAR(20));
-INSERT INTO @Out VALUES (N'dialog: newest file first', @s2, @s, IIF(@s = @s2, 'PASS', 'FAIL'));
+/* File order as returned, by AttachedAt: 1003 (2026), 1001, 1007, 1005, 1002, 1006. */
+SELECT @s = STRING_AGG(CAST(f.FileNumber AS NVARCHAR(10)), N' ') WITHIN GROUP (ORDER BY f.FirstSeq)
+FROM (SELECT FileNumber, FirstSeq = MIN(Seq) FROM @Docs GROUP BY FileNumber) AS f;
+INSERT INTO @Out VALUES (N'dialog: newest file first, not by number', N'1003 1001 1007 1005 1002 1006', @s,
+                         IIF(@s = N'1003 1001 1007 1005 1002 1006', 'PASS', 'FAIL'));
 
 DELETE FROM @Docs;
-INSERT INTO @Docs EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C3;
+INSERT INTO @Docs (CustomerId, CustomerCode, FileNumber, FileName, FileDescription, FileStatus, FileDetail,
+                   MergedStorageKey, PartId, PartSeq, PartName, PartKind, PartError, PartStorageKey,
+                   PartFileSize, FileAttachedAt)
+EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C3;
 SELECT @n = COUNT(*) FROM @Docs;
 INSERT INTO @Out VALUES (N'dialog: a customer with no files returns nothing', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
 
@@ -196,13 +212,58 @@ INSERT INTO @Counts EXEC dbo.GetCustomerAttachmentCounts @CustomerIds = @CsvAll;
 SELECT @s = STRING_AGG(CONCAT(IIF(CustomerId = @C1, N'C1', N'C2'), N'=', FileCount, N'/', ServableFiles, N'/', UnavailableFiles), N' ')
             WITHIN GROUP (ORDER BY CustomerId)
 FROM @Counts;
-INSERT INTO @Out VALUES (N'counts: files / servable / unavailable, C3 absent', N'C1=5/2/3 C2=1/1/0', @s,
-                         IIF(@s = N'C1=5/2/3 C2=1/1/0', 'PASS', 'FAIL'));
+/* Servable = opens now: only 1001. 1003 failed, 1007 and 2001 wait for their first conversion. */
+INSERT INTO @Out VALUES (N'counts: files / servable / unavailable, C3 absent', N'C1=6/1/3 C2=1/0/0', @s,
+                         IIF(@s = N'C1=6/1/3 C2=1/0/0', 'PASS', 'FAIL'));
 
 DELETE FROM @Counts;
 INSERT INTO @Counts EXEC dbo.GetCustomerAttachmentCounts @CustomerIds = N',';
 SELECT @n = COUNT(*) FROM @Counts;
 INSERT INTO @Out VALUES (N'counts: an empty list asks for nobody', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+
+/* ── 4b. Priority re-attaches 1001 under a new path (review of #185) ──────────────────── */
+UPDATE #CustExt SET FilePath = @Root + N'2026\04\contract-v2.msg' WHERE CUST = @Cust1 AND EXTFILENUM = 1001;
+DELETE FROM @Summary;
+INSERT INTO @Summary EXEC dbo.ApplyCustomerAttachmentsCache;
+
+DELETE FROM @Docs;
+INSERT INTO @Docs (CustomerId, CustomerCode, FileNumber, FileName, FileDescription, FileStatus, FileDetail,
+                   MergedStorageKey, PartId, PartSeq, PartName, PartKind, PartError, PartStorageKey,
+                   PartFileSize, FileAttachedAt)
+EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C1;
+SELECT @s = CONCAT(COUNT(*), N' ', MAX(FileStatus), N' ', COUNT(PartStorageKey), N' ', COUNT(MergedStorageKey))
+FROM @Docs WHERE FileNumber = 1001;
+INSERT INTO @Out VALUES (N're-attached: the old document is not shown under the new file', N'1 Pending 0 0', @s,
+                         IIF(@s = N'1 Pending 0 0', 'PASS', 'FAIL'));
+
+DELETE FROM @Counts;
+INSERT INTO @Counts EXEC dbo.GetCustomerAttachmentCounts @CustomerIds = @CsvAll;
+SELECT @n = ServableFiles FROM @Counts WHERE CustomerId = @C1;
+INSERT INTO @Out VALUES (N're-attached: no longer counted as opening', N'0', @n, IIF(@n = 0, 'PASS', 'FAIL'));
+
+/* The new file cannot be read: the old parts go, it reads Failed with the reason. */
+DECLARE @Path1001v2 NVARCHAR(200) = (SELECT FilePath FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1001);
+EXEC dbo.SaveCustomerAttachmentConversion @CUST = @Cust1, @EXTFILENUM = 1001, @SourcePath = @Path1001v2, @Outcome = 3,
+     @Detail = N'not found';
+SELECT @s = CONCAT((SELECT COUNT(*) FROM dbo.CrmCustomerAttachmentPart WHERE CUST = @Cust1 AND EXTFILENUM = 1001), N' ',
+                   (SELECT COUNT(MergedStorageKey) FROM dbo.CrmCustomerAttachmentConversion WHERE CUST = @Cust1 AND EXTFILENUM = 1001));
+DELETE FROM @Docs;
+INSERT INTO @Docs (CustomerId, CustomerCode, FileNumber, FileName, FileDescription, FileStatus, FileDetail,
+                   MergedStorageKey, PartId, PartSeq, PartName, PartKind, PartError, PartStorageKey,
+                   PartFileSize, FileAttachedAt)
+EXEC dbo.GetCustomerAttachmentDocuments @CustomerId = @C1;
+SELECT @s = CONCAT(@s, N' ', MAX(FileStatus)) FROM @Docs WHERE FileNumber = 1001;
+INSERT INTO @Out VALUES (N're-attached and failed: old parts dropped, Failed', N'0 0 Failed', @s,
+                         IIF(@s = N'0 0 Failed', 'PASS', 'FAIL'));
+
+/* A failure on the SAME path still keeps an earlier success (unchanged rule). */
+DECLARE @Path1003b NVARCHAR(200) = (SELECT FilePath FROM dbo.CrmCustomerAttachments WHERE CUST = @Cust1 AND EXTFILENUM = 1003);
+EXEC dbo.SaveCustomerAttachmentConversion @CUST = @Cust1, @EXTFILENUM = 1003, @SourcePath = @Path1003b, @Outcome = 1,
+     @PartsJson = N'[{"partId":"po","seq":0,"name":"po.pdf","kind":"Document","error":null,"storageKey":"customer-attachments/1/1003/po.pdf","fileSize":5}]';
+EXEC dbo.SaveCustomerAttachmentConversion @CUST = @Cust1, @EXTFILENUM = 1003, @SourcePath = @Path1003b, @Outcome = 2,
+     @Detail = N'locked';
+SELECT @n = COUNT(*) FROM dbo.CrmCustomerAttachmentPart WHERE CUST = @Cust1 AND EXTFILENUM = 1003;
+INSERT INTO @Out VALUES (N'same path, later failure: the served PDF stays', N'1', @n, IIF(@n = 1, 'PASS', 'FAIL'));
 
 /* ── 5. The remark text ───────────────────────────────────────────────────────────────── */
 /* Priority stores every line reversed; REVERSE here plays Priority. Lines 2 and 3 are one sentence
@@ -288,7 +349,7 @@ END CATCH
 /* Only the test's own file numbers: on a database where the cache is filled, these customers may
    have real rows. */
 SELECT @n = (SELECT COUNT(*) FROM dbo.CrmCustomerAttachments
-             WHERE (CUST IN (@Cust1, @Cust2) AND EXTFILENUM IN (1001, 1002, 1003, 1004, 1005, 1006, 2001))
+             WHERE (CUST IN (@Cust1, @Cust2) AND EXTFILENUM IN (1001, 1002, 1003, 1004, 1005, 1006, 1007, 2001))
                 OR CUST = @NotHeld)
           + (SELECT COUNT(*) FROM dbo.CrmCustomerAttachmentConversion WHERE CUST = @Cust1 AND EXTFILENUM IN (1001, 1003))
           + (SELECT COUNT(*) FROM dbo.CrmCustomerInstructions WHERE CUST = @NotHeld);

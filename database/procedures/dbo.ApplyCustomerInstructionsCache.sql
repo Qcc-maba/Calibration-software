@@ -3,8 +3,8 @@
     ---------------------------------------------------------------------------------------------
     The local half of dbo.RefreshCustomerInstructionsCache: rebuilds dbo.CrmCustomerInstructions
     from the rows that procedure pulled from Priority. Split out so it can be tested on a database
-    with no Priority link: database/tests/Test-CustomerInstructions.sql fills the two temp tables
-    by hand and calls this.
+    with no Priority link: database/tests/Test-CustomerAttachments.sql (section 5) fills the two
+    temp tables by hand and calls this.
 
     Expects, created by the caller:
         #InstrFp    (CUST INT, LineCount INT, ByteCount BIGINT, [Checksum] INT)

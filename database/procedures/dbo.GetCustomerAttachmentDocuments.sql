@@ -48,10 +48,12 @@ BEGIN
                         ELSE RIGHT(a.FilePath, CHARINDEX(N'\', REVERSE(a.FilePath)) - 1)
                     END
         ,a.Description AS FileDescription
+        /* A conversion counts only when it was made of the path the cache holds now. After Priority
+           re-attaches a file, the old one's parts are another document (review of #185). */
         ,FileStatus = CASE
-                        WHEN a.Unavailable IS NOT NULL      THEN 'Unavailable'
-                        WHEN p.PartId IS NOT NULL           THEN 'Ready'
-                        WHEN cv.Outcome IN (2, 3)           THEN 'Failed'
+                        WHEN a.Unavailable IS NOT NULL                          THEN 'Unavailable'
+                        WHEN p.PartId IS NOT NULL                               THEN 'Ready'
+                        WHEN cv.Outcome IN (2, 3) AND cv.SourcePath = a.FilePath THEN 'Failed'
                         ELSE 'Pending'
                       END
         ,FileDetail = CASE a.Unavailable
@@ -63,9 +65,11 @@ BEGIN
                             THEN N'Priority stored a truncated path for this file, so it cannot be located.'
                         WHEN 'NoPath'
                             THEN N'Priority stored no path for this file.'
-                        ELSE CASE WHEN p.PartId IS NULL AND cv.Outcome IN (2, 3) THEN cv.Detail END
+                        ELSE CASE WHEN p.PartId IS NULL AND cv.Outcome IN (2, 3)
+                                   AND cv.SourcePath = a.FilePath THEN cv.Detail END
                       END
-        ,cv.MergedStorageKey
+        ,MergedStorageKey = CASE WHEN a.Unavailable IS NULL AND cv.SourcePath = a.FilePath
+                                 THEN cv.MergedStorageKey END
         ,p.PartId
         ,p.Seq        AS PartSeq
         ,p.Name       AS PartName
@@ -82,6 +86,7 @@ BEGIN
     LEFT JOIN dbo.CrmCustomerAttachmentPart AS p
            ON p.CUST = a.CUST AND p.EXTFILENUM = a.EXTFILENUM
           AND a.Unavailable IS NULL
+          AND cv.SourcePath = a.FilePath
     WHERE c.CustomerId = @CustomerId
       AND c.SourceId = @MabaSource
       AND ISNULL(c.IsDeleted, 0) = 0

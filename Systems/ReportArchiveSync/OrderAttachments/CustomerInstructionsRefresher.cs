@@ -23,6 +23,10 @@ public sealed class CustomerInstructionsRefresher(
     private readonly ReportArchiveSyncOptions _options = options.Value;
     private DateTime? _lastRunUtc;
 
+    // Counted from the service's start, not from its first run: a full rebuild takes minutes, and
+    // a restart should not pay for one.
+    private DateTime _lastFullUtc = DateTime.UtcNow;
+
     /// <summary>Off when <see cref="ReportArchiveSyncOptions.CustomerInstructionsRefreshInterval"/> is zero.</summary>
     public bool IsEnabled => _options.CustomerInstructionsRefreshInterval > TimeSpan.Zero;
 
@@ -49,16 +53,25 @@ public sealed class CustomerInstructionsRefresher(
             CommandTimeout = 1800,
         };
 
+        // Now and then rebuild everyone, not only the customers whose fingerprint changed: a
+        // checksum can miss an edit, and a change to dbo.fnStripHtml reaches cached texts only
+        // this way (review of #185).
+        var full = _options.CustomerInstructionsFullRefreshInterval > TimeSpan.Zero
+                   && DateTime.UtcNow - _lastFullUtc >= _options.CustomerInstructionsFullRefreshInterval;
+        command.Parameters.Add("@Full", SqlDbType.Bit).Value = full;
+
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (await reader.ReadAsync(ct))
         {
             logger.LogInformation(
-                "Customer instructions: {Cached} cached, {Rebuilt} rebuilt, {Removed} removed",
+                "Customer instructions ({Kind}): {Cached} cached, {Rebuilt} rebuilt, {Removed} removed",
+                full ? "full" : "changed only",
                 reader.GetInt32(reader.GetOrdinal("CachedCustomers")),
                 reader.GetInt32(reader.GetOrdinal("Rebuilt")),
                 reader.GetInt32(reader.GetOrdinal("Removed")));
         }
 
         _lastRunUtc = DateTime.UtcNow;
+        if (full) _lastFullUtc = _lastRunUtc.Value;
     }
 }

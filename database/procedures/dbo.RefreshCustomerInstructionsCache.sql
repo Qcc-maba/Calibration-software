@@ -71,7 +71,9 @@ BEGIN
                   CHECKSUM_AGG(BINARY_CHECKSUM(TEXTLINE, TEXTORD, TEXT)) AS Chk
              FROM amaba.dbo.MBA_CUSTOMERSTEXT
             GROUP BY CUST';
-    SET @Sql = N'SELECT q.CUST, q.LineCount, q.ByteCount, ISNULL(q.Chk, 0) FROM ' + @Oq + N' AS q';
+    /* ISNULL on both: a customer whose lines are all NULL would otherwise fail the NOT NULLs and
+       the refresh for everyone. */
+    SET @Sql = N'SELECT q.CUST, q.LineCount, ISNULL(q.ByteCount, 0), ISNULL(q.Chk, 0) FROM ' + @Oq + N' AS q';
 
     INSERT INTO #InstrFp (CUST, LineCount, ByteCount, [Checksum])
     EXEC sys.sp_executesql @Sql;

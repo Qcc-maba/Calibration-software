@@ -122,6 +122,13 @@ public sealed class ReportArchiveSyncOptions
     public TimeSpan CustomerInstructionsRefreshInterval { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
+    /// How often that refresh rebuilds every customer instead of only those whose fingerprint
+    /// changed: a checksum can miss an edit, and a change to dbo.fnStripHtml reaches cached texts
+    /// only this way. Counted from the service's start. Zero = never.
+    /// </summary>
+    public TimeSpan CustomerInstructionsFullRefreshInterval { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>
     /// Chromium for rendering mail bodies. Set for this process only, never machine-wide: another
     /// Playwright on the same box pins a different browser build (incident 07/09/2026).
     /// </summary>
