@@ -360,7 +360,7 @@ namespace Maba.VCT.Core
             var family = ResolveStatusTarget(loggerId, loggerSerial, out var unitSn);
 
             var resumed = 0;
-            var reached = 0;
+            var isOwnUnitReached = false;
             if (family != null)
             {
                 DeviceHost_Slim.MyReadLock(list =>
@@ -368,21 +368,27 @@ namespace Maba.VCT.Core
                     foreach (var dev in list.Values)
                     {
                         if (!IsStatusTarget(dev, family, unitSn, loggerId)) continue;
-                        reached++;
+                        // review of #184: its unit by serial or binding - a device that may be another logger's
+                        // does not stand in for it
+                        if (unitSn != null
+                            || string.Equals(LoggerUnitBindings.LoggerIdOfDevice(dev.SN), loggerId?.Trim(), StringComparison.OrdinalIgnoreCase))
+                            isOwnUnitReached = true;
+                        // review of #184: a device whose first init has not asked the session yet keeps the Start for it
+                        if (dev.NoteStartBeforeJournalCheck())
+                            Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': SN={1} has not asked the session yet; the Start counts at that check", loggerId, dev.SN);
                         if (dev.RequestResumeScanning(string.Format(CultureInfo.InvariantCulture, "scan confirmed again for logger '{0}' after a stop", loggerId)))
                             resumed++;
                     }
                 });
             }
 
-            /*  MBA-1129 (bench, 2026-12-30): no identified device took the Start - on a station that waits for the first
-                Start before it identifies, the first Confirm's Start always comes before its unit. Noted, so the unit's
-                first init does not keep it stopped for a session that ended with it stopped. */
-            if (reached == 0 && !string.IsNullOrWhiteSpace(loggerId))
+            /*  MBA-1129 (bench, 2026-12-30): no device certainly this logger's took the Start - on a station that waits for
+                the first Start before it identifies, the first Confirm's Start always comes before its unit. Noted, so the
+                unit's first init does not keep it stopped for a session that ended with it stopped. */
+            if (!isOwnUnitReached && !string.IsNullOrWhiteSpace(loggerId))
             {
-                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial);
-                Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device yet; noted for when it is identified", loggerId);
-                return 0;
+                Device.StartsBeforeIdentification.Add(loggerId, loggerSerial, family);
+                Libs.Trace.Tracer.Info("[STOP] Start for logger '{0}': no identified device certainly its yet; noted for when it is identified", loggerId);
             }
 
             if (resumed > 0)
@@ -1600,6 +1606,8 @@ namespace Maba.VCT.Core
         public void Stop()
         {
             _stopping = true; // MBA-1096: the links closed from here on are journaled as closed by the stop
+            // MBA-1129 (review of #184): a Start noted in this run is never acted on by a later one
+            Device.StartsBeforeIdentification.Clear();
 
             lock (_hardwareIdentificationLock)
             {

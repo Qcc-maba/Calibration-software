@@ -1074,6 +1074,8 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public void RequestStopScanning(string reason)
         {
+            // MBA-1129 (review of #184): a Start kept for the first check no longer stands
+            lock (_journaledStopGate) _startBeforeJournalCheck = false;
             _scanStopped = true;
             System.Threading.Interlocked.Exchange(ref _pendingStopReason, reason ?? "stop scan from web app");
             // MBA-1012: an automatic resume after a restart must not restart a logger the operator stopped.
@@ -1089,13 +1091,19 @@ namespace Maba.VCT.Core.Device
         /// </summary>
         public bool ResumeJournaledStop()
         {
-            if (_journaledStopChecked || _scanStopped) return false;
             // Asked once per host, at the first init after VCT starts; every later init is the operator's
             // or the watchdog's, and the host knows. With no session open yet (the last one locked and
             // being retried) there is no answer: the logger is set up, and that init records ScanStarted,
             // held until the session reopens (JournalScanStartedIfMarkedStopped), so the reopened session
             // does not stop it later.
-            _journaledStopChecked = true;
+            bool startedHere;
+            lock (_journaledStopGate)
+            {
+                if (_journaledStopChecked || _scanStopped) return false;
+                _journaledStopChecked = true;
+                startedHere = _startBeforeJournalCheck;
+                _startBeforeJournalCheck = false;
+            }
             string mabaId = null;
             var stopped = JournalGuarded(journal =>
             {
@@ -1104,16 +1112,17 @@ namespace Maba.VCT.Core.Device
                     _journaledStopDeferred = true;
                     return false;
                 }
-                if (!(journal.TryGetLoggerState(SN, out var s, out _) && s)) return false;
                 journal.TryGetLoggerSetup(SN, out mabaId, out _, out _);
-                return true;
+                return journal.TryGetLoggerState(SN, out var s, out _) && s;
             }, false);
-            if (!stopped) return false;
 
-            /*  MBA-1129 (bench, 2026-12-30): the operator confirmed this logger before the unit was identified - its Start
-                reached no device and was noted. It is newer than the session's stop, so the unit scans; ScanStarted is
-                journaled, so the session no longer says it is stopped. */
-            var startedFor = StartsBeforeIdentification.Take(SN, mabaId);
+            /*  MBA-1129 (bench, 2026-12-30): the operator confirmed this logger before this check - its Start reached no
+                identified device and was noted, or reached this host before it asked the session (review of #184). It
+                is newer than the session's stop, so the unit scans; ScanStarted is journaled, so the session no longer
+                says it is stopped. A note is taken here whatever the session says, so none is left behind. */
+            var startedFor = StartsBeforeIdentification.Take(SN, mabaId, BL?.SettingsFamily, id => ServerCore.CouldBeLoggerOf(id, this))
+                             ?? (startedHere ? (mabaId ?? SN) : null);
+            if (!stopped) return false;
             if (startedFor != null)
             {
                 Libs.Trace.Tracer.Info("[STOP] SN={0}: the open session says its scan was stopped, but logger '{1}' was confirmed again before it was identified; scanning", SN, startedFor);
@@ -1128,6 +1137,25 @@ namespace Maba.VCT.Core.Device
         }
 
         private volatile bool _journaledStopChecked;
+        /// <summary>MBA-1129 (review of #184): guards the first check against a Start that reaches this host meanwhile.</summary>
+        private readonly object _journaledStopGate = new object();
+        /// <summary>A Start for this unit's logger reached it before the first check; the check lets it count.</summary>
+        private bool _startBeforeJournalCheck;
+
+        /// <summary>
+        /// MBA-1129 (review of #184): a Start for this unit's logger, while its first init has not asked the open session
+        /// yet (the certificates load between the BL's creation and that check). Kept for the check, which then does not
+        /// hold the unit stopped. False when the check already ran: the Start is then an ordinary resume.
+        /// </summary>
+        public bool NoteStartBeforeJournalCheck()
+        {
+            lock (_journaledStopGate)
+            {
+                if (_journaledStopChecked) return false;
+                _startBeforeJournalCheck = true;
+                return true;
+            }
+        }
         /// <summary>The first init found no session to ask; the logger is being set up regardless.</summary>
         private volatile bool _journaledStopDeferred;
 

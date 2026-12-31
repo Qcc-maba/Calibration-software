@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using Maba.VCT.Accessories;
 using Maba.VCT.Common;
+using Maba.VCT.Common.Protocol_Parser.WebSocketMessage;
 using Maba.VCT.Common.API.RemoteProtocolService;
 using Maba.VCT.CommServer.BL.HydraDevices.BLCore;
 using Maba.VCT.CommServer.BL.HydraDevices.Device;
@@ -28,13 +32,16 @@ namespace Maba.VCT.Core.Tests
         public void Init()
         {
             _root = Path.Combine(Path.GetTempPath(), "mba1012-wiring-" + Guid.NewGuid().ToString("N"));
+            LoggerUnitBindings.Clear();
         }
 
         [TestCleanup]
         public void Cleanup()
         {
             HardwareBL_Settings._settings = null;
+            HardwareBL_Settings.UnregisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
             StartsBeforeIdentification.Clear();
+            LoggerUnitBindings.Clear();
             try { Directory.Delete(_root, true); } catch { }
         }
 
@@ -457,13 +464,13 @@ namespace Maba.VCT.Core.Tests
         /// MBA-1129 (bench, 2026-12-30): a session that ended with 21-337 stopped, and VCT restarted on a station that
         /// waits for the first Start before it identifies. The Start of the operator's Confirm reached no device.
         /// </summary>
-        private string SessionThatEndedStopped()
+        private string SessionThatEndedStopped(string loggerId = "21-337")
         {
             using (var journal = new SessionJournal(_root))
             {
                 ConnectedHydra(journal, out var host, out _);
                 Init(new PrivateObject(host.BL));
-                journal.BindLogger(host.SN, "Hydra2", "21-337");
+                journal.BindLogger(host.SN, "Hydra2", loggerId);
                 host.RequestStopScanning("stop scan from web app");
                 return journal.SessionId;
             }
@@ -520,6 +527,110 @@ namespace Maba.VCT.Core.Tests
 
                 Assert.IsTrue(host.ResumeJournaledStop());
                 Assert.IsTrue(host.ScanStopped);
+            }
+        }
+
+        // ------------------------------------------------------------------ review of #184: through ServerCore
+
+        /// <summary>The app's Status message for 21-337, as the WebSocket host hands it to the server.</summary>
+        private static void Status(ServerCore server, string value, string loggerId = "21-337")
+        {
+            var ws = new WebSocketDeviceHost(server.MainEventsBus, new MockComLayer(), "WS");
+            server.MainEventsBus.Fire_OnIncomingEvent(ws, new DeviceEventArgs(ws, new StatusMessage { Value = value, DeviceID = loggerId }));
+        }
+
+        private static void AddToServer(ServerCore server, HardwareDeviceHost host)
+        {
+            var f = typeof(ServerCore).GetField("DeviceHost_Slim", BindingFlags.Instance | BindingFlags.NonPublic);
+            ((MyReaderWriterLockSlim<ConcurrentDictionary<string, HardwareDeviceHost>>)f.GetValue(server))
+                .MyWriteLock(d => d.TryAdd(host.SN, host));
+        }
+
+        [TestMethod]
+        public void AStartThroughTheServer_BeforeAnyDevice_ResumesTheUnitTheSessionStopped()
+        {
+            SessionThatEndedStopped();
+            Status(new ServerCore(), "Start");
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsFalse(host.ResumeJournaledStop());
+                Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AStartThenAStopThroughTheServer_KeepsTheUnitStopped()
+        {
+            SessionThatEndedStopped();
+            var server = new ServerCore();
+            Status(server, "Start");
+            Status(server, "Stop");
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsTrue(host.ResumeJournaledStop());
+                Assert.IsTrue(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AStartThatReachesTheUnitBeforeItAskedTheSession_Counts()
+        {
+            // The unit is identified and its BL created, but its first init has not asked the session yet (the
+            // certificates load in between). The Start reaches it: it is not stopped yet, so nothing resumes.
+            SessionThatEndedStopped();
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+                var server = new ServerCore();
+                AddToServer(server, host);
+                HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
+
+                Status(server, "Start");
+
+                Assert.IsFalse(host.ResumeJournaledStop(), "the Start came before the check: the unit scans");
+                Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void AUnitWithoutSerial_TheSessionBoundToAnotherLogger_ScansForTheOnlyStartOfItsFamily()
+        {
+            SessionThatEndedStopped("21-297");
+            HardwareBL_Settings._settings = HardwareBL_Settings.CreateDefaultSettings();
+            HardwareBL_Settings.RegisterActiveFamily(Hydra2DeviceBL.SETTINGS_FAMILY);
+            Status(new ServerCore(), "Start");
+
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.OpenLatest();
+                ConnectedHydra(journal, out var host, out _);
+
+                Assert.IsFalse(host.ResumeJournaledStop(), "21-337 confirmed on the one model-only unit");
+                Assert.IsFalse(host.ScanStopped);
+            }
+        }
+
+        [TestMethod]
+        public void TheNoteIsTakenAtTheFirstCheck_EvenWhenTheSessionDoesNotSayStopped()
+        {
+            StartsBeforeIdentification.Add("21-337", null);
+            using (var journal = new SessionJournal(_root))
+            {
+                journal.EnsureSession("test");
+                ConnectedHydra(journal, out var host, out _);
+                journal.BindLogger(host.SN, "Hydra2", "21-337");
+
+                Assert.IsFalse(host.ResumeJournaledStop());
+                Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-337"), "taken, not left for a later host");
             }
         }
 

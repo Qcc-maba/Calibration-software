@@ -403,9 +403,14 @@ Example: 21-337 and 21-357, both Hydra 2625A, on one PC. Design: Jira MBA-1129 c
   identification waits for the first Start, and the dialog must still see the unit at the first Confirm.
 - **A Start before identification** (bench, 2026-12-30). That first Confirm's Start reaches no device, so it
   resumed nothing, and the unit's first init then kept it stopped when the open session ended with it stopped
-  (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no identified device is now noted
-  (`StartsBeforeIdentification`, by serial and MABA id); the first init takes it, scans, and journals
-  `ScanStarted`. A later Stop for the logger cancels the note.
+  (`ResumeJournaledStop`) - until a second Confirm. A Start that reaches no device certainly the logger's (by
+  serial or binding) is now noted (`StartsBeforeIdentification`, with the logger's serial and family); a unit's
+  first init takes the note that matches it - by serial, by the MABA id the session has for it, or, for a unit
+  with no serial, the only note of its family that could be its logger - whatever the session says, and when
+  the session says stopped it scans and journals `ScanStarted`. A Start that reaches a host before its first
+  init asked the session is kept on that host (`NoteStartBeforeJournalCheck`, under a lock shared with the
+  check). A later Stop for the logger cancels the note, a Stop with no logger id cancels them all, and
+  `ServerCore.Stop` clears them (review of #184).
 
 ## VCT runtime: discovery, the device tick, and identification
 

@@ -28,7 +28,7 @@ namespace Maba.VCT.Core.Tests
         {
             StartsBeforeIdentification.Add("21-297", null);
 
-            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-337"));
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-337"), "no family known: by MABA id only");
             Assert.AreEqual("21-297", StartsBeforeIdentification.Take("FLUKE,2625A", "21-297"));
         }
 
@@ -38,6 +38,39 @@ namespace Maba.VCT.Core.Tests
             StartsBeforeIdentification.Add("21-337", "0021337");
 
             Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A_0021357", "21-337"));
+        }
+
+        // review of #184: a unit that reports no serial, which the session bound to another logger or to none
+        [TestMethod]
+        public void AUnitWithoutSerial_TakesTheOnlyNoteOfItsFamilyThatCouldBeItsLogger()
+        {
+            StartsBeforeIdentification.Add("21-337", null, "Hydra2");
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Daq9600", id => true), "another family");
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Hydra2", id => false), "bound to another unit");
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A_0021357", null, "Hydra2", id => true), "a unit with a serial");
+            Assert.AreEqual("21-337", StartsBeforeIdentification.Take("FLUKE,2625A", "21-297", "Hydra2", id => true));
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", null, "Hydra2", id => true), "taken once");
+        }
+
+        [TestMethod]
+        public void AUnitWithoutSerial_TakesNoneWhenTwoCouldBeItsLogger()
+        {
+            StartsBeforeIdentification.Add("21-337", null, "Hydra2");
+            StartsBeforeIdentification.Add("21-297", null, "Hydra2");
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", null, "Hydra2", id => true));
+        }
+
+        [TestMethod]
+        public void AStopThatNamesNoLogger_ForgetsThemAll()
+        {
+            StartsBeforeIdentification.Add("21-337", "0021337");
+            StartsBeforeIdentification.Add("21-297", null);
+            StartsBeforeIdentification.Forget(null, " ");
+
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A_0021337", "21-337"));
+            Assert.IsNull(StartsBeforeIdentification.Take("FLUKE,2625A", "21-297"));
         }
 
         [TestMethod]

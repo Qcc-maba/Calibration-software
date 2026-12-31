@@ -13,8 +13,10 @@ namespace Maba.VCT.Core.Device
     /// - and a session that ended with that logger stopped kept it stopped, although the operator had just confirmed it.
     /// The Start is noted here, and that check lets it count: the unit scans, and ScanStarted is journaled.
     ///
-    /// A note is taken by the unit it matches (by serial, or by the MABA id the session has for the unit), and is
-    /// dropped by a later Stop for the same logger. Thread-safe: noted on the WebSocket thread, taken on the device tick.
+    /// A note is taken by the first unit it matches, at that unit's first check whatever the session says: by serial,
+    /// by the MABA id the session has for the unit, or - for a unit that reports no serial - when it is the only note of
+    /// the unit's family that could be its logger. A later Stop for the same logger drops it, a Stop that names no logger
+    /// drops them all, and so does ServerCore stopping. Thread-safe: noted on the WebSocket thread, taken on the device tick.
     /// </summary>
     internal static class StartsBeforeIdentification
     {
@@ -22,13 +24,15 @@ namespace Maba.VCT.Core.Device
         {
             public string LoggerId;
             public string Serial;
+            public string Family;
         }
 
         private static readonly object Gate = new object();
         private static readonly List<Note> Notes = new List<Note>();
 
-        /// <summary>Notes a Start for <paramref name="loggerId"/> that reached no identified device.</summary>
-        public static void Add(string loggerId, string loggerSerial)
+        /// <summary>Notes a Start for <paramref name="loggerId"/> that no device certainly its has taken.</summary>
+        /// <param name="family">The logger's settings family, when the station knows it (review of #184).</param>
+        public static void Add(string loggerId, string loggerSerial, string family = null)
         {
             var id = string.IsNullOrWhiteSpace(loggerId) ? null : loggerId.Trim();
             var serial = DeviceUnitSn.NormalizeSerial(loggerSerial) != null ? loggerSerial.Trim() : null;
@@ -36,24 +40,33 @@ namespace Maba.VCT.Core.Device
             lock (Gate)
             {
                 Notes.RemoveAll(n => Same(n, id, serial));
-                Notes.Add(new Note { LoggerId = id, Serial = serial });
+                Notes.Add(new Note { LoggerId = id, Serial = serial, Family = string.IsNullOrWhiteSpace(family) ? null : family });
             }
         }
 
-        /// <summary>A Stop for the logger: a Start noted before it no longer stands.</summary>
+        /// <summary>
+        /// A Stop for the logger: a Start noted before it no longer stands. A Stop that names no logger is meant for
+        /// the one live family (ServerCore.ResolveStatusTarget), so every note goes (review of #184).
+        /// </summary>
         public static void Forget(string loggerId, string loggerSerial)
         {
             var id = string.IsNullOrWhiteSpace(loggerId) ? null : loggerId.Trim();
             var serial = DeviceUnitSn.NormalizeSerial(loggerSerial) != null ? loggerSerial.Trim() : null;
-            lock (Gate) Notes.RemoveAll(n => Same(n, id, serial));
+            lock (Gate)
+            {
+                if (id == null && serial == null) Notes.Clear();
+                else Notes.RemoveAll(n => Same(n, id, serial));
+            }
         }
 
         /// <summary>
         /// Takes the Start noted for the unit <paramref name="sn"/>: one naming its serial, else one naming
-        /// <paramref name="mabaId"/>, the logger the session has for the unit.
+        /// <paramref name="mabaId"/>, the logger the session has for the unit. Review of #184: for a unit that reports
+        /// no serial, else the only note of its <paramref name="family"/> whose logger <paramref name="couldBeLoggerOf"/>
+        /// allows - the session may have bound the unit to another logger, or to none.
         /// </summary>
         /// <returns>The logger id the Start was for, or null when none was noted for this unit.</returns>
-        public static string Take(string sn, string mabaId)
+        public static string Take(string sn, string mabaId, string family = null, Func<string, bool> couldBeLoggerOf = null)
         {
             var unitSerial = DeviceUnitSn.SerialOf(sn);
             var id = string.IsNullOrWhiteSpace(mabaId) ? null : mabaId.Trim();
@@ -62,17 +75,28 @@ namespace Maba.VCT.Core.Device
                 var note = (unitSerial == null ? null : Notes.Find(n => n.Serial != null && DeviceUnitSn.SameSerial(n.Serial, unitSerial)))
                            // by MABA id only when the note's serial (if any) is not another unit's
                            ?? (id == null ? null : Notes.Find(n => string.Equals(n.LoggerId, id, StringComparison.OrdinalIgnoreCase)
-                                                                  && (n.Serial == null || unitSerial == null || DeviceUnitSn.SameSerial(n.Serial, unitSerial))));
+                                                                  && (n.Serial == null || unitSerial == null || DeviceUnitSn.SameSerial(n.Serial, unitSerial))))
+                           ?? OnlyCandidate(unitSerial, family, couldBeLoggerOf);
                 if (note == null) return null;
                 Notes.Remove(note);
                 return note.LoggerId ?? id;
             }
         }
 
-        /// <summary>Tests only.</summary>
+        /// <summary>ServerCore stopping, and tests: a Start from before is never acted on.</summary>
         internal static void Clear()
         {
             lock (Gate) Notes.Clear();
+        }
+
+        // Under Gate.
+        private static Note OnlyCandidate(string unitSerial, string family, Func<string, bool> couldBeLoggerOf)
+        {
+            if (unitSerial != null || string.IsNullOrWhiteSpace(family)) return null;
+            var candidates = Notes.FindAll(n => n.LoggerId != null
+                                                && string.Equals(n.Family, family, StringComparison.OrdinalIgnoreCase)
+                                                && (couldBeLoggerOf == null || couldBeLoggerOf(n.LoggerId)));
+            return candidates.Count == 1 ? candidates[0] : null;
         }
 
         private static bool Same(Note note, string id, string serial)
