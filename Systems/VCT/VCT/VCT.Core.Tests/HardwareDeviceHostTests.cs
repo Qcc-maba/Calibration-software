@@ -328,17 +328,33 @@ namespace Maba.VCT.Core.Tests
         }
 
         [TestMethod]
-        public void HandlePacket_Hp34401a_NoAnswerToTheMessageIsModelOnly()
+        public void HoldIdentificationQuery_WhileTheMessageIsAwaited_ThenModelOnly()
         {
-            Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
-            for (int i = 1; i < HardwareDeviceHost.Hp34401aIdnRepliesBeforeModelOnly; i++)
-            {
-                Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
-                Assert.IsNull(_host.SN, "reply " + i);
-            }
+            // bench 2026-12-31: the tick's next *IDN? (every 500 ms) cancelled the meter's CAL:STR? answer
+            var now = new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc);
+            _host.UtcNow = () => now;
+            Assert.IsFalse(_host.HoldIdentificationQuery(), "nothing asked yet");
 
             Receive("HEWLETT-PACKARD,34401A,0,11-5-2\r\n");
+            now = now.AddSeconds(2.9);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "no *IDN? while CAL:STR? is awaited");
+            Assert.IsNull(_host.SN);
+
+            now = now.AddSeconds(0.2);
+            Assert.IsTrue(_host.HoldIdentificationQuery(), "overdue: identified now, promoted on the next tick");
             Assert.AreEqual("34401A", _host.SN);
+            Assert.IsFalse(_host.HoldIdentificationQuery());
+
+            Receive("\"MY41052233\"\r\n");
+            Assert.AreEqual("34401A", _host.SN, "a late answer does not change an SN already given");
+        }
+
+        [TestMethod]
+        public void HoldIdentificationQuery_NotForOtherInstruments()
+        {
+            Receive("FLUKE,2625A,0021337,M5.5.1 A6.00 D1.0\r\n");
+            Assert.IsFalse(_host.HoldIdentificationQuery());
+            Assert.AreEqual("FLUKE,2625A_0021337", _host.SN);
         }
 
         [TestMethod]

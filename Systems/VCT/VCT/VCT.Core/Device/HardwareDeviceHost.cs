@@ -1625,28 +1625,57 @@ namespace Maba.VCT.Core.Device
         }
 
         /*  MBA-1149: a 34401A's *IDN? always says serial 0; its unit serial is in the calibration message. After its
-            *IDN? reply the host asks CAL:STR? once and takes the SN from that reply ("34401A_MY41052233", or the
-            model-only "34401A"). The device tick keeps sending *IDN? while the SN is unset, so an *IDN? reply can come
-            between the two; when CAL:STR? got no answer by the Hp34401aIdnRepliesBeforeModelOnly-th further *IDN?
-            reply (about 2 s apart), the meter is taken as model-only, as before. */
-        private bool _calibrationMessageAsked;
-        private int _idnRepliesSinceCalibrationMessageAsked;
-        internal const int Hp34401aIdnRepliesBeforeModelOnly = 3;
+            first *IDN? reply the host asks CAL:STR? once and takes the SN from that reply ("34401A_MY41052233", or the
+            model-only "34401A"). Further *IDN? replies are ignored meanwhile.
 
-        /// <summary>MBA-1149: the SN for a 34401A *IDN? reply - null while its CAL:STR? answer is still awaited.</summary>
-        private string Hp34401aSnOnIdentification()
+            The device tick sends *IDN? to a pending device every ServerTimerInterval (500 ms), and the 34401A answers
+            a query about 0.5 s later over RS-232 - a new command before the answer is read cancels it (bench,
+            2026-12-31: eight *IDN? in 3 s got one reply, and the next *IDN? cancelled the CAL:STR? answer). So while
+            the answer is awaited the tick sends nothing (HoldIdentificationQuery); with no answer within
+            Hp34401aCalibrationMessageTimeout the meter is identified by its model only, as before. */
+        private readonly object _calibrationMessageLock = new object();
+        private DateTime? _calibrationMessageAskedUtc;
+        internal static readonly TimeSpan Hp34401aCalibrationMessageTimeout = TimeSpan.FromSeconds(3);
+
+        /// <summary>Clock for the CAL:STR? timeout; replaceable in tests.</summary>
+        internal Func<DateTime> UtcNow = () => DateTime.UtcNow;
+
+        private bool CalibrationMessageAsked
         {
-            if (!_calibrationMessageAsked)
+            get { lock (_calibrationMessageLock) { return _calibrationMessageAskedUtc.HasValue; } }
+        }
+
+        /// <summary>MBA-1149: a 34401A *IDN? reply - asks CAL:STR? the first time; the SN waits for its answer.</summary>
+        private void OnHp34401aIdentification()
+        {
+            lock (_calibrationMessageLock)
             {
-                _calibrationMessageAsked = true;
-                SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
-                return null;
+                if (_calibrationMessageAskedUtc.HasValue)
+                    return;
+                _calibrationMessageAskedUtc = UtcNow();
             }
-            if (++_idnRepliesSinceCalibrationMessageAsked < Hp34401aIdnRepliesBeforeModelOnly)
-                return null;
+            SendPacket(Common.HydraProtocolHelper.Build_Hp34401a_CalibrationMessageQuery());
+        }
+
+        /// <summary>
+        /// MBA-1149: true while the device tick must not send this pending device its identification query: a
+        /// 34401A's CAL:STR? answer is awaited, and another *IDN? would cancel it. When the answer is overdue the meter
+        /// is identified by model only ("34401A") here, and the next tick promotes it.
+        /// </summary>
+        public bool HoldIdentificationQuery()
+        {
+            lock (_calibrationMessageLock)
+            {
+                if (SN != null || !_calibrationMessageAskedUtc.HasValue)
+                    return false;
+                if (UtcNow() - _calibrationMessageAskedUtc.Value < Hp34401aCalibrationMessageTimeout)
+                    return true;
+                SN = DeviceUnitSn.Hp34401aModel;
+                IdentificationDate = DateTime.Now;
+            }
             Libs.Trace.Tracer.Info("[34401A] No reply to {0} - identified by model only.",
                 ComLayer.TransportDiscovery.Hp34401aCalibrationMessageQuery);
-            return DeviceUnitSn.Hp34401aModel;
+            return true;
         }
 
         /// <summary>
@@ -1719,11 +1748,14 @@ namespace Maba.VCT.Core.Device
                 {
                     SN = "Optidew";
                 }
-                else if (_calibrationMessageAsked && res.TrimStart().StartsWith("\"", StringComparison.Ordinal))
+                else if (CalibrationMessageAsked && res.TrimStart().StartsWith("\"", StringComparison.Ordinal))
                 {
                     // MBA-1149: the 34401A's answer to CAL:STR? - a quoted string, which no *IDN? reply is. Ahead of
                     // the model branches, so a serial that happens to hold a model token is not read as one.
-                    SN = DeviceUnitSn.Hp34401aSn(res);
+                    lock (_calibrationMessageLock)
+                    {
+                        if (SN == null) SN = DeviceUnitSn.Hp34401aSn(res); // unless the timeout took it model-only
+                    }
                     Libs.Trace.Tracer.Info("[34401A] Calibration message {0} - SN {1}.", res.Trim(), SN);
                 }
                 else if (res.IndexOf("5522A", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1768,7 +1800,7 @@ namespace Maba.VCT.Core.Device
                     // MBA-1127: the multimeter is claimed by its model (Agilent34401aBLCore token "34401A"),
                     // so any other HP instrument falls to the branch below and is claimed by nothing.
                     // Must stay above "HEWLETT". MBA-1149: the SN waits for its CAL:STR? answer (the unit serial).
-                    SN = Hp34401aSnOnIdentification();
+                    OnHp34401aIdentification();
                 }
                 else if (res.Contains("HEWLETT"))
                 {

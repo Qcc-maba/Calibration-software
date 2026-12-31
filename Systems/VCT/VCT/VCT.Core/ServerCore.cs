@@ -2638,7 +2638,11 @@ namespace Maba.VCT.Core
                                         var hwPending = dev.D as Device.HardwareDeviceHost;
                                         var idPacket = hwPending?.DeviceSettings?.IdentificationPacket
                                             ?? CurrentServerSettings.DeviceSettings?.FirstOrDefault()?.IdentificationPacket;
-                                        if (idPacket == null)
+                                        if (hwPending != null && hwPending.HoldIdentificationQuery())
+                                        {
+                                            // MBA-1149: a 34401A's CAL:STR? answer is awaited; another *IDN? would cancel it
+                                        }
+                                        else if (idPacket == null)
                                         {
                                             Libs.Trace.Tracer.Info(
                                                 "[PENDING] No IdentificationPacket (check DeviceSettings / JSON). Tunnel={0}, SN unset.",
